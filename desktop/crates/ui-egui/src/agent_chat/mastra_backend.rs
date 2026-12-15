@@ -707,6 +707,9 @@ pub struct MastraConfig {
     pub connection_auth: Arc<Mutex<Option<bool>>>,
     /// The connection/model pair frozen for the turn in progress; host calls must match it.
     pub frozen_binding: Arc<Mutex<Option<(String, String)>>>,
+    /// The window's language, so a refusal the host bridge makes before the window is at hand
+    /// is in the words the person would see.
+    pub locale: crate::i18n::Locale,
     /// The host-owned local validation port, when this build can run it. Without it the
     /// backend never publishes `validated_success`, even if the runtime proposes one.
     pub validation: Option<Arc<HostValidation>>,
@@ -861,7 +864,7 @@ impl MastraBackend {
                 .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)));
             let work_expected_account = config.work_expected_account.clone()
                 .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)));
-            match HostBridge::open_checked(tools, config.bridge_scope_check.take(), work_ready, work_expected, work_account, work_expected_account) {
+            match HostBridge::open_checked(tools, config.bridge_scope_check.take(), work_ready, work_expected, work_account, work_expected_account, config.locale) {
                 Ok(bridge) => {
                     let fd = bridge.child_fd();
                     launch.args.push(std::ffi::OsString::from(format!("--bridge-fd={fd}")));

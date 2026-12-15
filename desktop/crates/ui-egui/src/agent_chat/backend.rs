@@ -224,6 +224,14 @@ pub trait ChatBackend {
     /// the app's note for every session that starts after this call, as the instructions are; the
     /// part tickets' tools go with it.
     fn set_tickets(&mut self, _block: Option<&str>) {}
+    /// The window's language, so a refusal the bridge makes before the window is at hand is in
+    /// the words the person would see.
+    fn set_language(&mut self, _language: &str) {}
+    /// Whether the open session was offered the Work Items tools (`None`: this backend has no
+    /// such session), so a hand-off can open one that has them before its first turn.
+    fn offered_work_tools(&self) -> Option<bool> {
+        None
+    }
     /// Whether the sessions of this backend get the Tickets block ([`ChatBackend::set_tickets`]),
     /// so a message may carry the tickets' state: a backend without the rules gets no state.
     fn tickets_rules(&self) -> bool {

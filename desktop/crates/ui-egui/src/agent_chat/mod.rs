@@ -1654,6 +1654,7 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
                 connection_auth: Arc::new(std::sync::Mutex::new(None)),
                 frozen_binding: Arc::new(std::sync::Mutex::new(None)),
                 validation: mastra_backend::HostValidation::local(),
+                locale: crate::i18n::Locale::for_language(&app.preferences.language),
                 wake: Arc::from(wake),
             };
             let launch = runtime_client::RuntimeLaunch {
@@ -1738,6 +1739,7 @@ fn started_with(app: &mut SolveApp, ctx: &egui::Context, mut b: Box<dyn ChatBack
     let builtin = agents::is_builtin_entry(app, entry);
     b.set_instructions(&app.preferences.agent_instructions);
     b.set_tickets(crate::tickets::session_block(app).as_deref());
+    b.set_language(&app.preferences.language);
     // The built-in agent is not what "the agent started last" means to a version without it:
     // what an older version saved there stays for that version to find.
     if !builtin {
@@ -2342,14 +2344,37 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
         }
         return;
     }
+    let continuation = pending.continuation;
+    let binding = pending.binding.clone();
     // A continuation starts after the current message ends: it must not replace its turn.
-    if pending.continuation && app.agent_chat.turn.as_ref().is_some_and(|turn| turn.active.load(std::sync::atomic::Ordering::Relaxed)) {
+    if continuation && app.agent_chat.turn.as_ref().is_some_and(|turn| turn.active.load(std::sync::atomic::Ordering::Relaxed)) {
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
         return;
     }
     let ready = crate::tickets::work_items_ready(app)
-        && app.work_items_session.active_binding() == Some(&pending.binding);
+        && app.work_items_session.active_binding() == Some(&binding);
     if ready {
+        // A hand-off starts in a session that has the Work Items tools. Its conversation is empty
+        // by precondition, so one opened signed out or with Tickets off can be replaced (as New
+        // chat does) without losing anything the person said; the first turn then goes there.
+        let block = crate::tickets::session_block(app);
+        let tickets_on = block.is_some();
+        let offered = app.agent_chat.backend.as_ref().and_then(|b| b.offered_work_tools());
+        if !continuation && tickets_on && offered == Some(false) {
+            if app.agent_chat.state() != State::Ready {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                return;
+            }
+            let check = desktop_bridge_scope_check(app);
+            if let Some(b) = app.agent_chat.backend.as_mut() {
+                b.set_tickets(block.as_deref());
+                b.set_bridge_scope_check(check);
+                b.new_session();
+            }
+            app.agent_chat.state = Some(State::Starting);
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            return;
+        }
         let pending = app.agent_chat.goal_handoff.take().expect("a waiting handoff");
         if send_with(app, ctx, pending.text, Some(Context::default())).is_err() {
             let _ = crate::work_items_session::end(app, &pending.binding);
@@ -2552,6 +2577,8 @@ pub fn new_chat(app: &mut SolveApp) {
         app.agent_chat.conversation = Arc::default();
     }
     let block = crate::tickets::session_block(app);
+    #[cfg(not(target_arch = "wasm32"))]
+    let bridge_scope_check = desktop_bridge_scope_check(app);
     let chat = &mut app.agent_chat;
     review::forget(chat);
     chat.confirm_new = false;
@@ -2584,6 +2611,10 @@ pub fn new_chat(app: &mut SolveApp) {
             // part tickets' switch.
             b.set_instructions(&app.preferences.agent_instructions);
             b.set_tickets(block.as_deref());
+            // The session about to open is offered the Work Items tools only if the window can
+            // prove the host's account at this moment.
+            #[cfg(not(target_arch = "wasm32"))]
+            b.set_bridge_scope_check(bridge_scope_check);
             b.new_session();
         }
         if chat.conn.active {
@@ -2959,18 +2990,32 @@ pub fn answer_permission(app: &mut SolveApp, index: usize, option: Option<&str>)
     app.agent_chat.answer(index, option);
 }
 
+/// What a permission card or its automatic notice says: a Work Items tool the packaged agent
+/// named under its own spelling (`intcad-app_work_item_create`, or the dotted command) is shown
+/// with the same plain sentence the window's Work Items approval uses, never the raw tool name.
+fn plain_permission_title(app: &SolveApp, title: &str) -> String {
+    use crate::work_items_session::dispatch;
+    let command = title.strip_prefix("intcad-app_").and_then(dispatch::command_of_agent_tool)
+        .or_else(|| dispatch::tool_label(title).map(|_| title));
+    command.map_or_else(|| title.to_owned(), |command| dispatch::approval_title(app, command))
+}
+
 /// The agent asks before running something of its own. The chat's own MCP tools are checked by
 /// SolidCraft's gate, so they're allowed here (no double question, see [`acp::is_bridge_tool`]);
 /// otherwise the mode or an earlier "always allow" may answer, and the chat says so; otherwise the
 /// user is asked.
 fn on_permission(app: &mut SolveApp, key: u64, title: String, kind: Option<&str>, options: Vec<PermissionOption>) {
+    // The agent's own spelling decides that the tool is Intcad's; the person sees the plain
+    // sentence for a Work Items tool, and "always allow" remembers that same sentence.
+    let raw = title;
+    let title = plain_permission_title(app, &raw);
     let agent = app.agent_chat.running_id.clone();
     let mode = agents::mode_for(&app.preferences, &agent);
     let remembered = agents::always_allowed(&app.preferences, &agent, &title);
     // Judged by the backend that asked, not by the picker: changing the default while an
     // external agent runs must not make its short tool names count as Intcad's.
     let built_in = agents::builtin_running(app);
-    let why = if acp::bridge_tool(&title, kind, built_in) {
+    let why = if acp::bridge_tool(&raw, kind, built_in) {
         Some("ui.ai_auto_ours")
     } else if remembered {
         Some("ui.ai_auto_remembered")
@@ -3525,6 +3570,7 @@ pub fn test_packaged_cad_tool(
     let account = app.work_items_account.clone();
     let expected_account = app.work_items_expected_account.clone();
     let working_dir = app.agent_chat.work_dir.clone().unwrap_or_else(std::env::temp_dir);
+    let locale = crate::i18n::Locale::for_language(&app.preferences.language);
     let (tools, queue) = std::sync::mpsc::channel();
     app.agent_chat.tools_rx = Some(queue);
     let (send, reply) = std::sync::mpsc::channel();
@@ -3532,7 +3578,7 @@ pub fn test_packaged_cad_tool(
     std::thread::spawn(move || {
         let check: intcad_entitlement::BridgeScopeCheck = Box::new(move || Some(scope.clone()));
         let (result, _) = host_bridge::serve_acp_cad(
-            tools, Some(check), ready, expected, account, expected_account, active, document, working_dir, name, arguments,
+            tools, Some(check), ready, expected, account, expected_account, active, document, working_dir, locale, name, arguments,
         );
         let answer = match result {
             Ok(value) => json!({"jsonrpc":"2.0","id":1,"result":value}),
@@ -3881,6 +3927,7 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     let bridge_was_authorized = std::mem::replace(&mut app.agent_chat.bridge_authorized, bridge_scope_check.is_some());
     if let Some(backend) = app.agent_chat.backend.as_mut() {
         backend.set_document(&stamp.document_id, stamp.revision);
+        backend.set_language(&app.preferences.language);
         #[cfg(not(target_arch = "wasm32"))]
         match bridge_scope_check {
             Some(check) => {

@@ -213,9 +213,9 @@ pub(crate) fn unavailable(app: &SolveApp) -> Value {
 }
 
 /// The same refusal where no window is at hand (the bridge, before it captures or submits
-/// anything): the default language's words, the ones the window would give for this reason.
-pub(crate) fn unavailable_default() -> Value {
-    WorkFailure::new(Reason::Unavailable).response_in(crate::i18n::Locale::for_language(""))
+/// anything), in the window's own language.
+pub(crate) fn unavailable_in(locale: crate::i18n::Locale) -> Value {
+    WorkFailure::new(Reason::Unavailable).response_in(locale)
 }
 
 pub(crate) fn approval_title(app: &SolveApp, command: &str) -> String {

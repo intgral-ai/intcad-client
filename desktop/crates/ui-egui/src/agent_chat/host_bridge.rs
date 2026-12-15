@@ -40,15 +40,19 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(3_600);
 #[derive(Clone)]
 pub(crate) struct HostProvenance {
     scope: AuthenticatedHostScope,
+    /// The window's language, so a refusal the bridge makes before the window is at hand is in
+    /// the words the person would see.
+    locale: crate::i18n::Locale,
     deadline: Option<ConservativeDeadline>,
     now: Option<MonotonicInstant>,
     minted: Arc<AtomicUsize>,
 }
 
 impl HostProvenance {
-    /// Bind a bridge to the host's authenticated account, installation and session.
-    pub(crate) fn new(scope: AuthenticatedHostScope) -> Self {
-        Self { scope, deadline: None, now: None, minted: Arc::new(AtomicUsize::new(0)) }
+    /// Bind a bridge to the host's authenticated account, installation and session, for a
+    /// window in `locale`.
+    pub(crate) fn new_in(scope: AuthenticatedHostScope, locale: crate::i18n::Locale) -> Self {
+        Self { scope, locale, deadline: None, now: None, minted: Arc::new(AtomicUsize::new(0)) }
     }
 
     /// The host's conservative authorization window, when the composition root has one. A
@@ -404,8 +408,17 @@ impl Backend for ChatBackend {
             return None;
         }
         // The packaged agent is offered `work_item_list`, its names allow no dot; from here it is
-        // the exact command, so it takes this host path and not the generic command route.
-        let name = crate::work_items_session::dispatch::command_of_agent_tool(name).unwrap_or(name);
+        // the exact command, so it takes this host path and not the generic command route. The
+        // inherited lane offers only the dotted names, so an agent-safe spelling there is not a
+        // tool it was given.
+        let name = if self.acp_document.is_some() {
+            crate::work_items_session::dispatch::command_of_agent_tool(name).unwrap_or(name)
+        } else {
+            if crate::work_items_session::dispatch::command_of_agent_tool(name).is_some() {
+                return None;
+            }
+            name
+        };
         let label = crate::work_items_session::dispatch::tool_label(name)?;
         // The window judges the call, but one it plainly cannot take now (no goal bound, the
         // window not ready, another account epoch) is answered here at once: no capture, no
@@ -415,7 +428,8 @@ impl Backend for ChatBackend {
         let account = self.work_account.load(std::sync::atomic::Ordering::Acquire);
         let expected_account = self.work_expected_account.load(std::sync::atomic::Ordering::Acquire);
         if expected == 0 || ready != expected || account != expected_account {
-            return Some(crate::work_items_session::dispatch::unavailable_default());
+            let locale = self.provenance.as_ref().map_or(crate::i18n::Locale::for_language(""), |p| p.locale);
+            return Some(crate::work_items_session::dispatch::unavailable_in(locale));
         }
         let context = self.tool_context(name);
         self.begin_tool_call(context.as_ref(), None);
@@ -440,7 +454,7 @@ pub(super) fn test_in_app_server(
     state.begin(active);
     Server::with_forwarded_authority(Box::new(ChatBackend {
         tools, state, events: Arc::default(), next_call: Arc::default(),
-        provenance: Some(HostProvenance::new(scope)), forwarded: None, helper: None, acp_document: None,
+        provenance: Some(HostProvenance::new_in(scope, crate::i18n::Locale::for_language(""))), forwarded: None, helper: None, acp_document: None,
         work_ready, work_expected, work_account, work_expected_account,
     }))
 }
@@ -479,11 +493,13 @@ pub(crate) fn serve_acp_cad(
     active: Arc<AtomicBool>,
     document: DocumentStamp,
     working_dir: std::path::PathBuf,
+    locale: crate::i18n::Locale,
     name: String,
     arguments: Value,
 ) -> (Result<Value, String>, bool) {
     let free = solidcraft_mcp::tool_is_free(&name);
-    let provenance = check.and_then(|check| check()).filter(AuthenticatedHostScope::is_provable).map(HostProvenance::new);
+    let provenance = check.and_then(|check| check()).filter(AuthenticatedHostScope::is_provable)
+        .map(|scope| HostProvenance::new_in(scope, locale));
     let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
     state.begin(active);
     let backend = ChatBackend {
@@ -600,23 +616,26 @@ impl HostBridge {
         Self::open_lane(tools, slot, None, Arc::new(std::sync::atomic::AtomicU64::new(0)),
             Arc::new(std::sync::atomic::AtomicU64::new(0)),
             Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            Arc::new(std::sync::atomic::AtomicU64::new(0)))
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            crate::i18n::Locale::for_language(""))
     }
 
     /// Run the host's live credential check on the MCP worker immediately before choosing the
     /// server's authority. A missing or failed check preserves the default closed server.
     pub(crate) fn open_checked(tools: Sender<ControlRequest>, check: Option<BridgeScopeCheck>,
         ready: Arc<std::sync::atomic::AtomicU64>, expected: Arc<std::sync::atomic::AtomicU64>,
-        account: Arc<std::sync::atomic::AtomicU64>, expected_account: Arc<std::sync::atomic::AtomicU64>) -> Result<Self, String> {
-        Self::open_lane(tools, Arc::new(OnceLock::new()), check, ready, expected, account, expected_account)
+        account: Arc<std::sync::atomic::AtomicU64>, expected_account: Arc<std::sync::atomic::AtomicU64>,
+        locale: crate::i18n::Locale) -> Result<Self, String> {
+        Self::open_lane(tools, Arc::new(OnceLock::new()), check, ready, expected, account, expected_account, locale)
     }
 
     fn open_lane(tools: Sender<ControlRequest>, provenance: Arc<OnceLock<HostProvenance>>, check: Option<BridgeScopeCheck>,
         ready: Arc<std::sync::atomic::AtomicU64>, expected: Arc<std::sync::atomic::AtomicU64>,
-        account: Arc<std::sync::atomic::AtomicU64>, expected_account: Arc<std::sync::atomic::AtomicU64>) -> Result<Self, String> {
+        account: Arc<std::sync::atomic::AtomicU64>, expected_account: Arc<std::sync::atomic::AtomicU64>,
+        locale: crate::i18n::Locale) -> Result<Self, String> {
         #[cfg(not(unix))]
         {
-            let _ = (tools, provenance, check, ready, expected, account, expected_account);
+            let _ = (tools, provenance, check, ready, expected, account, expected_account, locale);
             return Err("the Mastra bridge lane is unavailable on this platform".into());
         }
         #[cfg(unix)]
@@ -655,7 +674,7 @@ impl HostBridge {
                 .name("mastra-bridge".into())
                 .spawn(move || {
                     if let Some(scope) = check.and_then(|check| check()).filter(AuthenticatedHostScope::is_provable) {
-                        let _ = lane_provenance.set(HostProvenance::new(scope));
+                        let _ = lane_provenance.set(HostProvenance::new_in(scope, locale));
                     }
                     backend.provenance = lane_provenance.get().cloned();
                     let mut server = match lane_provenance.get() {
