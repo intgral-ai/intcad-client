@@ -21,11 +21,14 @@ import test_linux_real_tools
 FLAG = "INTCAD_REQUIRE_REAL_TOOLS"
 HERE = Path(__file__).resolve().parent
 VALIDATOR = "/usr/libexec/flatpak-validate-icon"
-# The only skips in this suite that are not about a missing pinned program:
-# opt-in inputs that a run provides on purpose (file -> reason prefix).
-OPT_IN_SKIPS = {
+# The only skips in this suite that are not about a missing pinned program
+# (file -> reason prefix): opt-in inputs that a run provides on purpose, and a
+# host capability that no tool install provides. Hosted ext4 runners take user
+# extended attributes, so the attribute tests run in CI.
+OTHER_SKIPS = {
     "test_linux_tar_smoke_runner.py": "set INTCAD_TEST_BWRAP=/usr/bin/bwrap",
     "test_package_assemble_fanout.py": "needs INTCAD_REAL_AGENT and INTCAD_FLATPAK_RUNTIME_HOME",
+    "test_native_package_readback.py": "this file system takes no user extended attributes",
 }
 
 
@@ -132,7 +135,7 @@ class MissingPinnedToolTests(unittest.TestCase):
 class EverySkipFollowsTheFlagTests(unittest.TestCase):
     """No test in this suite skips for a missing program except through the flag."""
 
-    def test_only_listed_opt_in_skips_bypass_the_flag(self):
+    def test_only_listed_other_skips_bypass_the_flag(self):
         direct = []
         for path in sorted(HERE.glob("test_*.py")):
             if path.name == Path(__file__).name:
@@ -146,7 +149,7 @@ class EverySkipFollowsTheFlagTests(unittest.TestCase):
                     continue
                 reasons = [arg.value for arg in node.args
                            if isinstance(arg, ast.Constant) and isinstance(arg.value, str)]
-                allowed = OPT_IN_SKIPS.get(path.name)
+                allowed = OTHER_SKIPS.get(path.name)
                 if allowed is None or not any(reason.startswith(allowed) for reason in reasons):
                     direct.append(f"{path.name}:{node.lineno}")
         self.assertEqual(direct, [], "skip through real_tools.missing() instead")
