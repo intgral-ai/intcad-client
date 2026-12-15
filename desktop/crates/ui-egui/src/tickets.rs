@@ -2135,7 +2135,7 @@ Tickets are this project's shared work list. You run them; the person reads them
   list the blocked ones at the end.
 - A ticket no longer needed: void it with the reason.
 - While a goal is open, a change the person asks for becomes change tickets under it, in the
-  current round. A new round (goal_round) starts only after the goal is closed (goal_close).
+  current round. A new round starts only after the goal is closed.
 - Write tickets in the person's language."#;
 
 /// The first and last lines of the tickets' state a message carries: said to be the app's, not the
@@ -2184,8 +2184,28 @@ pub fn note(app: &mut SolveApp) -> Option<String> {
         refresh(app);
         let goals = tickets::goals(&root).unwrap_or_default();
         let by = app.tickets.host.assistant();
-        Some(state_note(&app.tickets.tickets, &goals, &by))
+        let mut state = state_note(&app.tickets.tickets, &goals, &by);
+        if let Some(line) = bound_work_items_goal(app) {
+            state = state.replacen(STATE_CLOSES, &format!("{line}\n{STATE_CLOSES}"), 1);
+        }
+        Some(state)
     }
+}
+
+/// The goal this chat is bound to, for the model's own context: its title, key and the id the
+/// Work Items tools take, so a model never has to guess one from another tool's example.
+#[cfg(not(target_arch = "wasm32"))]
+fn bound_work_items_goal(app: &mut SolveApp) -> Option<String> {
+    let goal = app.work_items_session.active_binding()?.goal().to_owned();
+    let root = root(app)?;
+    let found = intcad_project::work_items::WorkItems::open(&root).ok()?.load(&goal).ok()?;
+    let item = found.item?;
+    let key = item.key.as_deref().unwrap_or_default();
+    let title = cut(&item.title, TITLE_CHARS);
+    let named = if key.is_empty() { format!("\"{title}\"") } else { format!("{key} \"{title}\"") };
+    Some(format!(
+        "Work Items goal in hand: {named}, and the id the Work Items tools take is {goal}; it is this chat's bound goal."
+    ))
 }
 
 /// [`note`] for these tickets and goals, seen by the Assistant `by`.

@@ -1586,7 +1586,7 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             );
             Ok(json!({}))
         }
-        Ok(Outcome::Command(value)) => Ok(chat_result(worker.kind, value)),
+        Ok(Outcome::Command(value)) => Ok(chat_result(worker.kind, value, app.work_items_session.active_binding().map(|binding| binding.goal()))),
         Ok(Outcome::Reviewed(value, review)) if current => {
             app.work_items_session.dispatch.review = Some((worker.lease.clone(), review));
             app.work_items_session.dispatch.integration = None;
@@ -1678,7 +1678,7 @@ fn inspected_item(raw: &Value, summary: Value) -> Value {
     item
 }
 
-fn chat_result(kind: Kind, value: Value) -> Value {
+fn chat_result(kind: Kind, value: Value, bound: Option<&str>) -> Value {
     let item = |item: &Value| {
         let links: Vec<_> = item["links"]
             .as_array()
@@ -1703,7 +1703,13 @@ fn chat_result(kind: Kind, value: Value) -> Value {
         Kind::Inspect => {
             json!({"item":inspected_item(&value["item"], item(&value["item"])), "version":value["version"]})
         }
-        Kind::List => json!({"items":items("items")}),
+        Kind::List => {
+            let mut rows = items("items").unwrap_or_default();
+            for row in &mut rows {
+                row["bound"] = json!(row["id"].as_str().is_some_and(|id| Some(id) == bound));
+            }
+            json!({"items":rows})
+        }
         Kind::OpenDecisions => json!({"decisions":items("decisions")}),
         Kind::Gate => {
             let requirements: Vec<_> = value["requirements"].as_array().into_iter().flatten().map(|row|

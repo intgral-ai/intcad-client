@@ -2291,7 +2291,9 @@ pub(crate) fn work_actor_name(app: &SolveApp) -> String {
     let mut name = String::new();
     for c in composed.unwrap_or(&app.agent_chat.agent).chars() {
         let c = if c == ':' || c.is_control() { ' ' } else { c };
-        if name.len() + c.len_utf8() > 200 {
+        // One label for every Work Items use: the actor trailer takes 200 bytes, and a
+        // contribution's branch takes 64 characters, so the shorter limit is the one.
+        if name.chars().count() >= 64 || name.len() + c.len_utf8() > 200 {
             break;
         }
         name.push(c);
