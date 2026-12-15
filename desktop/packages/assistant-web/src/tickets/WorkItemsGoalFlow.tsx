@@ -80,12 +80,12 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words, st
     return { kind: 'openAssistant', group: 'active', state: words.workItemsGoalStopped, action: words.workItemsHandoffOpen, step: 3 };
   }
   const step = !integrated ? 1 : goal.requirements.length ? 2 : 0;
-  // The page receives no turn state, so a bound Assistant conversation with nothing produced yet
-  // stands for the working turn: pending checks alone are not work to review. Once work exists,
-  // the gate below may call the goal ready for review even though the conversation stays bound.
-  const worked = outcome != null || goal.tasks.length > 0 || goal.requirements.some(row => row.confirmed === true
-    && (row.verdict === 'pass' || row.verdict === 'waived'));
-  if (goal.session && !worked) {
+  // The inbox carries the chat's own busy state, the one its header shows, and `session` is set
+  // only when this goal is bound to this window's conversation: together they are the goal's
+  // turn. A running turn is working and never ready for review, even when earlier work or a
+  // waiver would open the gate, and the gate's review stays the one secondary action. A bound
+  // conversation with no running turn has nothing to do, so it says it stopped.
+  if (goal.session && goal.assistantRunning) {
     const review = goalReviewSecond(goal, words);
     return { kind: 'progress', group: 'active', state: goal.assistantAvailable === false ? words.workItemsHandoffBound : words.workItemsGoalWorking,
       action: words.workItemsGoalProgress, step, secondary: true, ...(review ? { second: review } : {}) };
@@ -93,10 +93,12 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words, st
   if (canOpenAcceptance(goal)) {
     return { kind: 'review', group: 'active', state: words.workItemsGoalReviewReady, action: words.workItemsGoalReviewWork, step: 3 };
   }
-  return goal.session
-    ? { kind: 'progress', group: 'active', state: goal.assistantAvailable === false ? words.workItemsHandoffBound : words.workItemsGoalWorking,
-      action: words.workItemsGoalProgress, step, secondary: true }
-    : { ...stopped, state: words.workItemsGoalStopped, step };
+  // Nothing to review and no running turn: the bound goal says it stopped and keeps the existing
+  // progress action, rather than offering the hand-off again or claiming to be working.
+  if (goal.session) {
+    return { kind: 'progress', group: 'active', state: words.workItemsGoalStopped, action: words.workItemsGoalProgress, step };
+  }
+  return { ...stopped, state: words.workItemsGoalStopped, step };
 }
 
 export function goalRequest(inbox: WorkItemsInbox, goal: Goal) {

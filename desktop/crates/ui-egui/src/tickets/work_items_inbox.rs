@@ -20,6 +20,9 @@ pub struct InboxSnapshot {
     pub human_controls_ready: bool,
     /// A recorded choice's continuation did not start; the bound goal offers to continue.
     pub continuation_stalled: bool,
+    /// The Assistant's chat is running a turn: the busy state its header shows. With a goal's
+    /// `session`, this is that goal's own working turn.
+    pub assistant_running: bool,
     pub loaded: bool,
     pub unknown: bool,
     pub refreshing: bool,
@@ -415,6 +418,7 @@ pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
     app.tickets.work_items_inbox.requested = true;
     let state = &app.tickets.work_items_inbox;
     let mut snapshot = state.snapshot.clone();
+    snapshot.assistant_running = matches!(app.agent_chat.state(), crate::agent_chat::State::Busy);
     snapshot.human_controls_ready = state.scope.as_ref().is_some_and(|scope| scope.live.copy().is_some());
     snapshot.continuation_stalled = state.continuation_stalled;
     snapshot.words = request_words();

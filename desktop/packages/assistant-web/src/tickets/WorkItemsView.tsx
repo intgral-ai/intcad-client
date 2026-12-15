@@ -690,6 +690,12 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         </div>
         {next.second && reviewBlocked}
       </>;
+      // While the bound turn runs, the detail keeps the gate's review as the same secondary
+      // action the card offers, so a gate-ready goal never loses its acceptance entry.
+      case 'progress': return next.second ? <>
+        <div className="mt-2 flex flex-wrap gap-2">{reviewEntry('ghost')}</div>
+        {reviewBlocked}
+      </> : null;
       case 'continue': return canWrite && <Button size="sm" variant="primary" disabled={owned || goalBlocks}
         onClick={() => post({ type: 'ticket_work_items_continue_goal', context, goal: flowGoal.goal })}>{next.action}</Button>;
       default: return null;

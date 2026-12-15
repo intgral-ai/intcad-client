@@ -705,6 +705,9 @@ export interface WorkItemsInbox {
   humanControlsReady?: boolean;
   /** A recorded choice's continuation did not start; the bound goal offers to continue. */
   continuationStalled?: boolean;
+  /** The Assistant's chat is running a turn: the busy state its header shows. With a goal's
+   * `session`, this is that goal's own working turn. */
+  assistantRunning?: boolean;
   readOnly?: boolean;
   loaded: boolean;
   refreshing?: boolean;
