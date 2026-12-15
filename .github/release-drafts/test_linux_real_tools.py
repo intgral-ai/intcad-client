@@ -24,7 +24,8 @@ import zlib
 import linux_appimage_producer as appimage
 import linux_deb_producer as deb
 import package_tools
-from test_linux_format_readback import RECIPE, SCRIPT
+import linux_format_readback as readback
+from test_linux_format_readback import METAINFO, RECIPE, SCRIPT
 
 HERE = Path(__file__).resolve().parent
 LOCK = package_tools.load_tool_lock(HERE / "package_tools.lock.json")
@@ -74,6 +75,7 @@ TREE = {
     "lib/intcad/mastra-agent/node_modules/x/empty.js": (b"", "0644"),
     "lib/intcad/mastra-agent/node_modules/x/protocol.$.js": (b"// dollar\n", "0644"),
     "share/doc/intcad/NOTICE": (b"notice\n", "0644"),
+    readback.APP_METAINFO: (METAINFO, "0644"),
     f"share/applications/{APP}.desktop": (
         b"[Desktop Entry]\nType=Application\nName=Intcad\nExec=intcad %f\n"
         b"Icon=ai.intgral.intcad\nCategories=Graphics;\n", "0644"),
@@ -118,8 +120,11 @@ class RealToolTests(unittest.TestCase):
                     "tools": {name: sha(path.read_bytes())
                               for name, path in assets.items()}}
 
+        calls = []
+
         @contextmanager
         def staged(*args, **kwargs):
+            calls.append(None)
             tree = Path(tempfile.mkdtemp(dir=kwargs["workspace"]))
             for name, (raw, mode) in TREE.items():
                 path = tree / name
@@ -129,9 +134,26 @@ class RealToolTests(unittest.TestCase):
             for path in [tree, *tree.rglob("*")]:
                 if path.is_dir():
                     path.chmod(0o755)
+                # Each staging has other file times, as on another day.
+                moment = 1_600_000_000 + 86_400 * len(calls) + len(path.name)
+                os.utime(path, (moment, moment))
             yield tree, approval
 
         return patch.object(lane, "verified_format_stage", side_effect=staged)
+
+    def twice(self, lane, assets, **options):
+        """Build the same approved inputs twice; return the first package."""
+        packages = []
+        for name in ("out", "again"):
+            with self.stage(lane, assets):
+                packages.append(lane.produce(assets=assets, output=self.root / name,
+                                             inputs={}, **options))
+        self.assertEqual(packages[0].name, packages[1].name)
+        self.assertEqual(
+            hashlib.sha256(packages[0].read_bytes()).hexdigest(),
+            hashlib.sha256(packages[1].read_bytes()).hexdigest(),
+            "two builds of the same approved inputs differ")
+        return packages[0]
 
     def changed(self):
         """An approval that differs from what the package really installs."""
@@ -141,8 +163,7 @@ class RealToolTests(unittest.TestCase):
     def test_deb_through_the_pinned_nfpm_and_dpkg_deb(self):
         assets = self.kit(("nfpm", "dpkg-deb"),
                           {"nfpm.yaml": REAL_RECIPE, "postinst.sh": SCRIPT})
-        with self.stage(deb, assets):
-            package = deb.produce(assets=assets, output=self.root / "out", inputs={})
+        package = self.twice(deb, assets)
         self.assertEqual(package.name, "intcad-0.1.4-linux-x86_64.deb")
         self.assertEqual(package.read_bytes()[:8], b"!<arch>\n")
         with self.stage(deb, assets, self.changed()), \
@@ -173,16 +194,14 @@ class RealToolTests(unittest.TestCase):
             names.append(head[110:head.index(b"\0", 110)])
             return real_verify(stream, files)
 
-        with self.stage(deb, assets), \
-                patch.object(deb, "_run_status", side_effect=status), \
+        with patch.object(deb, "_run_status", side_effect=status), \
                 patch.object(deb, "verify_rpm_data", side_effect=verify):
-            package = deb.produce(assets=assets, output=self.root / "out",
-                                  inputs={}, format_name="rpm")
+            package = self.twice(deb, assets, format_name="rpm")
         self.assertEqual(package.name, "intcad-0.1.4-linux-x86_64.rpm")
         # The pinned pair's known behaviour, which the lane is written for:
         # rpm2cpio exits 1 on nfpm's archive size, and members are absolute.
-        self.assertEqual(statuses, [1])
-        self.assertEqual(names, [b"/usr/bin/intcad"])
+        self.assertEqual(statuses, [1, 1])
+        self.assertEqual(names, [b"/usr/bin/intcad"] * 2)
         with self.stage(deb, assets, self.changed()), \
                 self.assertRaisesRegex(deb.Refused, "RPM header"):
             deb.produce(assets=assets, output=self.root / "changed", inputs={},
@@ -192,8 +211,7 @@ class RealToolTests(unittest.TestCase):
     def test_appimage_through_the_pinned_appimagetool_and_unsquashfs(self):
         assets = self.kit(("appimagetool", "runtime", "unsquashfs"),
                           {"AppRun": b"#!/bin/sh\nexec \"$(dirname \"$0\")/usr/bin/intcad\" \"$@\"\n"})
-        with self.stage(appimage, assets):
-            package = appimage.produce(assets=assets, output=self.root / "out", inputs={})
+        package = self.twice(appimage, assets)
         self.assertEqual(package.name, "intcad-0.1.4-linux-x86_64.AppImage")
         self.assertEqual(package.read_bytes()[8:11], b"AI\x02")
         with self.stage(appimage, assets, self.changed()), \

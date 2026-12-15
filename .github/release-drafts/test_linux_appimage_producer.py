@@ -28,5 +28,11 @@ class AppImageProducerTests(unittest.TestCase):
             runtime = b"\x7fELF" + bytes(4) + b"AI\x02" + bytes(53)
             candidate.write_bytes(runtime + b"hsqs")
             appimage.check_image(candidate, len(runtime))
+            # The file system's own creation time is the release time.
+            epoch = 1797206400
+            candidate.write_bytes(runtime + b"hsqs" + bytes(4) + epoch.to_bytes(4, "little"))
+            appimage.check_image(candidate, len(runtime), epoch)
+            with self.assertRaisesRegex(appimage.Refused, "creation time"):
+                appimage.check_image(candidate, len(runtime), epoch + 1)
             with self.assertRaisesRegex(appimage.Refused, "SquashFS"):
                 appimage.check_image(candidate, len(runtime) - 1)

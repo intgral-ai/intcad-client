@@ -25,6 +25,13 @@ def newc(name, raw, mode):
 TRAILER = newc("TRAILER!!!", b"", 0)
 SCRIPT = b"#!/bin/sh\nexit 0\n"
 MAINTAINER = "Intgral <https://github.com/intgral-ai/intcad>"
+EPOCH = 1797206400  # 2026-12-14T00:00:00Z
+METAINFO = b"""<component>
+  <releases>
+    <release version="0.1.4" date="2026-12-14"/>
+  </releases>
+</component>
+"""
 # Shaped like the candidate's desktop/packaging/linux/nfpm.yaml.
 RECIPE = b"""# .deb and .rpm packages (nfpm).
 name: intcad
@@ -90,12 +97,13 @@ FILES = {
 }
 
 
-def rpm_answers(files=FILES, version="0.1.4", declared=DECLARED, script=SCRIPT):
+def rpm_answers(files=FILES, version="0.1.4", declared=DECLARED, script=SCRIPT,
+                epoch=EPOCH):
     """What the pinned rpm prints for each header query of an nfpm package."""
     listing = [f"100{row['mode'][1:]}\troot\troot\t{row['size']}\t"
-               f"{row['sha256'][7:]}\t0\t\t/usr/{name}"
+               f"{row['sha256'][7:]}\t0\t\t{epoch}\t/usr/{name}"
                for name, row in files.items()]
-    listing += [f"40755\troot\troot\t4096\t\t0\t\t/{name}" for name in sorted(
+    listing += [f"40755\troot\troot\t4096\t\t0\t\t{epoch}\t/{name}" for name in sorted(
         {str(parent) for name in files
          for parent in PurePosixPath("usr/" + name).parents} - {".", "usr", "usr/bin",
                                                                 "usr/lib", "usr/share"})]
@@ -103,7 +111,7 @@ def rpm_answers(files=FILES, version="0.1.4", declared=DECLARED, script=SCRIPT):
                  + [f"P\t{declared['name']} = {version}-{declared['release']}"]
                  + [f"W\t{item}" for item in declared["rpm"]["recommends"]])
     summary = [declared["name"], version, declared["release"], "x86_64", "linux",
-               "8", "/bin/sh", "/bin/sh",
+               "8", "/bin/sh", "/bin/sh", str(epoch), readback.BUILD_HOST,
                "".join(f"{tag}=0," for tag in readback.RPM_ABSENT)]
     return {"summary": ("\n".join(summary) + "\n").encode(),
             "relations": "".join(line + "\n" for line in relations).encode(),
@@ -112,7 +120,8 @@ def rpm_answers(files=FILES, version="0.1.4", declared=DECLARED, script=SCRIPT):
 
 
 def control_tar(files=FILES, version="0.1.4", declared=DECLARED, script=SCRIPT, *,
-                fields=None, extra=(), owner=0, script_mode=0o755):
+                fields=None, extra=(), owner=0, script_mode=0o755, mtime=EPOCH,
+                sums=None):
     """A DEB control archive as the pinned nfpm writes it."""
     control = {
         "Package": declared["name"], "Version": f"{version}-{declared['release']}",
@@ -126,7 +135,9 @@ def control_tar(files=FILES, version="0.1.4", declared=DECLARED, script=SCRIPT, 
     control.update(fields or {})
     text = "".join(f"{key}: {value}\n" for key, value in control.items()
                    if value is not None).encode()
-    sums = "".join(f"{'0' * 32}  usr/{name}\n" for name in files).encode()
+    if sums is None:
+        sums = {name: "0" * 32 for name in files}
+    sums = "".join(f"{value}  usr/{name}\n" for name, value in sums.items()).encode()
     members = [("./control", text, 0o644), ("./md5sums", sums, 0o644),
                ("./postinst", script, script_mode), ("./postrm", script, script_mode),
                *extra]
@@ -135,8 +146,20 @@ def control_tar(files=FILES, version="0.1.4", declared=DECLARED, script=SCRIPT, 
         for name, raw, mode in members:
             item = tarfile.TarInfo(name)
             item.size, item.mode, item.uid, item.gid = len(raw), mode, owner, owner
+            item.mtime = mtime
             tar.addfile(item, io.BytesIO(raw))
     return archive.getvalue()
+
+
+def deb_container(mtime=EPOCH, names=("debian-binary", "control.tar.gz", "data.tar.gz"),
+                  owner=0):
+    """The outer ar archive of a DEB as the pinned nfpm writes it."""
+    raw = b"!<arch>\n"
+    for name in names:
+        body = b"2.0\n" if name == "debian-binary" else b"body"
+        raw += (f"{name:<16}{mtime:<12}{owner:<6}{owner:<6}{'100644':<8}{len(body):<10}"
+                .encode() + b"`\n" + body + (b"\n" if len(body) % 2 else b""))
+    return raw
 
 
 class LinuxFormatReadbackTests(unittest.TestCase):
@@ -202,7 +225,7 @@ class LinuxFormatReadbackTests(unittest.TestCase):
 
     def check_rpm(self, answers):
         readback.verify_rpm_header(answers, FILES, version="0.1.4",
-                                   recipe=DECLARED, script=SCRIPT)
+                                   recipe=DECLARED, script=SCRIPT, epoch=EPOCH)
 
     def test_rpm_header_equals_the_document_and_the_recipe(self):
         good = rpm_answers()
@@ -223,7 +246,7 @@ class LinuxFormatReadbackTests(unittest.TestCase):
 
         def flag(name):
             self.assertIn(name, readback.RPM_ABSENT)
-            return summary(8, "".join(
+            return summary(10, "".join(
                 f"{tag}={int(tag == name)}," for tag in readback.RPM_ABSENT).encode())
 
         cases = {
@@ -233,6 +256,12 @@ class LinuxFormatReadbackTests(unittest.TestCase):
             "arch": ("summary", summary(3, b"noarch")),
             "digest algorithm": ("summary", summary(5, b"1")),
             "script interpreter": ("summary", summary(6, b"/usr/bin/python3")),
+            "build time": ("summary", summary(8, str(EPOCH + 1).encode())),
+            "build host": ("summary", summary(9, b"runner-7f3a")),
+            "file time": ("files", files(7, str(EPOCH + 1).encode())),
+            "directory time": ("files", good["files"].replace(
+                f"\t{EPOCH}\t/usr/share/doc/intcad\n".encode(),
+                f"\t{EPOCH - 1}\t/usr/share/doc/intcad\n".encode())),
             **{f"{name} present": ("summary", flag(name)) for name in (
                 "EPOCH", "PREIN", "PREUN", "PRETRANS", "POSTTRANS", "VERIFYSCRIPT",
                 "TRIGGERNAME", "FILETRIGGERNAME", "TRANSFILETRIGGERNAME",
@@ -257,15 +286,15 @@ class LinuxFormatReadbackTests(unittest.TestCase):
             "missing file": ("files", good["files"].replace(row + b"\n", b"")),
             "duplicate file": ("files", good["files"] + row + b"\n"),
             "extra file": ("files", good["files"] + b"\t".join(
-                [*fields[:7], b"/usr/bin/extra"]) + b"\n"),
+                [*fields[:8], b"/usr/bin/extra"]) + b"\n"),
             "path outside usr": ("files", good["files"] + b"\t".join(
-                [*fields[:7], b"/etc/cron.d/x"]) + b"\n"),
-            "unclean path": ("files", files(7, b"/usr/share/doc/../doc/intcad/NOTICE")),
+                [*fields[:8], b"/etc/cron.d/x"]) + b"\n"),
+            "unclean path": ("files", files(8, b"/usr/share/doc/../doc/intcad/NOTICE")),
             "extra directory": ("files", good["files"]
-                                + b"40755\troot\troot\t4096\t\t0\t\t/usr/local\n"),
+                                + f"40755\troot\troot\t4096\t\t0\t\t{EPOCH}\t/usr/local\n".encode()),
             "directory mode": ("files", good["files"].replace(
-                b"40755\troot\troot\t4096\t\t0\t\t/usr/share/doc/intcad\n",
-                b"40777\troot\troot\t4096\t\t0\t\t/usr/share/doc/intcad\n")),
+                f"40755\troot\troot\t4096\t\t0\t\t{EPOCH}\t/usr/share/doc/intcad\n".encode(),
+                f"40777\troot\troot\t4096\t\t0\t\t{EPOCH}\t/usr/share/doc/intcad\n".encode())),
             "malformed row": ("files", good["files"] + b"garbage\n"),
         }
         for label, (key, value) in cases.items():
@@ -276,8 +305,75 @@ class LinuxFormatReadbackTests(unittest.TestCase):
         self.assertEqual(set(readback.RPM_QUERIES), set(good))
 
     def check_deb(self, raw):
-        readback.verify_deb_control(io.BytesIO(raw), FILES, version="0.1.4",
-                                    recipe=DECLARED, script=SCRIPT, maintainer=MAINTAINER)
+        return readback.verify_deb_control(
+            io.BytesIO(raw), FILES, version="0.1.4", recipe=DECLARED, script=SCRIPT,
+            maintainer=MAINTAINER, epoch=EPOCH)
+
+    def test_release_time_is_the_approved_metadata_release_date(self):
+        self.assertEqual(readback.release_epoch(METAINFO, "0.1.4"), EPOCH)
+        history = METAINFO.replace(
+            b"  </releases>", b'    <release version="0.1.3" date="2026-11-01"/>\n  </releases>')
+        self.assertEqual(readback.release_epoch(history, "0.1.4"), EPOCH)
+        cases = {
+            "another version": (METAINFO, "0.1.5"),
+            "twice": (METAINFO.replace(b"  </releases>", b'    <release version="0.1.4" '
+                                       b'date="2026-12-15"/>\n  </releases>'), "0.1.4"),
+            "no date": (METAINFO.replace(b' date="2026-12-14"', b""), "0.1.4"),
+            "impossible date": (METAINFO.replace(b"2026-12-14", b"2026-02-30"), "0.1.4"),
+            "template": (METAINFO.replace(b"2026-12-14", b"@DATE@"), "0.1.4"),
+            "before 1980": (METAINFO.replace(b"2026-12-14", b"1970-01-01"), "0.1.4"),
+            "not text": (b"\xff" + METAINFO, "0.1.4"),
+        }
+        for label, (raw, version) in cases.items():
+            with self.subTest(label), self.assertRaisesRegex(readback.Refused, "release date"):
+                readback.release_epoch(raw, version)
+
+    def test_deb_container_members_carry_the_release_time(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "fixture.deb"
+            path.write_bytes(deb_container())
+            readback.verify_deb_container(path, EPOCH)
+            for label, raw in {
+                "time": deb_container(EPOCH + 1),
+                "owner": deb_container(owner=1000),
+                "extra member": deb_container(names=(
+                    "debian-binary", "control.tar.gz", "data.tar.gz", "_gpgorigin")),
+                "order": deb_container(names=(
+                    "control.tar.gz", "debian-binary", "data.tar.gz")),
+                "truncated": deb_container()[:-3],
+                "not ar": b"\xed\xab\xee\xdb",
+            }.items():
+                path.write_bytes(raw)
+                with self.subTest(label), self.assertRaisesRegex(readback.Refused,
+                                                                 "DEB container"):
+                    readback.verify_deb_container(path, EPOCH)
+
+    def test_deb_checksum_list_and_member_times_follow_the_data(self):
+        import hashlib as digests
+        md5 = {"bin/intcad": digests.md5(b"exact").hexdigest()}
+        files = {"bin/intcad": FILES["bin/intcad"]}
+
+        def data(mtime=EPOCH, raw=b"exact"):
+            archive = io.BytesIO()
+            with tarfile.open(fileobj=archive, mode="w") as tar:
+                item = tarfile.TarInfo("./usr/bin/intcad")
+                item.size, item.mode, item.mtime = len(raw), 0o755, mtime
+                tar.addfile(item, io.BytesIO(raw))
+            archive.seek(0)
+            return archive
+
+        listed = readback.verify_deb_control(
+            io.BytesIO(control_tar(files, sums=md5)), files, version="0.1.4",
+            recipe=DECLARED, script=SCRIPT, maintainer=MAINTAINER, epoch=EPOCH)
+        self.assertEqual(listed, md5)
+        readback.verify_deb_data(data(), files, epoch=EPOCH, md5sums=listed)
+        with self.assertRaisesRegex(readback.Refused, "time"):
+            readback.verify_deb_data(data(EPOCH + 1), files, epoch=EPOCH, md5sums=listed)
+        with self.assertRaisesRegex(readback.Refused, "checksum"):
+            readback.verify_deb_data(data(), files, epoch=EPOCH,
+                                     md5sums={"bin/intcad": "0" * 32})
+        with self.assertRaisesRegex(readback.Refused, "checksum"):
+            readback.verify_deb_data(data(), files, epoch=EPOCH, md5sums={})
 
     def test_deb_control_equals_the_document_and_the_recipe(self):
         self.check_deb(control_tar())
@@ -289,6 +385,7 @@ class LinuxFormatReadbackTests(unittest.TestCase):
             "changed script": control_tar(script=SCRIPT + b"curl example.invalid\n"),
             "script mode": control_tar(script_mode=0o4755),
             "owner": control_tar(owner=1000),
+            "member time": control_tar(mtime=EPOCH + 1),
             "package": control_tar(fields={"Package": "other"}),
             "version": control_tar(fields={"Version": "0.1.4-2"}),
             "architecture": control_tar(fields={"Architecture": "all"}),
