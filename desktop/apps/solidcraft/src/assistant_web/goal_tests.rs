@@ -2848,11 +2848,13 @@ fn a_message_typed_during_the_handoff_wait_stays_in_the_box_and_is_not_sent() {
     ui::work_items_session::end(&mut usable.app, &existing).unwrap();
     let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
     ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal").unwrap();
-    // The person types while the goal opens: the words stay in the box, unsent.
+    // The person types while the goal opens: the words are refused, unsent, and the host copies
+    // nothing into its own box (the page's composer keeps the draft).
     ui::agent_chat::send(&mut usable.app, &usable.ctx, "Also rename the bracket".into());
     assert!(!usable.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })),
         "a message typed during the wait is not sent into the old conversation");
-    assert_eq!(usable.app.agent_chat.input, "Also rename the bracket", "the typed text stays in the box");
+    assert!(usable.app.agent_chat.input.trim().is_empty(),
+        "the host does not copy the WebView composer's draft into AgentChat.input");
     let notices: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
         ui::agent_chat::Item::Notice { text, .. } => Some(text.words()),
         _ => None,
@@ -2871,11 +2873,32 @@ fn a_message_typed_during_the_handoff_wait_stays_in_the_box_and_is_not_sent() {
     assert!(!sent.iter().any(|text| text.contains("Also rename the bracket")), "{sent:?}");
 }
 
-/// The words a hand-off keeps back, and the plain wait it shows instead of sending them.
-fn held_by_the_handoff(fixture: &Goal, words: &str) {
+/// Whether the page is told a goal hand-off is under way, as the WebView's composer reads it.
+fn handoff_under_way(fixture: &mut Goal) -> bool {
+    let state: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut fixture.app)).unwrap();
+    state["handoffUnderWay"] == true
+}
+
+/// Pump the owner frames until `ready`, or fail with what the page last said.
+fn pump_until(fixture: &mut Goal, ready: impl Fn(&mut Goal) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        fixture.app.logic(&fixture.ctx);
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        if ready(fixture) { return; }
+        assert!(Instant::now() < deadline, "the hand-off did not settle: {}", fixture.state());
+        std::thread::yield_now();
+    }
+}
+
+/// The words a hand-off keeps back, and the plain wait it shows instead of sending them. The
+/// Page's composer keeps the draft itself; the host only refuses and says why.
+fn held_by_the_handoff(fixture: &mut Goal, _words: &str) {
+    assert!(handoff_under_way(fixture), "the page is told the hand-off is under way");
     assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })),
         "a message typed while the goal hands over is not sent into the conversation it is about to start");
-    assert_eq!(fixture.app.agent_chat.input, words, "the typed text stays in the box");
+    assert!(fixture.app.agent_chat.input.trim().is_empty(),
+        "the host keeps no copy of the page's draft");
     let notices: Vec<String> = fixture.app.agent_chat.items.iter().filter_map(|item| match item {
         ui::agent_chat::Item::Notice { text, .. } => Some(text.words()),
         _ => None,
@@ -2894,7 +2917,7 @@ fn a_message_typed_while_a_goal_definition_records_waits_for_the_hand_off() {
         "draft":{"description":"Improve the bracket","design":"Box.sc","requirements":["Keep the mounting holes"],"extract":true}}))
         .expect("the native handoff admits a goal");
     ui::agent_chat::send(&mut fixture.app, &fixture.ctx, "Also rename the bracket".into());
-    held_by_the_handoff(&fixture, "Also rename the bracket");
+    held_by_the_handoff(&mut fixture, "Also rename the bracket");
 }
 
 #[test]
@@ -2906,7 +2929,7 @@ fn a_message_typed_while_the_goal_opens_waits_and_the_handoff_still_opens() {
     let action = open_assistant_action(&mut usable, receipt["item"].as_str().unwrap(), None);
     usable.send(action).unwrap();
     ui::agent_chat::send(&mut usable.app, &usable.ctx, "Also rename the bracket".into());
-    held_by_the_handoff(&usable, "Also rename the bracket");
+    held_by_the_handoff(&mut usable, "Also rename the bracket");
     // The hand-off still opens on the empty conversation: the held words are no refusal.
     await_preset(&mut usable);
     let sent: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
@@ -2918,8 +2941,9 @@ fn a_message_typed_while_the_goal_opens_waits_and_the_handoff_still_opens() {
     let refusal = usable.state()["workItemsHandoffNotice"].clone();
     assert!(refusal.is_null() || !refusal.as_str().unwrap().contains("conversation"),
         "the held message did not make the hand-off refuse: {refusal}");
-    assert_eq!(usable.app.agent_chat.input, "Also rename the bracket",
-        "the held words wait for the person's next message");
+    assert!(usable.app.agent_chat.input.trim().is_empty(),
+        "the host keeps no copy of the page's draft after the first turn starts");
+    assert!(!handoff_under_way(&mut usable), "the first turn started: the composer sends again");
     // Once the first turn started, the box sends normally again: the message joins the turn's
     // queue (or the conversation) instead of waiting for the hand-off.
     ui::agent_chat::send(&mut usable.app, &usable.ctx, "Thanks".into());
@@ -2940,15 +2964,121 @@ fn a_message_held_by_a_stopped_handoff_sends_once_it_stops() {
     let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
     ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal").unwrap();
     ui::agent_chat::send(&mut usable.app, &usable.ctx, "Also rename the bracket".into());
-    held_by_the_handoff(&usable, "Also rename the bracket");
+    held_by_the_handoff(&mut usable, "Also rename the bracket");
     // The wait ends without a turn: the words are free to go as the person's own message.
     ui::agent_chat::test_expire_handoff(&mut usable.app);
     ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
     assert_eq!(ui::agent_chat::test_handoff_pending(&usable.app), None, "the hand-off stopped");
+    assert!(!handoff_under_way(&mut usable), "a stopped hand-off ends the hold");
     ui::agent_chat::send(&mut usable.app, &usable.ctx, "Also rename the bracket".into());
     assert!(usable.app.agent_chat.items.iter().any(|item| matches!(item,
         ui::agent_chat::Item::User { text, .. } if text.contains("Also rename the bracket"))),
         "the words send once the hand-off stops");
+}
+
+/// Start a delegated goal definition that will auto-open the Assistant, and stop before its
+/// record settles: the hand-off holds the composer from this press on.
+fn begin_recording_hold(fixture: &mut Goal) {
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":context,"request":"hold",
+        "draft":{"description":"Improve the bracket","design":"Box.sc","requirements":[],"extract":false}}))
+        .expect("the native handoff admits a goal");
+    assert!(handoff_under_way(fixture), "the hold starts with the press");
+}
+
+#[test]
+fn the_hand_off_holds_the_composer_from_the_press_to_the_first_turn() {
+    let mut fixture = Goal::bare();
+    ready_assistant(&mut fixture);
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":context,"request":"delegate",
+        "draft":{"description":"Improve the bracket","design":"Box.sc","requirements":[],"extract":false}}))
+        .expect("the native handoff admits a goal");
+    assert!(handoff_under_way(&mut fixture), "the hold starts with the press (recording)");
+    let receipt = settle_delegation(&mut fixture);
+    assert_eq!(receipt["status"], "recorded", "{receipt}");
+    assert!(handoff_under_way(&mut fixture), "the hold covers the receipt before the page's auto-open");
+    let action = open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
+    fixture.send(action).unwrap();
+    assert!(handoff_under_way(&mut fixture), "the hold covers the open's stages");
+    pump_until(&mut fixture, |fixture| ui::agent_chat::test_handoff_pending(&fixture.app).is_some());
+    assert!(handoff_under_way(&mut fixture), "the hold covers the first-turn wait");
+    await_preset(&mut fixture);
+    assert!(!handoff_under_way(&mut fixture), "the first turn started: the hold ends");
+}
+
+#[test]
+fn the_hand_off_hold_ends_when_the_open_is_refused() {
+    let mut fixture = Goal::bare();
+    ready_assistant(&mut fixture);
+    let receipt = delegate(&mut fixture);
+    assert!(handoff_under_way(&mut fixture), "the recorded goal still holds before its open");
+    let _other = ui::work_items_session::bind(&mut fixture.app, "other").unwrap();
+    let action = open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
+    assert!(fixture.send(action).is_err(), "a bound conversation refuses the open");
+    assert!(!handoff_under_way(&mut fixture), "a refusal ends the hold");
+}
+
+#[test]
+fn the_hand_off_hold_ends_on_stop_or_new_chat() {
+    let mut stopped = Goal::bare();
+    begin_recording_hold(&mut stopped);
+    ui::agent_chat::cancel(&mut stopped.app);
+    assert!(!handoff_under_way(&mut stopped), "Stop ends the hold");
+
+    let mut cleared = Goal::bare();
+    begin_recording_hold(&mut cleared);
+    ui::agent_chat::new_chat(&mut cleared.app);
+    assert!(!handoff_under_way(&mut cleared), "New chat ends the hold");
+}
+
+#[test]
+fn the_hand_off_hold_ends_when_the_account_changes() {
+    let mut fixture = Goal::bare();
+    begin_recording_hold(&mut fixture);
+    fixture.app.account = ui::account::State::with_port(Box::new(
+        Account::lifecycle("bob", ui::account::LifecycleEvent::SignedOut)));
+    fixture.app.drain_account_lifecycle();
+    assert!(!handoff_under_way(&mut fixture), "a sign-out ends the hold");
+}
+
+#[test]
+fn the_hand_off_hold_ends_when_the_assistant_asks_for_a_sign_in() {
+    let mut fixture = Goal::bare();
+    let receipt = delegate(&mut fixture);
+    ready_assistant(&mut fixture);
+    let action = open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
+    fixture.send(action).unwrap();
+    assert!(handoff_under_way(&mut fixture), "the open holds before the sign-in is asked for");
+    ui::agent_chat::test_set_chat_state(&mut fixture.app, ui::agent_chat::State::NeedsAuth);
+    pump_until(&mut fixture, |fixture| !handoff_under_way(fixture));
+}
+
+#[test]
+fn the_hand_off_hold_ends_when_the_assistant_cannot_take_it() {
+    let mut fixture = Goal::bare();
+    let receipt = delegate(&mut fixture);
+    ready_assistant(&mut fixture);
+    let action = open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
+    fixture.send(action).unwrap();
+    assert!(handoff_under_way(&mut fixture), "the open holds before the session is seen busy");
+    ui::agent_chat::test_set_chat_state(&mut fixture.app, ui::agent_chat::State::Busy);
+    pump_until(&mut fixture, |fixture| !handoff_under_way(fixture));
+}
+
+#[test]
+fn the_hand_off_hold_is_bounded_by_time() {
+    let mut fixture = Goal::bare();
+    begin_recording_hold(&mut fixture);
+    ui::agent_chat::test_expire_handoff_hold(&mut fixture.app);
+    fixture.app.logic(&fixture.ctx);
+    assert!(!handoff_under_way(&mut fixture), "the hard bound ends the hold");
+    let notices: Vec<String> = fixture.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::Notice { text, .. } => Some(text.words()),
+        _ => None,
+    }).collect();
+    assert!(notices.iter().any(|text| text == "The goal could not be opened for the assistant. Retry from Tickets."),
+        "the bound ends with the existing plain notice: {notices:?}");
 }
 
 #[test]

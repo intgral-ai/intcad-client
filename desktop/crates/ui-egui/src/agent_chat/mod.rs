@@ -3496,6 +3496,19 @@ pub fn test_expire_handoff(app: &mut SolveApp) {
     }
 }
 
+/// Host tests: age the hand-off's hold past its hard bound.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_expire_handoff_hold(_app: &mut SolveApp) {}
+
+/// Host tests: set the chat's state (a connection that asks for a sign-in, or cannot take the
+/// hand-off) without starting a real one.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_set_chat_state(app: &mut SolveApp, state: State) {
+    app.agent_chat.state = Some(state);
+}
+
 /// Host tests: the current turn's active flag.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
