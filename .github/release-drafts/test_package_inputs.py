@@ -283,6 +283,7 @@ class ReleaseFixture(unittest.TestCase):
             "event": "workflow_dispatch", "head_branch": "main",
             "head_sha": self.head_sha, "run_attempt": 1,
             "status": "waiting", "conclusion": None,
+            "created_at": "2026-12-14T09:00:00Z",
             "workflow_id": 443638158, "run_number": 22,
             "name": "Protected Client release qualification",
             "repository": {"id": REPOSITORY_ID,
@@ -504,6 +505,7 @@ class LoadReleaseTests(ReleaseFixture):
         self.assertEqual(release.run_id, RUN_ID)
         self.assertEqual(release.run_attempt, 1)
         self.assertEqual(release.workflow_sha, self.head_sha)
+        self.assertEqual(release.created_at, "2026-12-14T09:00:00Z")
         self.assertEqual(release.binding, self.binding)
         self.assertEqual(release.binding_sha256, sha(self.binding_raw))
         self.assertEqual(release.admission, self.admission)
@@ -591,6 +593,14 @@ class LoadReleaseTests(ReleaseFixture):
         self.run["referenced_workflows"] = []
         with self.refusal():
             self.load()
+
+    def test_run_creation_time_is_required(self):
+        for value in (None, "2026-12-14", "2026-12-14T09:00:00+00:00", 1):
+            with self.subTest(value):
+                self.run["created_at"] = value
+                with self.assertRaisesRegex(package_inputs.Refused,
+                                            "creation time"):
+                    self.load()
 
     def test_control_commit_must_exist(self):
         self.run["head_sha"] = "a" * 40
