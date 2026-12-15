@@ -446,14 +446,40 @@ pub(crate) struct PendingGoalHandoff {
     binding: crate::work_items_session::Binding,
     text: String,
     deadline: std::time::Instant,
-    continuation: bool,
+    pub(crate) continuation: bool,
+}
+
+/// How long one hand-off may keep the composer's send held: the recording, the page's auto-open
+/// and the first turn's own 60 s wait, with room for a slow recording.
+#[cfg(not(target_arch = "wasm32"))]
+const HANDOFF_HOLD: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// From the first turn being taken over to its own 60 s wait ending, with a margin.
+#[cfg(not(target_arch = "wasm32"))]
+const HANDOFF_FIRST_TURN: std::time::Duration = std::time::Duration::from_secs(75);
+
+/// From the recording's receipt until the page posts the auto-open it leads to. The page has to
+/// see the refreshed inbox first; a goal nobody opens stops holding soon after.
+#[cfg(not(target_arch = "wasm32"))]
+const HANDOFF_AUTO_OPEN: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// One bounded hold over the composer while a goal hand-off is under way: the definition is
+/// recording, the page is about to auto-open it, the open is in its stages, or the first turn
+/// waits for the bound session. The page keeps its own draft and disables Send meanwhile; the
+/// native refusal is only a backstop that never sends.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct HandoffHold {
+    /// The hard upper bound, after which the hold ends with the plain "not ready" notice.
+    deadline: std::time::Instant,
+    /// The recording's receipt is in and the page's auto-open is expected before this moment.
+    awaiting_open: Option<std::time::Instant>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl PendingGoalHandoff {
-    /// The hand-off's own first turn, which a typed message must not join or precede.
-    pub(crate) fn first_turn(&self) -> bool {
-        !self.continuation
+impl HandoffHold {
+    fn active(&self) -> bool {
+        let now = std::time::Instant::now();
+        now < self.deadline && self.awaiting_open.is_none_or(|until| now < until)
     }
 }
 
@@ -464,10 +490,9 @@ pub struct AgentChat {
     /// A handoff (or its successor turn) waiting for readiness of its bound session.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) goal_handoff: Option<PendingGoalHandoff>,
-    /// The message a goal hand-off under way kept in the box. Its own first turn may still start
-    /// on the empty conversation: the words are the person's next message, not a draft it replaces.
+    /// The one hold over the composer while a goal hand-off is under way.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) held_message: Option<String>,
+    pub(crate) handoff_hold: Option<HandoffHold>,
     /// The panel is shown (View menu, the application bar's chat button, Ctrl+Shift+A).
     pub open: bool,
     /// Only while dispatching this conversation's own admitted tool request. Window state:
@@ -2262,16 +2287,85 @@ pub fn send(app: &mut SolveApp, ctx: &egui::Context, text: String) {
 pub(crate) fn can_start_goal_handoff(app: &SolveApp) -> bool {
     !app.work_items_session.session_active()
         && !new_chat_needs_confirm(app)
-        // A box holding only what the hand-off itself held back is not a draft that starting the
-        // hand-off would replace: its own first turn is the message that goes.
-        && (app.agent_chat.input.trim().is_empty()
-            || app.agent_chat.held_message.as_deref() == Some(app.agent_chat.input.as_str()))
+        && app.agent_chat.input.trim().is_empty()
         && app.agent_chat.queued.is_none()
         && !app.agent_chat.items.iter().any(|item| matches!(item, Item::User { .. }))
 }
 
+/// Start the one hold over the composer for a hand-off the person has just asked for. Idempotent:
+/// the recording, the open's stages and the first-turn wait share it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn begin_handoff_hold(app: &mut SolveApp) {
+    if app.agent_chat.handoff_hold.is_none() {
+        app.agent_chat.handoff_hold = Some(HandoffHold {
+            deadline: std::time::Instant::now() + HANDOFF_HOLD,
+            awaiting_open: None,
+        });
+    }
+}
+
+/// The recording's receipt is in: keep holding while the page sees the refreshed inbox and posts
+/// its auto-open, but not forever if it never does.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn handoff_recorded(app: &mut SolveApp) {
+    if let Some(hold) = app.agent_chat.handoff_hold.as_mut() {
+        hold.awaiting_open = Some(std::time::Instant::now() + HANDOFF_AUTO_OPEN);
+    }
+}
+
+/// The page's auto-open (or the person's Open Assistant) was taken: the open's own stages now
+/// keep the hold rather than the auto-open bound.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn handoff_open_requested(app: &mut SolveApp) {
+    if let Some(hold) = app.agent_chat.handoff_hold.as_mut() {
+        hold.awaiting_open = None;
+    }
+}
+
+/// End the hold now: the hand-off's first turn started, or it ended for any other reason.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn end_handoff_hold(app: &mut SolveApp) {
+    app.agent_chat.handoff_hold = None;
+}
+
+/// Whether a goal hand-off is under way, so a typed message must not be sent into the
+/// conversation it starts or replaces.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn handoff_under_way(app: &SolveApp) -> bool {
+    app.agent_chat.handoff_hold.as_ref().is_some_and(HandoffHold::active)
+}
+
+/// End the hold when the hand-off it covers is no longer anywhere: its recording done without a
+/// recorded goal, its open dropped, or its first-turn wait gone. The hard bound ends it with the
+/// plain "not ready" notice.
+#[cfg(not(target_arch = "wasm32"))]
+fn poll_handoff_hold(app: &mut SolveApp) {
+    let Some(hold) = app.agent_chat.handoff_hold.as_ref() else { return };
+    let now = std::time::Instant::now();
+    if now >= hold.deadline {
+        app.agent_chat.handoff_hold = None;
+        app.agent_chat.notice(Phrase::id("ui.work_items_handoff_not_ready"), true);
+        return;
+    }
+    let awaiting_open = hold.awaiting_open.is_some_and(|until| now < until);
+    if !awaiting_open && hold.awaiting_open.is_some() {
+        // The page never posted the auto-open its recorded goal leads to.
+        app.agent_chat.handoff_hold = None;
+        return;
+    }
+    if awaiting_open || crate::tickets::handoff_stage_active(app) {
+        return;
+    }
+    app.agent_chat.handoff_hold = None;
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: &str, extract: bool) -> Result<(), Phrase> {
+    begin_handoff_hold(app);
+    // The first-turn wait starts now: its own 60 s may end after the hard bound set at the press.
+    if let Some(hold) = app.agent_chat.handoff_hold.as_mut() {
+        hold.deadline = hold.deadline.max(std::time::Instant::now() + HANDOFF_FIRST_TURN);
+    }
     let _language = crate::i18n::scope(&app.preferences.language);
     let mut text = crate::i18n::tr_reading("ui.work_items_handoff_preset").to_owned();
     if extract {
@@ -2342,6 +2436,7 @@ pub(crate) fn queue_goal_continuation_with(app: &mut SolveApp, text: String) -> 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn poll_goal_handoff_frame(app: &mut SolveApp, ctx: &egui::Context) {
     poll_goal_handoff(app, ctx);
+    poll_handoff_hold(app);
 }
 
 /// Release the goal binding a first-turn hand-off still holds while it waits. The timeout, a
@@ -2379,6 +2474,7 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
     if std::time::Instant::now() >= pending.deadline {
         let continuation = pending.continuation;
         clear_waiting_handoff(app);
+        end_handoff_hold(app);
         if continuation {
             crate::tickets::work_items_inbox::note_continuation_stalled(app, true);
         } else {
@@ -2415,6 +2511,7 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
             // hand-off began, that message is visible and would be lost: stop instead.
             if !handoff_conversation_empty(app) {
                 clear_waiting_handoff(app);
+                end_handoff_hold(app);
                 app.agent_chat.notice(Phrase::id("ui.work_items_handoff_not_ready"), true);
                 return;
             }
@@ -2438,6 +2535,8 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
         } else if pending.continuation {
             crate::tickets::work_items_inbox::note_continuation_stalled(app, false);
         }
+        // The first turn started (or the attempt ended): the composer is the person's again.
+        end_handoff_hold(app);
         return;
     }
     ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -2450,17 +2549,12 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
 /// open with the words).
 pub(crate) fn send_with(app: &mut SolveApp, ctx: &egui::Context, text: String, only: Option<Context>) -> Result<(), Phrase> {
     let asked = only.is_some();
-    // While a goal hand-off is under way (the definition recording, the open's stages, or the
-    // first-turn wait), the person's message would go to the conversation it is about to replace
-    // or start. Keep the words in the box and say why, until the hand-off ends.
+    // A backstop the page normally never reaches: while a goal hand-off is under way (the
+    // definition recording, the auto-open gap, the open's stages, or the first-turn wait), the
+    // person's message would go to the conversation it is about to replace or start. It never
+    // sends and never clears what the person typed; the composer itself holds the draft.
     #[cfg(not(target_arch = "wasm32"))]
-    if crate::tickets::handoff_under_way(app) {
-        if !asked && app.agent_chat.input.trim().is_empty() {
-            app.agent_chat.input = text;
-        }
-        if !asked {
-            app.agent_chat.held_message = Some(app.agent_chat.input.clone());
-        }
+    if !asked && handoff_under_way(app) {
         let why = Phrase::id("ui.work_items_handoff_recording");
         app.agent_chat.notice(why.clone(), false);
         return Err(why);
@@ -2638,6 +2732,7 @@ pub fn new_chat(app: &mut SolveApp) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         clear_waiting_handoff(app);
+        end_handoff_hold(app);
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -2996,6 +3091,7 @@ pub fn cancel(app: &mut SolveApp) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         clear_waiting_handoff(app);
+        end_handoff_hold(app);
     }
     if let Some(turn) = &app.agent_chat.turn {
         turn.active.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -3499,7 +3595,12 @@ pub fn test_expire_handoff(app: &mut SolveApp) {
 /// Host tests: age the hand-off's hold past its hard bound.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
-pub fn test_expire_handoff_hold(_app: &mut SolveApp) {}
+pub fn test_expire_handoff_hold(app: &mut SolveApp) {
+    if let Some(hold) = app.agent_chat.handoff_hold.as_mut() {
+        hold.deadline = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        hold.awaiting_open = None;
+    }
+}
 
 /// Host tests: set the chat's state (a connection that asks for a sign-in, or cannot take the
 /// hand-off) without starting a real one.
@@ -4102,12 +4203,6 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     poll_goal_handoff(app, ctx);
-    // The hand-off ended (its first turn started, it stopped, or it was released): the words it
-    // kept back are the person's own box again, and a later hand-off treats them as a draft.
-    #[cfg(not(target_arch = "wasm32"))]
-    if app.agent_chat.held_message.is_some() && !crate::tickets::handoff_under_way(app) {
-        app.agent_chat.held_message = None;
-    }
     take_loaded(app, ctx);
     // The host's current stamp is the final authority for §9.3: a user or turn edit after the
     // captured snapshot must make the passing report historical, even if no new prompt ran.

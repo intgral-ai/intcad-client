@@ -248,9 +248,15 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, actio
         });
         let _ = send.send(recorded);
     }).map_err(|_| unavailable())?;
+    let definition_write = definition.is_some();
     let pipeline = &mut app.tickets.work_items_delegation;
     if definition.is_none() { pipeline.requirement = None; }
     pipeline.writing = Some(Writing { owner, request, definition, checking: false, reply });
+    // The page opens the Assistant when this goal is saved: hold the composer from the press
+    // until that hand-off's first turn starts or ends.
+    if definition_write {
+        crate::agent_chat::begin_handoff_hold(app);
+    }
     ctx.request_repaint();
     Ok(())
 }
@@ -287,8 +293,13 @@ fn open_goal(app: &mut SolveApp, ctx: &egui::Context, owner: Owner, action: &Val
         let prompt = crate::i18n::tr_reading("ui.work_items_delivery_continue_prompt").to_owned();
         return crate::agent_chat::send_with(app, ctx, prompt, Some(Default::default())).map_err(|error| error.words());
     }
+    // The person pressed Open Assistant, or the page posted the auto-open a recorded goal leads
+    // to: the one hold covers the open's stages and the first-turn wait from here.
+    crate::agent_chat::begin_handoff_hold(app);
+    crate::agent_chat::handoff_open_requested(app);
     if app.work_items_session.session_active() {
         handoff_notice(app, &owner, "ui.work_items_handoff_conversation");
+        crate::agent_chat::end_handoff_hold(app);
         return Err(crate::i18n::tr_reading("ui.work_items_handoff_conversation").into());
     }
     if app.tickets.work_items_delegation.opening.is_some() {
@@ -349,10 +360,18 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                     pipeline.absent.push((checkout.clone(), write.request.clone()));
                 }
             }
+            let recorded = matches!(result, DefinitionResult::Recorded { .. });
             if work_items_record::readable_checkout(app) == Some(checkout) {
                 let context = app.tickets.work_items.context();
                 app.tickets.work_items.finish_delegated_definition(&context, write.request, result);
                 app.tickets.work_items_inbox.records_changed();
+            }
+            // A recorded goal keeps the hold while the page sees the refreshed inbox and posts
+            // its auto-open; any other outcome ends the hand-off now.
+            if recorded {
+                crate::agent_chat::handoff_recorded(app);
+            } else {
+                crate::agent_chat::end_handoff_hold(app);
             }
         } else if write.owner.current(app) {
             let (status, details) = match outcome {
@@ -425,8 +444,15 @@ fn advance_opening(app: &mut SolveApp, ctx: &egui::Context, opening: &mut Openin
                     let _ = agent_chat::start_goal_handoff(app, ctx, &opening.goal, *extract);
                     false
                 }
-                agent_chat::State::Starting | agent_chat::State::NeedsAuth => true,
-                _ => false,
+                agent_chat::State::Starting => true,
+                // A sign-in the Assistant asks for, or a session that cannot take the hand-off,
+                // ends it here instead of leaving the composer held until the hard bound.
+                agent_chat::State::NeedsAuth | agent_chat::State::Off | agent_chat::State::Busy
+                | agent_chat::State::Failed | agent_chat::State::Exited => {
+                    crate::agent_chat::end_handoff_hold(app);
+                    handoff_notice(app, &opening.owner, "ui.work_items_handoff_not_ready");
+                    false
+                }
             }
         }
     }

@@ -516,14 +516,13 @@ pub(crate) fn work_items_ready(app: &SolveApp) -> bool {
     readiness_key(app).is_some()
 }
 
-/// Whether a goal hand-off is under way: a delegated goal definition being recorded (the page
-/// opens the Assistant once it is saved), an open in any of its stages, or the first-turn wait.
-/// A message the person types meanwhile would go to the conversation the hand-off starts or
-/// replaces, so it is held back until the hand-off ends.
+/// Whether a hand-off stage itself is still running: a delegated goal definition being recorded
+/// (the page opens the Assistant once it is saved), an open in any of its stages, or the
+/// first-turn wait. The chat holds the composer's send for the same span, with its own bound.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn handoff_under_way(app: &SolveApp) -> bool {
+pub(crate) fn handoff_stage_active(app: &SolveApp) -> bool {
     app.tickets.work_items_delegation.under_way()
-        || app.agent_chat.goal_handoff.as_ref().is_some_and(|pending| pending.first_turn())
+        || app.agent_chat.goal_handoff.as_ref().is_some_and(|pending| !pending.continuation)
 }
 
 /// Recompute the live admission id once a frame (or before a pin). The id is 0 while the window
@@ -932,6 +931,9 @@ pub(crate) fn goal_account_changed(app: &mut SolveApp) {
     crate::save_job::clear_record_state(app);
     // An explicit sign-out or switch moves the bound conversation's generation now.
     crate::work_items_session::tick(app);
+    // A hand-off that was recording or opening for the old account must not keep holding the
+    // composer for the next one.
+    crate::agent_chat::end_handoff_hold(app);
     revoke_readiness(app);
 }
 
