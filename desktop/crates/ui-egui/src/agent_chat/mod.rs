@@ -2360,12 +2360,15 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
         let block = crate::tickets::session_block(app);
         let tickets_on = block.is_some();
         let offered = app.agent_chat.backend.as_ref().and_then(|b| b.offered_work_tools());
-        if !continuation && tickets_on && offered == Some(false) {
-            if app.agent_chat.state() != State::Ready {
+        if !continuation && offered == Some(false) {
+            // The session has no Work Items tools. Open one that does as soon as the window can
+            // offer them (Tickets on and the account provable); until then keep waiting, so the
+            // first turn never starts without them.
+            let check = desktop_bridge_scope_check(app);
+            if !tickets_on || check.is_none() || app.agent_chat.state() != State::Ready {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 return;
             }
-            let check = desktop_bridge_scope_check(app);
             if let Some(b) = app.agent_chat.backend.as_mut() {
                 b.set_tickets(block.as_deref());
                 b.set_bridge_scope_check(check);
