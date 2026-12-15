@@ -322,6 +322,61 @@ fn window_work_contribution_opens_within_the_agents_folders() {
 }
 
 #[test]
+fn window_work_contribution_font_warning_reads_plainly_and_keeps_its_details_for_copying() {
+    use solidcraft_engine::io::vfs;
+    let mut host = Contribution::new(true);
+    let outside = vfs::temp_dir().join(format!("intcad-contribution-font-copy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).unwrap();
+    let font = outside.join("f.ttf");
+    std::fs::write(&font, solidcraft_engine::sketch::font_data(None).unwrap().bytes()).unwrap();
+    let mut design = Session::default();
+    design.execute("sketch.create", &json!({"plane": "XY"})).unwrap();
+    design.execute("sketch.text", &json!({"text": "A", "at": [0, 0], "font": font.to_string_lossy()})).unwrap();
+    design.execute("sketch.finish", &json!({})).unwrap();
+    let store = WorkItems::open(&host.root).unwrap();
+    let goal = store.create_as(
+        &intcad_project::work_items::Actor::human("test").unwrap(),
+        CreateDraft { kind: "goal".into(), title: "Text on the part".into(), ..Default::default() },
+    ).unwrap();
+    let bytes = solidcraft_engine::io::write_design(&design.doc);
+    let tree = host.git.tree_from(Some(&goal.commit), &[("Box.sc".into(), Some(bytes))]).unwrap();
+    let texted = host.git.commit_object(&tree, &[goal.commit], "Text design fixture").unwrap();
+    host.git.text(&["update-ref", &goal.branch, &texted]).unwrap();
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal.item.id).unwrap();
+    let result = ui::agent_chat::test_run_work_command_in(
+        &mut host.app, &host.ctx, "work_item.start_contribution", json!({"item": goal.item.id}),
+        &[host.root.clone()],
+    );
+    let branch = format!("refs/heads/work/{}/", goal.item.id);
+    let directory = host.git.text(&["for-each-ref", "--format=%(worktreepath)", &branch]).unwrap();
+    host.worktrees.push(PathBuf::from(&directory));
+    assert_eq!(result["ok"], true, "{result}");
+    let warned = host.app.session.model.results.iter()
+        .find(|result| result.warning.as_deref().is_some_and(|w| w.contains("outside the folders this agent may use")))
+        .map(|result| result.id)
+        .expect("the copy's font is outside the agent's folders");
+    let raw = "outside the folders this agent may use";
+    let outside_text = outside.to_string_lossy().to_string();
+    let root_text = host.root.to_string_lossy().to_string();
+    for (language, sentence) in [
+        ("en", "The assistant could not read a file because it is outside the folders the assistant may open."),
+        ("zh", "助手无法读取此设计使用的某个文件，因为该文件在助手可打开的文件夹之外。"),
+    ] {
+        let _language = ui::i18n::scope(language);
+        let (shown, copied) = ui::timeline::test_feature_texts(&host.app, warned).expect("the font warning is shown");
+        assert!(shown.contains(sentence), "{language}: the tip says it plainly: {shown}");
+        for technical in [raw, "--allow-path", outside_text.as_str(), root_text.as_str(), "f.ttf"] {
+            assert!(!shown.contains(technical), "{language}: the tip hides {technical:?}: {shown}");
+        }
+        assert!(copied.contains(raw) && copied.contains("--allow-path") && copied.contains(&outside_text),
+            "{language}: the copied message keeps the refusal: {copied}");
+    }
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+#[test]
 fn window_work_contribution_exists_when_its_design_cannot_open() {
     let mut host = Contribution::new(true);
     let store = WorkItems::open(&host.root).unwrap();

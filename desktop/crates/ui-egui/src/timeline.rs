@@ -441,6 +441,17 @@ pub(crate) fn status_text(name: &str, ty: &str, error: Option<&str>, warning: Op
     text
 }
 
+/// A feature's shown status and its copied message, for the host's integration tests.
+#[cfg(feature = "test-support")]
+pub fn test_feature_texts(app: &SolveApp, id: u64) -> Option<(String, String)> {
+    let result = app.session.model.result(id)?;
+    let feature = app.session.doc.features.iter().find(|f| f.id == id)?;
+    Some((
+        feature_status_text(&feature.name, feature.kind.type_name(), Some(result)),
+        feature_message(app, id)?,
+    ))
+}
+
 /// A feature's mark: an error, else a warning; none while it is suppressed or rolled back, as
 /// it isn't built then.
 pub(crate) fn feature_status(app: &SolveApp, id: u64) -> Option<Status> {
