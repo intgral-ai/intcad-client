@@ -31,6 +31,7 @@ import make_linux_tarball as producer
 import package_assemble as assemble_module
 import package_inputs
 import package_tools as tools
+import real_tools
 import linux_format_readback as readback
 from test_linux_format_readback import (
     EPOCH, RECIPE, SCRIPT, control_tar, deb_container, rpm_answers,
@@ -837,7 +838,7 @@ class LaneTests(Case):
         if not all(Path(f"/usr/bin/{tool}").is_file()
                    and sha(Path(f"/usr/bin/{tool}").read_bytes()) == digest
                    for tool, digest in producer.JAMMY_TOOLS.items()):
-            self.skipTest("requires the previously measured Jammy image")
+            real_tools.missing("requires the previously measured Jammy image")
         digests = set()
         for name in ("first", "second"):
             tarball, handoff = producer.produce_from_verified_payload(

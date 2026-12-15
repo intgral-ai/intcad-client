@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 import linux_format_readback as readback
+import real_tools
 
 
 def pin(raw):
@@ -441,8 +442,9 @@ class LinuxFormatReadbackTests(unittest.TestCase):
             with self.subTest(error=error), self.assertRaisesRegex(readback.Refused, error):
                 readback.verify_rpm_data(io.BytesIO(data + trailer), expected)
 
-    @unittest.skipUnless(shutil.which("dpkg-deb"), "needs the offline Jammy dpkg-deb")
     def test_real_deb_data_roundtrip_without_installing(self):
+        if not shutil.which("dpkg-deb"):
+            real_tools.missing("needs the offline Jammy dpkg-deb")
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             stage, package = root / "stage", root / "fixture.deb"

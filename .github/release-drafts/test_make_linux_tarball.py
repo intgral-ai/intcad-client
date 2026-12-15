@@ -12,6 +12,8 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
+import real_tools
+
 
 def sha(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
@@ -221,7 +223,7 @@ class TarProducerTests(unittest.TestCase):
     def require_jammy(self):
         if not all(Path(f"/usr/bin/{tool}").is_file() and sha(Path(f"/usr/bin/{tool}").read_bytes()) == digest
                    for tool, digest in self.producer.JAMMY_TOOLS.items()):
-            self.skipTest("requires the previously measured Jammy image")
+            real_tools.missing("requires the previously measured Jammy image")
 
     def test_jammy_produces_deterministic_archive_for_both_consumers(self):
         self.require_jammy()
@@ -364,7 +366,7 @@ class VerifiedPayloadStageTests(unittest.TestCase):
     def require_jammy(self):
         if not all(Path(f"/usr/bin/{tool}").is_file() and sha(Path(f"/usr/bin/{tool}").read_bytes()) == digest
                    for tool, digest in self.producer.JAMMY_TOOLS.items()):
-            self.skipTest("requires the previously measured Jammy image")
+            real_tools.missing("requires the previously measured Jammy image")
 
     def test_missing_or_substituted_approval_is_refused_without_output(self):
         self.approval.write_text("{}")

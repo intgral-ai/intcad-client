@@ -5,7 +5,8 @@ rpm2cpio, appimagetool and unsquashfs. These run the real chain on a small
 synthetic tree, and only with the exact programs ``package_tools.lock.json``
 pins: a program is looked for as ``$INTCAD_PINNED_TOOLS/<kit member>`` and
 then ``/usr/bin/<kit member>``, and is used only if its SHA-256 is the lock's.
-Otherwise the test is skipped and says which bytes it needs. Nothing is
+Otherwise the test is skipped and says which bytes it needs, or fails when
+``INTCAD_REQUIRE_REAL_TOOLS=1`` (``real_tools.py``). Nothing is
 downloaded. The programs also need their own shared libraries on the host
 (for rpm, rpm2cpio and unsquashfs: the Jammy ``rpm`` and ``squashfs-tools``
 packages). The Flatpak lane also needs the Jammy ``flatpak`` package's icon
@@ -32,6 +33,7 @@ import linux_tar_formats as formats
 import package_assemble_fanout as fanout
 import package_tools
 import linux_format_readback as readback
+import real_tools
 from test_linux_format_readback import METAINFO, RECIPE, SCRIPT
 
 HERE = Path(__file__).resolve().parent
@@ -103,7 +105,7 @@ def pinned(member):
     for place in places:
         if place.is_file() and sha(place.read_bytes()) == digest:
             return place
-    raise unittest.SkipTest(
+    real_tools.missing(
         f"needs the pinned {member} ({tool.name} {tool.version}, {digest}); "
         f"no such bytes at {', '.join(map(str, places))}")
 
@@ -273,15 +275,15 @@ class RealToolTests(unittest.TestCase):
     def test_flatpak_through_the_pinned_flatpak_and_ostree(self):
         assets = self.kit(("flatpak", "ostree"), {"metadata": fanout._flatpak_metadata()})
         if not Path("/usr/libexec/flatpak-validate-icon").is_file():
-            self.skipTest("needs the Jammy flatpak package's icon validator")
+            real_tools.missing("needs the Jammy flatpak package's icon validator")
         # The sandbox flatpak-validate-icon asks bwrap for.
         probe = subprocess.run(
             ["bwrap", "--unshare-ipc", "--unshare-net", "--unshare-pid", "--ro-bind", "/",
              "/", "--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", "true"],
             capture_output=True) if Path("/usr/bin/bwrap").is_file() else None
         if probe is None or probe.returncode:
-            self.skipTest("needs a host where bwrap may create a user namespace: "
-                          "flatpak build-export validates icons in a sandbox")
+            real_tools.missing("needs a host where bwrap may create a user namespace: "
+                               "flatpak build-export validates icons in a sandbox")
         pins = {name: sha(path.read_bytes()) for name, path in assets.items()}
         packages = []
         for index, name in enumerate(("out", "again")):

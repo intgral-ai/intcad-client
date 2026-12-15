@@ -25,6 +25,7 @@ from unittest.mock import patch
 import linux_build_payload as payload
 import linux_tarball_workflow as consumer
 import make_linux_tarball as producer
+import real_tools
 import test_linux_fanout_consumers as fanout
 import test_linux_tarball_workflow as base
 
@@ -1179,7 +1180,7 @@ class JammyTarballSmokeTests(SmokeFixture):
             and SHA(Path(f"/usr/bin/{tool}").read_bytes()) == digest
             for tool, digest in producer.JAMMY_TOOLS.items()
         ):
-            self.skipTest("requires the previously measured Jammy image")
+            real_tools.missing("requires the previously measured Jammy image")
 
     def test_real_producer_tar_reaches_install_and_smoke(self):
         self.require_jammy()

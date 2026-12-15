@@ -25,6 +25,7 @@ import linux_build_payload as payload
 import linux_build_payload_github as transport
 import linux_tarball_workflow as consumer
 import make_linux_tarball as producer
+import real_tools
 import test_make_linux_tarball as tarball_fixture
 
 
@@ -920,7 +921,7 @@ class JammyAuthorizedHandoffTests(ConsumerFixture):
             and sha(Path(f"/usr/bin/{tool}").read_bytes()) == digest
             for tool, digest in producer.JAMMY_TOOLS.items()
         ):
-            self.skipTest("requires the previously measured Jammy image")
+            real_tools.missing("requires the previously measured Jammy image")
 
     def test_authorized_synthetic_handoff_uses_the_real_tar_producer(self):
         self.require_jammy()
