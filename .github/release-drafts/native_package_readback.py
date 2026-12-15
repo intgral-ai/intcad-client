@@ -145,30 +145,59 @@ def _darwin_listxattr():
     return function
 
 
-def _attribute_bytes(path):
-    """The length of the name list of ``path``'s own extended attributes."""
+# A refusal names at most this many paths, and this many attributes of each.
+ATTRIBUTE_REPORT_LIMIT = 10
+
+
+def _attribute_names(path):
+    """The names of ``path``'s own extended attributes, sorted."""
     if sys.platform == "darwin":
-        size = _darwin_listxattr()(os.fsencode(path), None, 0, XATTR_NOFOLLOW)
+        listxattr, name = _darwin_listxattr(), os.fsencode(path)
+        size = listxattr(name, None, 0, XATTR_NOFOLLOW)
         _require(size >= 0, f"cannot list the extended attributes of {path}")
-        return size
+        if size == 0:
+            return []
+        buffer = ctypes.create_string_buffer(size)
+        length = listxattr(name, buffer, size, XATTR_NOFOLLOW)
+        _require(0 <= length <= size, f"cannot list the extended attributes of {path}")
+        return sorted(item.decode("utf-8", "replace")
+                      for item in buffer.raw[:length].split(b"\0") if item)
     try:
-        names = os.listxattr(path, follow_symlinks=False)
+        return sorted(os.listxattr(path, follow_symlinks=False))
     except OSError as error:
         _require(error.errno in (errno.ENOTSUP, errno.EOPNOTSUPP),
                  f"cannot list the extended attributes of {path}")
-        return 0
-    return sum(len(os.fsencode(name)) + 1 for name in names)
+        return []
 
 
 def require_no_extended_attributes(root, label):
-    """Refuse any extended attribute on ``root`` or anything below it."""
-    paths = [Path(root)]
-    if Path(root).is_dir():
+    """Refuse any extended attribute on ``root`` or anything below it.
+
+    The refusal says when it was found (``label``) and names the first
+    ``ATTRIBUTE_REPORT_LIMIT`` paths, relative to the folder holding
+    ``root``, with their attribute names.
+    """
+    root = Path(root)
+    paths = [root]
+    if root.is_dir():
         for current, directories, files in os.walk(root):
             paths += [Path(current) / name for name in directories + files]
+    found = []
     for path in paths:
-        _require(_attribute_bytes(path) == 0,
-                 f"{label}: {path} carries extended attributes")
+        names = _attribute_names(path)
+        if names:
+            found.append((path.relative_to(root.parent).as_posix(), names))
+    if not found:
+        return
+    found.sort()
+    shown = "; ".join(
+        f"{path}: {', '.join(names[:ATTRIBUTE_REPORT_LIMIT])}"
+        + (f" and {len(names) - ATTRIBUTE_REPORT_LIMIT} more" if len(names) >
+           ATTRIBUTE_REPORT_LIMIT else "")
+        for path, names in found[:ATTRIBUTE_REPORT_LIMIT])
+    more = len(found) - ATTRIBUTE_REPORT_LIMIT
+    raise Refused(f"extended attributes {label}: {shown}"
+                  + (f"; and {more} more paths" if more > 0 else ""))
 
 
 # Ad-hoc sealing of the approved bundle, as v0.1.3's packaging/macos/package.sh
@@ -233,8 +262,9 @@ def seal_app_bundle(stage, inventory, codesign, digest):
     approval only in the files it signed (same mode, any bytes) and in new
     files below ``Intcad.app/Contents/_CodeSignature/`` (0644); anything else
     is refused. Every file it signs must be Mach-O, and no file or folder may
-    carry an extended attribute afterwards. The returned inventory is what
-    the disk image must hold.
+    carry an extended attribute, before sealing or after it; the refusal says
+    which, and names the attributes. The returned inventory is what the disk
+    image must hold.
     """
     verify_installer_tree(stage, inventory)
     plan = seal_plan(inventory)
@@ -242,6 +272,9 @@ def seal_app_bundle(stage, inventory, codesign, digest):
              "the approved bundle has no executable to seal")
     signed = set(seal_targets(inventory))
     require_macho(stage, sorted(signed))
+    # Found here, an attribute came with the approved tree; found after
+    # sealing, codesign wrote it.
+    require_no_extended_attributes(stage, "before sealing")
     try:
         with tempfile.TemporaryDirectory(dir=stage.parent) as temporary:
             work = Path(temporary)
@@ -323,7 +356,7 @@ def produce_dmg(stage, inventory, hdiutil, digest, output):
                                  for name, facts in inventory.items() if name.startswith(f"{bundle}/")}
                 _require(len(package_files) == len(inventory), "DMG layout is not an Intcad app bundle")
                 verify_installer_tree(mounted / bundle, package_files)
-                require_no_extended_attributes(mounted / bundle, "mounted image")
+                require_no_extended_attributes(mounted / bundle, "on the image")
             finally:
                 _run_dmg_tool([tool, "detach", mounted], work=work)
             os.link(image, output)

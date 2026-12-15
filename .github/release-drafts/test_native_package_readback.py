@@ -1,7 +1,9 @@
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -776,35 +778,71 @@ class BundleSealTests(unittest.TestCase):
         except (AttributeError, OSError):
             self.skipTest("this file system takes no user extended attributes")
 
+    def test_an_attribute_present_before_sealing_is_refused_before_any_tool_runs(self):
+        for target in ("Intcad.app/Contents/Info.plist", "Intcad.app/Contents/MacOS",
+                       "Intcad.app", ""):
+            with self.subTest(target or "stage"):
+                self.setUp()
+                self.set_attribute(self.stage / target)
+                codesign = CodesignStandIn()
+                shown = "stage/" + target if target else "stage"
+                with self.assertRaisesRegex(
+                        native.Refused, re.escape(f"extended attributes before sealing: "
+                                                  f"{shown}: user.intcad-test")):
+                    self.seal(codesign)
+                self.assertEqual(codesign.calls, [])
+
     def test_no_extended_attribute_may_remain_after_sealing(self):
         for target in ("Contents/Info.plist", "Contents/_CodeSignature",
                        "Contents/Resources/mastra-agent/node", ""):
             with self.subTest(target or "bundle"):
                 self.setUp()
-                with self.assertRaisesRegex(native.Refused, "extended attributes"):
+                shown = "stage/Intcad.app" + ("/" + target if target else "")
+                with self.assertRaisesRegex(
+                        native.Refused, re.escape(f"extended attributes after sealing: "
+                                                  f"{shown}: user.intcad-test")):
                     self.seal(CodesignStandIn(lambda bundle, target=target:
                                               self.set_attribute(bundle / target)))
+
+    def test_a_refusal_names_a_bounded_list_of_paths_and_attributes(self):
+        names = sorted(name for name in self.inventory if name.startswith(CONTENTS))
+        for name in names:
+            self.set_attribute(self.stage / name)
+        os.setxattr(self.stage / names[0], "user.second", b"y")
+        with self.assertRaises(native.Refused) as caught:
+            self.seal()
+        message = str(caught.exception)
+        self.assertIn(f"stage/{names[0]}: user.intcad-test, user.second", message)
+        self.assertEqual(message.count("user.intcad-test"), native.ATTRIBUTE_REPORT_LIMIT)
+        self.assertIn(f"and {len(names) - native.ATTRIBUTE_REPORT_LIMIT} more", message)
 
     def test_macos_attribute_listing_asks_about_the_path_itself(self):
         calls = []
 
-        def listing(size):
-            def listxattr(path, names, length, options):
-                calls.append((path, names, length, options))
-                return size
+        def listing(names):
+            def listxattr(path, buffer, length, options):
+                calls.append((path, buffer, length, options))
+                if buffer is not None:
+                    ctypes.memmove(buffer, names, len(names))
+                return len(names) if names is not None else -1
             return listxattr
 
         path = self.stage / CONTENTS / "PkgInfo"
+        cases = ((b"", None), (b"com.apple.provenance\0com.apple.quarantine\0",
+                               "PkgInfo: com.apple.provenance, com.apple.quarantine"),
+                 (None, "cannot list"))
         with patch.object(native.sys, "platform", "darwin"):
-            for size, accepted in ((0, True), (17, False), (-1, False)):
-                with self.subTest(size=size), \
-                        patch.object(native, "_darwin_listxattr", return_value=listing(size)):
-                    if accepted:
+            for names, message in cases:
+                with self.subTest(names=names), \
+                        patch.object(native, "_darwin_listxattr", return_value=listing(names)):
+                    if message is None:
                         native.require_no_extended_attributes(path, "fixture")
                     else:
-                        with self.assertRaises(native.Refused):
+                        with self.assertRaisesRegex(native.Refused, re.escape(message)):
                             native.require_no_extended_attributes(path, "fixture")
         self.assertEqual(calls[0], (os.fsencode(path), None, 0, native.XATTR_NOFOLLOW))
+        self.assertEqual((calls[2][0], calls[2][2], calls[2][3]),
+                         (os.fsencode(path), 42, native.XATTR_NOFOLLOW))
         self.assertEqual(native.XATTR_NOFOLLOW, 0x0001)
 
     def test_a_mounted_image_with_extended_attributes_is_refused(self):
@@ -824,7 +862,9 @@ class BundleSealTests(unittest.TestCase):
                 self.set_attribute(mounted / CONTENTS / "Resources/Intcad.icns")
 
         with patch.object(native, "_run_dmg_tool", side_effect=command):
-            with self.assertRaisesRegex(native.Refused, "extended attributes"):
+            with self.assertRaisesRegex(native.Refused, re.escape(
+                    "extended attributes on the image: "
+                    "Intcad.app/Contents/Resources/Intcad.icns: user.intcad-test")):
                 native.produce_dmg(self.stage, self.inventory, tool,
                                    metadata(b"approved tool")["sha256"], output)
         self.assertEqual(commands, ["create", "attach", "detach"])
