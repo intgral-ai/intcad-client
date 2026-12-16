@@ -3346,3 +3346,206 @@ jobs:
           PACKAGE_SHA256: ${{ steps.stage.outputs.sha256 }}
           PACKAGE_BYTES: ${{ steps.stage.outputs.bytes }}
         run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/native_package_workflow.py dmg readback
+
+  release_stage:
+    name: Stage and verify the exact release files
+    needs: [admit, release_admission, linux_tar_policy, linux_tar_input, linux_tar, linux_deb, linux_rpm, linux_appimage, linux_arch, linux_flatpak, windows_msi, macos_dmg, inputs_flatpak]
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      needs.admit.result == 'success' &&
+      needs.admit.outputs.source_commit != '' &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
+      needs.release_admission.outputs.source_tree != '' &&
+      needs.release_admission.outputs.lock_sha256 != '' &&
+      needs.release_admission.outputs.binding_sha256 != '' &&
+      needs.release_admission.outputs.qualification_sha256 != '' &&
+      needs.release_admission.outputs.version != '' &&
+      needs.release_admission.outputs.source_date_epoch != '' &&
+      needs.linux_tar_policy.result == 'success' &&
+      needs.linux_tar_policy.outputs.enabled == 'true' &&
+      needs.linux_tar_input.result == 'success' &&
+      needs.linux_tar_input.outputs.verified == 'true' &&
+      needs.linux_tar_input.outputs.artifact_id != '' &&
+      needs.linux_tar_input.outputs.archive_sha256 != '' &&
+      needs.linux_tar_input.outputs.tarball_name != '' &&
+      needs.linux_tar_input.outputs.tarball_sha256 != '' &&
+      needs.linux_tar_input.outputs.tarball_bytes != '' &&
+      needs.linux_tar_input.outputs.handoff_sha256 != '' &&
+      needs.linux_tar_input.outputs.handoff_bytes != '' &&
+      needs.linux_tar_input.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
+      needs.linux_tar.result == 'success' &&
+      needs.linux_tar.outputs.smoke_verified == 'true' &&
+      needs.linux_deb.result == 'success' &&
+      needs.linux_deb.outputs.verified == 'true' &&
+      needs.linux_deb.outputs.artifact_id != '' &&
+      needs.linux_deb.outputs.archive_sha256 != '' &&
+      needs.linux_deb.outputs.package_sha256 != '' &&
+      needs.linux_deb.outputs.package_bytes != '' &&
+      needs.linux_deb.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
+      needs.linux_rpm.result == 'success' &&
+      needs.linux_rpm.outputs.verified == 'true' &&
+      needs.linux_rpm.outputs.artifact_id != '' &&
+      needs.linux_rpm.outputs.archive_sha256 != '' &&
+      needs.linux_rpm.outputs.package_sha256 != '' &&
+      needs.linux_rpm.outputs.package_bytes != '' &&
+      needs.linux_rpm.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
+      needs.linux_appimage.result == 'success' &&
+      needs.linux_appimage.outputs.verified == 'true' &&
+      needs.linux_appimage.outputs.artifact_id != '' &&
+      needs.linux_appimage.outputs.archive_sha256 != '' &&
+      needs.linux_appimage.outputs.package_sha256 != '' &&
+      needs.linux_appimage.outputs.package_bytes != '' &&
+      needs.linux_appimage.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
+      needs.linux_appimage.outputs.zsync_artifact_id != '' &&
+      needs.linux_appimage.outputs.zsync_archive_sha256 != '' &&
+      needs.linux_appimage.outputs.zsync_sha256 != '' &&
+      needs.linux_arch.result == 'success' &&
+      needs.linux_arch.outputs.verified == 'true' &&
+      needs.linux_arch.outputs.artifact_id != '' &&
+      needs.linux_arch.outputs.archive_sha256 != '' &&
+      needs.linux_arch.outputs.package_sha256 != '' &&
+      needs.linux_arch.outputs.package_bytes != '' &&
+      needs.linux_arch.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
+      needs.linux_flatpak.result == 'success' &&
+      needs.linux_flatpak.outputs.verified == 'true' &&
+      needs.linux_flatpak.outputs.artifact_id != '' &&
+      needs.linux_flatpak.outputs.archive_sha256 != '' &&
+      needs.linux_flatpak.outputs.package_sha256 != '' &&
+      needs.linux_flatpak.outputs.package_bytes != '' &&
+      needs.linux_flatpak.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
+      needs.windows_msi.result == 'success' &&
+      needs.windows_msi.outputs.verified == 'true' &&
+      needs.windows_msi.outputs.artifact_id != '' &&
+      needs.windows_msi.outputs.archive_sha256 != '' &&
+      needs.windows_msi.outputs.package_sha256 != '' &&
+      needs.windows_msi.outputs.package_bytes != '' &&
+      needs.windows_msi.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
+      needs.macos_dmg.result == 'success' &&
+      needs.macos_dmg.outputs.verified == 'true' &&
+      needs.macos_dmg.outputs.artifact_id != '' &&
+      needs.macos_dmg.outputs.archive_sha256 != '' &&
+      needs.macos_dmg.outputs.package_sha256 != '' &&
+      needs.macos_dmg.outputs.package_bytes != '' &&
+      needs.macos_dmg.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
+      needs.inputs_flatpak.result == 'success' &&
+      needs.inputs_flatpak.outputs.pins != ''
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    # Control code only. The token reaches only the staging step and is
+    # removed before any Git subprocess. No package bytes are re-uploaded.
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      archive_sha256: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+      manifest_sha256: ${{ steps.stage.outputs.manifest_sha256 }}
+    env:
+      INTCAD_RELEASE_STAGE_POLICY_ENABLED: ${{ needs.linux_tar_policy.outputs.enabled }}
+      INTCAD_RELEASE_STAGE_CONTROL: ${{ github.workspace }}/control
+      INTCAD_RELEASE_STAGE_REPOSITORY: ${{ github.workspace }}/candidate
+      ADMIT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
+      ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}
+      ADMISSION_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+      ADMISSION_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
+      ADMISSION_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
+      ADMISSION_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
+      ADMISSION_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
+      ADMISSION_VERSION: ${{ needs.release_admission.outputs.version }}
+      ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
+      ADMISSION_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
+      ADMISSION_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
+      ADMISSION_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
+      LINUX_TAR_SMOKE_VERIFIED: ${{ needs.linux_tar.outputs.smoke_verified }}
+      INPUTS_FLATPAK_PINS: ${{ needs.inputs_flatpak.outputs.pins }}
+      LINUX_TAR_INPUT_VERIFIED: ${{ needs.linux_tar_input.outputs.verified }}
+      LINUX_TAR_INPUT_ARTIFACT_ID: ${{ needs.linux_tar_input.outputs.artifact_id }}
+      LINUX_TAR_INPUT_ARCHIVE_SHA256: ${{ needs.linux_tar_input.outputs.archive_sha256 }}
+      LINUX_TAR_INPUT_BINDING_SHA256: ${{ needs.linux_tar_input.outputs.binding_sha256 }}
+      LINUX_TAR_INPUT_TARBALL_NAME: ${{ needs.linux_tar_input.outputs.tarball_name }}
+      LINUX_TAR_INPUT_TARBALL_SHA256: ${{ needs.linux_tar_input.outputs.tarball_sha256 }}
+      LINUX_TAR_INPUT_TARBALL_BYTES: ${{ needs.linux_tar_input.outputs.tarball_bytes }}
+      LINUX_TAR_INPUT_HANDOFF_SHA256: ${{ needs.linux_tar_input.outputs.handoff_sha256 }}
+      LINUX_TAR_INPUT_HANDOFF_BYTES: ${{ needs.linux_tar_input.outputs.handoff_bytes }}
+      LINUX_DEB_VERIFIED: ${{ needs.linux_deb.outputs.verified }}
+      LINUX_DEB_ARTIFACT_ID: ${{ needs.linux_deb.outputs.artifact_id }}
+      LINUX_DEB_ARCHIVE_SHA256: ${{ needs.linux_deb.outputs.archive_sha256 }}
+      LINUX_DEB_BINDING_SHA256: ${{ needs.linux_deb.outputs.binding_sha256 }}
+      LINUX_DEB_PACKAGE_SHA256: ${{ needs.linux_deb.outputs.package_sha256 }}
+      LINUX_DEB_PACKAGE_BYTES: ${{ needs.linux_deb.outputs.package_bytes }}
+      LINUX_RPM_VERIFIED: ${{ needs.linux_rpm.outputs.verified }}
+      LINUX_RPM_ARTIFACT_ID: ${{ needs.linux_rpm.outputs.artifact_id }}
+      LINUX_RPM_ARCHIVE_SHA256: ${{ needs.linux_rpm.outputs.archive_sha256 }}
+      LINUX_RPM_BINDING_SHA256: ${{ needs.linux_rpm.outputs.binding_sha256 }}
+      LINUX_RPM_PACKAGE_SHA256: ${{ needs.linux_rpm.outputs.package_sha256 }}
+      LINUX_RPM_PACKAGE_BYTES: ${{ needs.linux_rpm.outputs.package_bytes }}
+      LINUX_APPIMAGE_VERIFIED: ${{ needs.linux_appimage.outputs.verified }}
+      LINUX_APPIMAGE_ARTIFACT_ID: ${{ needs.linux_appimage.outputs.artifact_id }}
+      LINUX_APPIMAGE_ARCHIVE_SHA256: ${{ needs.linux_appimage.outputs.archive_sha256 }}
+      LINUX_APPIMAGE_BINDING_SHA256: ${{ needs.linux_appimage.outputs.binding_sha256 }}
+      LINUX_APPIMAGE_PACKAGE_SHA256: ${{ needs.linux_appimage.outputs.package_sha256 }}
+      LINUX_APPIMAGE_PACKAGE_BYTES: ${{ needs.linux_appimage.outputs.package_bytes }}
+      LINUX_APPIMAGE_ZSYNC_ARTIFACT_ID: ${{ needs.linux_appimage.outputs.zsync_artifact_id }}
+      LINUX_APPIMAGE_ZSYNC_ARCHIVE_SHA256: ${{ needs.linux_appimage.outputs.zsync_archive_sha256 }}
+      LINUX_APPIMAGE_ZSYNC_SHA256: ${{ needs.linux_appimage.outputs.zsync_sha256 }}
+      LINUX_ARCH_VERIFIED: ${{ needs.linux_arch.outputs.verified }}
+      LINUX_ARCH_ARTIFACT_ID: ${{ needs.linux_arch.outputs.artifact_id }}
+      LINUX_ARCH_ARCHIVE_SHA256: ${{ needs.linux_arch.outputs.archive_sha256 }}
+      LINUX_ARCH_BINDING_SHA256: ${{ needs.linux_arch.outputs.binding_sha256 }}
+      LINUX_ARCH_PACKAGE_SHA256: ${{ needs.linux_arch.outputs.package_sha256 }}
+      LINUX_ARCH_PACKAGE_BYTES: ${{ needs.linux_arch.outputs.package_bytes }}
+      LINUX_FLATPAK_VERIFIED: ${{ needs.linux_flatpak.outputs.verified }}
+      LINUX_FLATPAK_ARTIFACT_ID: ${{ needs.linux_flatpak.outputs.artifact_id }}
+      LINUX_FLATPAK_ARCHIVE_SHA256: ${{ needs.linux_flatpak.outputs.archive_sha256 }}
+      LINUX_FLATPAK_BINDING_SHA256: ${{ needs.linux_flatpak.outputs.binding_sha256 }}
+      LINUX_FLATPAK_PACKAGE_SHA256: ${{ needs.linux_flatpak.outputs.package_sha256 }}
+      LINUX_FLATPAK_PACKAGE_BYTES: ${{ needs.linux_flatpak.outputs.package_bytes }}
+      WINDOWS_MSI_VERIFIED: ${{ needs.windows_msi.outputs.verified }}
+      WINDOWS_MSI_ARTIFACT_ID: ${{ needs.windows_msi.outputs.artifact_id }}
+      WINDOWS_MSI_ARCHIVE_SHA256: ${{ needs.windows_msi.outputs.archive_sha256 }}
+      WINDOWS_MSI_BINDING_SHA256: ${{ needs.windows_msi.outputs.binding_sha256 }}
+      WINDOWS_MSI_PACKAGE_SHA256: ${{ needs.windows_msi.outputs.package_sha256 }}
+      WINDOWS_MSI_PACKAGE_BYTES: ${{ needs.windows_msi.outputs.package_bytes }}
+      MACOS_DMG_VERIFIED: ${{ needs.macos_dmg.outputs.verified }}
+      MACOS_DMG_ARTIFACT_ID: ${{ needs.macos_dmg.outputs.artifact_id }}
+      MACOS_DMG_ARCHIVE_SHA256: ${{ needs.macos_dmg.outputs.archive_sha256 }}
+      MACOS_DMG_BINDING_SHA256: ${{ needs.macos_dmg.outputs.binding_sha256 }}
+      MACOS_DMG_PACKAGE_SHA256: ${{ needs.macos_dmg.outputs.package_sha256 }}
+      MACOS_DMG_PACKAGE_BYTES: ${{ needs.macos_dmg.outputs.package_bytes }}
+    steps:
+      - *control
+      - name: Check out the admitted candidate commit as data
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.admit.outputs.source_commit }}
+          path: candidate
+          persist-credentials: false
+      - name: Download, verify and stage the exact release files
+        id: stage
+        env:
+          INTCAD_RELEASE_STAGE_TOKEN: ${{ github.token }}
+        run: python3 -B control/.github/release-drafts/release_stage.py stage
+      - name: Upload only the release manifest, checksum lists and notes
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-release-manifest
+          path: |
+            ${{ steps.stage.outputs.manifest }}
+            ${{ steps.stage.outputs.sums }}
+            ${{ steps.stage.outputs.sums_txt }}
+            ${{ steps.stage.outputs.notes }}
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
