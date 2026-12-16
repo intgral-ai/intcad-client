@@ -12006,3 +12006,159 @@ fn an_explicit_person_revision_never_advances_the_pin() {
     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "nothing was recorded");
     let _ = std::fs::remove_file(&args);
 }
+
+/// The app's one refusal for a switch the window cannot make now.
+#[cfg(unix)]
+fn busy_words() -> String {
+    ui::i18n::tr_reading("ui.window_work_action_busy").to_owned()
+}
+
+#[test]
+#[cfg(unix)]
+fn a_blocked_switch_from_the_files_path_opens_no_tab_and_says_so_plainly() {
+    let mut usable = Goal::new();
+    let other = usable.root.join("Other.sc");
+    std::fs::copy(usable.root.join("Box.sc"), &other).unwrap();
+    let tabs = ui::documents::open_sessions(&usable.app).len();
+    let active = usable.app.session.path.clone();
+    let uid = usable.app.session.uid;
+    // A save holds the window while the Files open of the other design loads.
+    let (finish_save, save_parked) = std::sync::mpsc::channel();
+    ui::save_job::test_before_save(move || { let _ = save_parked.recv(); });
+    assert!(ui::save_job::start(&mut usable.app, "file.save", json!({})));
+    ui::tickets::test_open_design(&mut usable.app, &other);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !usable.app.file_load.idle() {
+        usable.app.logic(&usable.ctx);
+        assert!(Instant::now() < deadline, "the load did not finish");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    usable.app.logic(&usable.ctx);
+    assert_eq!(ui::documents::open_sessions(&usable.app).len(), tabs, "no tab was inserted for a blocked switch");
+    assert_eq!(usable.app.session.uid, uid, "the active design stayed as it was");
+    assert_eq!(usable.app.session.path, active, "the active design stayed as it was");
+    let (text, error) = usable.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error)).expect("a refusal is shown");
+    assert_eq!(text, busy_words(), "the refusal carries the app's localized busy words");
+    assert!(error, "shown as a refusal, not a success");
+    assert!(!text.contains("done"), "no success for a design that did not open: {text}");
+    finish_save.send(()).unwrap();
+    ui::save_job::tick(&mut usable.app, true);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_delivery_reload_while_the_switch_is_blocked_opens_nothing() {
+    let mut usable = Goal::new();
+    let box_path = usable.root.join("Box.sc");
+    let box_text = box_path.to_string_lossy().into_owned();
+    // Another design, outside this project, is open to stay active after the stale tab closes.
+    let other = std::env::temp_dir().join(format!("intcad-delivery-reload-{}-{}.sc", std::process::id(), 1));
+    let mut other_session = Session::default();
+    other_session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+    other_session.path = Some(other.to_string_lossy().into_owned());
+    ui::documents::open_tab(&mut usable.app, other_session).unwrap();
+    // The delivery installs a new Box.sc; Box.sc is open and dirty, so its reload asks first.
+    ui::documents::test_switch(&mut usable.app, 0);
+    // A delivery notice is recorded and must stay truthful across the blocked reload.
+    ui::tickets::test_write_notice(&mut usable.app, "deliver", "recorded");
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 5})).unwrap();
+    ui::tickets::test_reload_after_delivery(&mut usable.app, std::slice::from_ref(&box_text));
+    ui::documents::test_switch(&mut usable.app, 1);
+    let other_uid = usable.app.session.uid;
+    let other_path = usable.app.session.path.clone();
+    for _ in 0..5 {
+        usable.app.logic(&usable.ctx);
+        ui::tickets::tick(&mut usable.app);
+    }
+    let notice_before = usable.state()["workItemsNotice"].clone();
+    assert_eq!(ui::tickets::test_reload_queue(&usable.app).len(), 1, "the delivery reload asks first");
+    // The person discards; the stale Box.sc tab closes and its reload starts. A prompt for
+    // another design changed on disk holds the window before the reloaded design is adopted.
+    ui::tickets::test_answer_reload(&mut usable.app, true);
+    let tabs = ui::documents::open_sessions(&usable.app).len();
+    usable.app.disk_prompt = true;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !usable.app.file_load.idle() {
+        usable.app.logic(&usable.ctx);
+        assert!(Instant::now() < deadline, "the reload did not finish");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    usable.app.logic(&usable.ctx);
+    assert_eq!(ui::documents::open_sessions(&usable.app).len(), tabs,
+        "the reloaded design opened no tab while the switch was blocked");
+    assert_eq!(usable.app.session.uid, other_uid, "the active design stayed as it was");
+    assert_eq!(usable.app.session.path, other_path, "the active design stayed as it was");
+    let (text, error) = usable.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error)).expect("a refusal is shown");
+    assert_eq!(text, busy_words(), "the refusal carries the app's localized busy words");
+    assert!(error, "shown as a refusal, not a success");
+    assert_eq!(usable.state()["workItemsNotice"], notice_before, "the delivery's own notice stays truthful");
+    usable.app.disk_prompt = false;
+    let _ = std::fs::remove_file(&other);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_blocked_contribution_copy_open_leaves_no_tab_and_keeps_the_turn_working() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let binding = bind_window_goal_on_copy(&mut usable);
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let ticket = assistant_made_ticket(&mut usable, "Work in a copy");
+    ui::work_items_session::end(&mut usable.app, &binding).unwrap();
+    let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
+        (100, "work_item_start_contribution", json!({"item": ticket})),
+        (3000, "work_item_create", json!({"kind":"ticket","title":"After the blocked copy"})),
+    ]);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    ui::work_items_session::bind(&mut usable.app, "goal").unwrap();
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let tabs = ui::documents::open_sessions(&usable.app).len();
+    let design_before = usable.app.session.path.clone();
+    let (reached_tx, reached_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    ui::work_items_session::dispatch::test_pause_next_worker(&usable.root, reached_tx, release_rx);
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Start the copy".into());
+    let turn = plan_turn(&mut usable, &record, 0);
+    // Approve the copy call; its worker waits before writing while a save holds the window.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut approved = false;
+    while reached_rx.try_recv().is_err() {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        if let Some(handle) = ui::agent_chat::test_pump_in_app_tools(&mut usable.app) {
+            assert!(!approved, "one approval for the copy call");
+            ui::agent_chat::approve(&mut usable.app, handle, true);
+            approved = true;
+        }
+        assert!(Instant::now() < deadline, "the copy worker never started");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // A prompt for a design changed on disk holds the window while the copy opens.
+    usable.app.disk_prompt = true;
+    release_tx.send(()).unwrap();
+    let blocked = settle_plan_call(&mut usable, &record, 901, &turn);
+    assert_ne!(blocked["result"]["isError"], true, "{blocked}");
+    let status = blocked["result"]["structuredContent"]["status"].as_str();
+    assert_eq!(status, Some("created_not_opened"), "a blocked switch is reported as not opened: {blocked}");
+    let message = blocked["result"]["structuredContent"]["message"].as_str().unwrap_or_default();
+    assert_eq!(message, ui::i18n::tr_reading("ui.window_work_contribution_created_not_opened"),
+        "the plain words say the copy could not be opened now and can be retried: {blocked}");
+    assert_eq!(ui::documents::open_sessions(&usable.app).len(), tabs, "no copy tab was inserted");
+    assert_eq!(usable.app.session.path, design_before, "the window stayed on its design");
+    usable.app.disk_prompt = false;
+    // The turn is unaffected: its later Work Items call is admitted and recorded as the agent.
+    let wrote = settle_plan_call(&mut usable, &record, 902, &turn);
+    assert_ne!(wrote["result"]["isError"], true, "the turn's later call is admitted: {wrote}");
+    let version = wrote["result"]["structuredContent"]["version"].as_str().expect("the ticket's version");
+    let text = usable.git.text(&["show", "-s", "--format=%B", version]).unwrap();
+    let actor = intcad_project::work_items::actor::actor_of_commit(&text).unwrap();
+    assert_eq!(actor.agent.as_deref(), Some("fixture-agent"), "{text}");
+}
+
