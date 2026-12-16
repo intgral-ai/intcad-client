@@ -1936,6 +1936,33 @@ pub(crate) fn dfm_state() -> DfmState {
 pub fn install_test_backend(app: &mut SolveApp, backend: Box<dyn ChatBackend>) {
     app.agent_chat.backend = Some(backend);
     app.agent_chat.state = Some(State::Ready);
+    // The scripted agent stands in for the Assistant this package ships, so the Work Items route
+    // is open to it as it is to the packaged agent.
+    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+    test_as_builtin_running(app);
+}
+
+/// Host tests: make the running conversation the built-in Assistant this package ships.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_as_builtin_running(app: &mut SolveApp) {
+    app.builtin_agent = Some(agents::Builtin {
+        packaged: true,
+        program: std::path::PathBuf::from("/test/intcad-agent"),
+        args: Vec::new(),
+        data: None,
+    });
+    app.agent_chat.running_id = connections::AGENT_ID.to_owned();
+}
+
+/// Host tests: install a ready chat that is not this package's built-in Assistant (a chat on an
+/// agent found on the computer, or a Mastra connection): the Work Items route stays closed to it.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn install_test_backend_other(app: &mut SolveApp, backend: Box<dyn ChatBackend>) {
+    app.agent_chat.backend = Some(backend);
+    app.agent_chat.state = Some(State::Ready);
+    app.agent_chat.running_id = "mastra-connection".to_owned();
 }
 
 /// The scripted agent's tool port (other areas' tests): requests sent here are judged by the gate
@@ -2248,6 +2275,70 @@ pub fn send(app: &mut SolveApp, ctx: &egui::Context, text: String) {
     let _ = send_with(app, ctx, text, None);
 }
 
+/// Host tests: the label the Work Items route would record for the Assistant.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_work_actor_name(app: &SolveApp) -> String {
+    work_actor_name(app)
+}
+
+/// The Assistant's actor label for a Work Items binding, when this window has an Assistant (a
+/// chat backend or a host-composed agent name); `None` for a bind without one.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn assistant_binding_label(app: &SolveApp) -> Option<String> {
+    (app.agent_chat.backend.is_some() || app.tickets.host.agent.as_deref().is_some_and(|name| !name.trim().is_empty()))
+        .then(|| work_actor_name(app))
+}
+
+/// The name a Work Items commit records for the Assistant: the agent the chat is running, in
+/// the form the actor trailer accepts (one line, no colons, at most 200 bytes). An agent that
+/// has not said its name yet records the built-in Assistant's.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_actor_name(app: &SolveApp) -> String {
+    // A host that composed its own agent name keeps it; otherwise the agent the chat is running
+    // is the one the window records.
+    let composed = app.tickets.host.agent.as_deref().map(str::trim).filter(|name| !name.is_empty());
+    let mut name = String::new();
+    for c in composed.unwrap_or(&app.agent_chat.agent).chars() {
+        let c = if c == ':' || c.is_control() { ' ' } else { c };
+        // One label for every Work Items use: the actor trailer takes 200 bytes, and a
+        // contribution's branch takes 64 characters, so the shorter limit is the one.
+        if name.chars().count() >= 64 || name.len() + c.len_utf8() > 200 {
+            break;
+        }
+        name.push(c);
+    }
+    let name = name.trim();
+    if name.is_empty() { "Intcad Assistant".to_owned() } else { name.to_owned() }
+}
+
+/// The conversation turn running now, by its own id (the copy transition holds this exact turn).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn active_turn_id(app: &SolveApp) -> Option<u64> {
+    app.agent_chat
+        .turn
+        .as_ref()
+        .filter(|turn| turn.active.load(std::sync::atomic::Ordering::Relaxed))
+        .map(|turn| turn.id)
+}
+
+/// Whether the turn with this id is still the running conversation turn.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn turn_active(app: &SolveApp, id: u64) -> bool {
+    app.agent_chat
+        .turn
+        .as_ref()
+        .is_some_and(|turn| turn.id == id && turn.active.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Whether this window's conversation may reach Work Items: only the Assistant this package
+/// ships, or the app's own control path when no chat is running. Another chat (a Mastra
+/// connection or an agent found on the computer) is refused at the lease.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_items_lane_allowed(app: &SolveApp) -> bool {
+    app.agent_chat.backend.is_none() || agents::builtin_running(app)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn can_start_goal_handoff(app: &SolveApp) -> bool {
     !app.work_items_session.session_active()
@@ -2263,6 +2354,11 @@ pub(crate) fn start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: 
         return Err(Phrase::id("ui.work_items_handoff_not_ready"));
     }
     let _language = crate::i18n::scope(&app.preferences.language);
+    // Only the Assistant this package ships may take a goal: another chat's bridge is refused
+    // before it can bind the window's one session.
+    if !agents::builtin_running(app) {
+        return Err(Phrase::id("ui.work_items_handoff_not_ready"));
+    }
     let mut text = crate::i18n::tr_reading("ui.work_items_handoff_preset").to_owned();
     if extract {
         text.push('\n');
@@ -2370,6 +2466,14 @@ fn handoff_conversation_empty(app: &SolveApp) -> bool {
         && !app.agent_chat.items.iter().any(|item| matches!(item, Item::User { .. }))
 }
 
+/// Whether this conversation has a turn running or waiting for the person's answer. A
+/// continuation must wait for it and can never report it as stopped.
+#[cfg(not(target_arch = "wasm32"))]
+fn conversation_turn_live(app: &SolveApp) -> bool {
+    app.agent_chat.turn.as_ref().is_some_and(|turn| turn.active.load(std::sync::atomic::Ordering::Relaxed))
+        || app.agent_chat.waiting() > 0
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(pending) = app.agent_chat.goal_handoff.as_ref() else { return };
@@ -2378,10 +2482,14 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
         clear_waiting_handoff(app);
         return;
     }
-    // A continuation that did not start inside its bounded wait is reported as stopped, not
-    // silently dropped, even if the assistant's current message is still running.
+    let continuation = pending.continuation;
+    // While this conversation's turn runs or waits for the person, a continuation waits for it:
+    // only when no turn runs or waits can an expired continuation report Stopped.
+    if continuation && conversation_turn_live(app) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        return;
+    }
     if std::time::Instant::now() >= pending.deadline {
-        let continuation = pending.continuation;
         clear_waiting_handoff(app);
         if continuation {
             crate::tickets::work_items_inbox::note_continuation_stalled(app, true);
@@ -2390,13 +2498,7 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
         }
         return;
     }
-    let continuation = pending.continuation;
     let binding = pending.binding.clone();
-    // A continuation starts after the current message ends: it must not replace its turn.
-    if continuation && app.agent_chat.turn.as_ref().is_some_and(|turn| turn.active.load(std::sync::atomic::Ordering::Relaxed)) {
-        ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        return;
-    }
     let ready = crate::tickets::work_items_ready(app)
         && app.work_items_session.active_binding() == Some(&binding);
     if ready {
@@ -3735,8 +3837,9 @@ pub fn test_packaged_cad_tool(
     let name = name.to_owned();
     std::thread::spawn(move || {
         let check: intcad_entitlement::BridgeScopeCheck = Box::new(move || Some(scope.clone()));
+        let pin = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(document.clone()))));
         let (result, _) = host_bridge::serve_acp_cad(
-            tools, Some(check), ready, expected, account, expected_account, active, document, working_dir, locale, name, arguments,
+            tools, Some(check), ready, expected, account, expected_account, active, document, pin, working_dir, locale, name, arguments,
         );
         let answer = match result {
             Ok(value) => json!({"jsonrpc":"2.0","id":1,"result":value}),
@@ -3789,6 +3892,65 @@ pub fn test_install_packaged_chat_pair(
     let backend = acp_client::test_packaged_chat_pair(
         &record, tools, wake, first, &first_arguments.to_string(), second, &second_arguments.to_string(),
     );
+    install_test_backend(app, Box::new(backend));
+    record
+}
+
+/// Install a packaged Assistant that runs one `execute` call with the arguments in `arguments`
+/// when the call is made, then saves the Work Items design in the same turn.
+#[cfg(all(unix, feature = "test-support"))]
+#[doc(hidden)]
+pub fn test_install_packaged_chat_explicit_then_save(
+    app: &mut SolveApp, ctx: &egui::Context, arguments: &std::path::Path,
+) -> std::path::PathBuf {
+    let (record, tools, wake) = packaged_chat_parts(app, ctx);
+    let backend = acp_client::test_packaged_chat_explicit_then_save(&record, tools, wake, arguments);
+    install_test_backend(app, Box::new(backend));
+    record
+}
+
+/// Install a packaged Assistant that follows a scripted plan of tool calls in one turn.
+#[cfg(all(unix, feature = "test-support"))]
+#[doc(hidden)]
+pub fn test_install_packaged_chat_plan(
+    app: &mut SolveApp, ctx: &egui::Context, calls: &[(u64, &str, Value)],
+) -> std::path::PathBuf {
+    let (record, tools, wake) = packaged_chat_parts(app, ctx);
+    let backend = acp_client::test_packaged_chat_plan(&record, tools, wake, calls);
+    install_test_backend(app, Box::new(backend));
+    record
+}
+
+/// Install a packaged Assistant whose agent asks to save the Work Items design after a pause.
+#[cfg(all(unix, feature = "test-support"))]
+#[doc(hidden)]
+pub fn test_install_packaged_chat_save_after_a_pause(app: &mut SolveApp, ctx: &egui::Context) -> std::path::PathBuf {
+    let (record, tools, wake) = packaged_chat_parts(app, ctx);
+    let backend = acp_client::test_packaged_chat_save_after_a_pause(&record, tools, wake);
+    install_test_backend(app, Box::new(backend));
+    record
+}
+
+/// Install a packaged Assistant whose agent asks for the Work Items list twice in one turn, the
+/// second after the first was answered and a routine inbox scan had run.
+#[cfg(all(unix, feature = "test-support"))]
+#[doc(hidden)]
+pub fn test_install_packaged_chat_reading_twice(app: &mut SolveApp, ctx: &egui::Context) -> std::path::PathBuf {
+    let (record, tools, wake) = packaged_chat_parts(app, ctx);
+    let backend = acp_client::test_packaged_chat_reading_twice(&record, tools, wake);
+    install_test_backend(app, Box::new(backend));
+    record
+}
+
+/// Install a packaged Assistant whose agent creates two Work Items tickets in one turn, the
+/// second after a pause.
+#[cfg(all(unix, feature = "test-support"))]
+#[doc(hidden)]
+pub fn test_install_packaged_chat_two_writes(
+    app: &mut SolveApp, ctx: &egui::Context, first: &str, second: &str,
+) -> std::path::PathBuf {
+    let (record, tools, wake) = packaged_chat_parts(app, ctx);
+    let backend = acp_client::test_packaged_chat_two_writes(&record, tools, wake, first, second);
     install_test_backend(app, Box::new(backend));
     record
 }
@@ -4118,7 +4280,11 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     let bridge_scope_check = desktop_bridge_scope_check(app);
     #[cfg(not(target_arch = "wasm32"))]
     let bridge_was_authorized = std::mem::replace(&mut app.agent_chat.bridge_authorized, bridge_scope_check.is_some());
+    #[cfg(not(target_arch = "wasm32"))]
+    let copy_slot = app.work_items_session.dispatch.copy_transition.clone();
     if let Some(backend) = app.agent_chat.backend.as_mut() {
+        #[cfg(not(target_arch = "wasm32"))]
+        backend.set_copy_slot(copy_slot);
         backend.set_document(&stamp.document_id, stamp.revision);
         backend.set_language(&app.preferences.language);
         #[cfg(not(target_arch = "wasm32"))]

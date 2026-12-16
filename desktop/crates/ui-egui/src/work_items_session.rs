@@ -126,6 +126,11 @@ pub struct Binding {
     session: u64,
     goal: String,
     identity: Identity,
+    /// The Assistant's one validated actor label, pinned at binding: every Work Items change of
+    /// this session is recorded as that agent for the account, never recomputed per call and
+    /// never as the person while the assistant route is bound. `None` for a session bound
+    /// without an assistant (the person's own admit path keeps its host identity rule).
+    agent: Option<String>,
 }
 
 impl Binding {
@@ -328,12 +333,25 @@ impl WindowWork {
         }
         self.active.as_ref().filter(|binding| {
             binding.window == live.window && binding.generation == live.generation
-                && binding.identity == live.identity
+                && identity_matches(binding, &live.identity)
         }).map(|binding| (binding.goal.clone(), binding.session))
     }
 
     fn observe(&mut self, identity: Identity) -> u64 {
-        if self.observed.as_ref() != Some(&identity) {
+        // While an Assistant binding pins its own actor label, a different host agent name is
+        // not an identity change of this window (the label it records was fixed at binding).
+        let pinned = self.active.as_ref().is_some_and(|binding| binding.agent.is_some());
+        let same = match &self.observed {
+            Some(previous) => *previous == identity || (pinned && {
+                let mut a = previous.clone();
+                let mut b = identity.clone();
+                a.agent = None;
+                b.agent = None;
+                a == b
+            }),
+            None => false,
+        };
+        if !same {
             // The window token already separates a fresh window; every later identity change
             // takes a new value, including a change that returns to the same fields.
             if self.observed.is_some() {
@@ -347,6 +365,19 @@ impl WindowWork {
     /// Bind this window's one conversation to its context and goal. A second bind while a
     /// session is active is refused; [`Self::end`] frees the slot.
     pub fn bind(&mut self, context: WindowContext, goal: String) -> Result<Binding, BindError> {
+        self.bind_inner(context, goal, None)
+    }
+
+    /// Bind the window's one conversation to a goal for the in-app Assistant, pinning `agent` as
+    /// the one actor label its changes are recorded under. The label must satisfy the project's
+    /// actor rule (one line, no colons, at most 64 characters).
+    pub fn bind_assistant(&mut self, context: WindowContext, goal: String, agent: &str) -> Result<Binding, BindError> {
+        let account = context.identity.account.as_deref().ok_or(BindError::NotSignedIn)?;
+        intcad_project::work_items::Actor::agent(account, agent).map_err(BindError::InvalidIdentity)?;
+        self.bind_inner(context, goal, Some(agent.to_owned()))
+    }
+
+    fn bind_inner(&mut self, context: WindowContext, goal: String, agent: Option<String>) -> Result<Binding, BindError> {
         if self.active.is_some() {
             return Err(BindError::SessionActive);
         }
@@ -369,7 +400,7 @@ impl WindowWork {
             return Err(BindError::NoCopy);
         }
         intcad_project::work_items::format::safe_id(&goal).map_err(|_| BindError::InvalidGoal)?;
-        actor_of(account, context.identity.agent.as_deref())?;
+        actor_of(account, agent.as_deref().or(context.identity.agent.as_deref()))?;
         // One bind per conversation; wrapping is unreachable in a real window.
         self.sessions = self.sessions.wrapping_add(1);
         let binding = Binding {
@@ -378,6 +409,7 @@ impl WindowWork {
             session: self.sessions,
             goal,
             identity: context.identity.clone(),
+            agent,
         };
         self.observed = Some(context.identity);
         self.active = Some(binding.clone());
@@ -405,7 +437,13 @@ impl WindowWork {
             return Err(BindError::ContextChanged);
         }
         let account = live.identity.account.as_deref().ok_or(BindError::SignedOut)?;
-        let actor = actor_of(account, live.identity.agent.as_deref())?;
+        // A binding with a pinned Assistant label records under that label only; the window's
+        // current host agent name never overrides it.
+        let actor = match active.agent.as_deref() {
+            Some(label) => intcad_project::work_items::Actor::agent(account, label)
+                .map_err(BindError::InvalidIdentity)?,
+            None => actor_of(account, live.identity.agent.as_deref())?,
+        };
         let project = live.identity.project.clone().ok_or(BindError::ProjectChanged)?;
         let copy = live.identity.copy.clone().ok_or(BindError::CopyChanged)?;
         Ok(WorkLease {
@@ -471,6 +509,16 @@ fn confirmed_contribution_copy(
 }
 
 /// Why the live window no longer matches the bound conversation's identity.
+/// The window's identity still belongs to this binding: a binding that pinned the Assistant's
+/// own actor label is not tied to the host's current agent name.
+fn identity_matches(binding: &Binding, live: &Identity) -> bool {
+    binding.identity.enabled == live.enabled
+        && binding.identity.project == live.project
+        && binding.identity.copy == live.copy
+        && binding.identity.account == live.account
+        && (binding.agent.is_some() || binding.identity.agent == live.agent)
+}
+
 fn identity_changes(binding: &Binding, live: &WindowContext) -> Option<BindError> {
     if binding.identity.account.is_some() && live.identity.account.is_none() {
         return Some(BindError::SignedOut);
@@ -481,7 +529,9 @@ fn identity_changes(binding: &Binding, live: &WindowContext) -> Option<BindError
     if !live.identity.enabled {
         return Some(BindError::TicketsOff);
     }
-    if binding.identity.agent != live.identity.agent {
+    // A binding that pinned the Assistant's own label is not tied to the window's current host
+    // agent name: its actor was fixed at binding (and validated there).
+    if binding.agent.is_none() && binding.identity.agent != live.identity.agent {
         return Some(BindError::AgentChanged);
     }
     if binding.identity.project != live.identity.project {
@@ -545,8 +595,15 @@ pub fn context(app: &mut SolveApp) -> WindowContext {
 
 /// Bind this window's one conversation to a goal, after checking its live context.
 pub fn bind(app: &mut SolveApp, goal: impl Into<String>) -> Result<Binding, BindError> {
+    // Another binding ends any copy transition the previous one held.
+    crate::work_items_session::dispatch::invalidate_copy_transition(app);
     let context = context(app);
-    let binding = app.work_items_session.bind(context, goal.into())?;
+    // The in-app Assistant pins one validated actor label at binding: its own route never
+    // recomputes it per call, and a later host-agent rename cannot change what it records.
+    let binding = match crate::agent_chat::assistant_binding_label(app) {
+        Some(label) => app.work_items_session.bind_assistant(context, goal.into(), &label)?,
+        None => app.work_items_session.bind(context, goal.into())?,
+    };
     app.work_items_session.owner = Some(app.agent_chat.conversation.clone());
     Ok(binding)
 }
@@ -618,7 +675,11 @@ pub fn admit_with(
 
 /// End a conversation, freeing the one session slot in this window.
 pub fn end(app: &mut SolveApp, binding: &Binding) -> Result<(), BindError> {
-    app.work_items_session.end(binding)
+    let ended = app.work_items_session.end(binding);
+    if ended.is_ok() {
+        crate::work_items_session::dispatch::invalidate_copy_transition(app);
+    }
+    ended
 }
 
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
@@ -655,7 +716,12 @@ fn rebind_opened_contribution(
     let copy = confirmed_contribution_copy(active, started)?;
     let mut expected = active.identity.clone();
     expected.copy = Some(copy);
-    if live.identity != expected || app.session.path.as_deref() != started.design.to_str() {
+    let same = expected.enabled == live.identity.enabled
+        && expected.project == live.identity.project
+        && expected.account == live.identity.account
+        && expected.copy == live.identity.copy
+        && (active.agent.is_some() || expected.agent == live.identity.agent);
+    if !same || app.session.path.as_deref() != started.design.to_str() {
         return Err(BindError::InvalidCopy);
     }
     active.identity = expected;
