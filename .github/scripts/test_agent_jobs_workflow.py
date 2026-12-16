@@ -305,10 +305,11 @@ class AgentJobTests(unittest.TestCase):
                                        "GIT_CONFIG_KEY_0": "core.autocrlf",
                                        "GIT_CONFIG_VALUE_0": "false"})
 
-    def test_no_packaging_lane_consumes_an_agent_job_yet(self):
-        # T7 and T8 change the lanes' inputs; this task only adds the producers.
+    def test_only_the_same_run_input_jobs_consume_agent_jobs(self):
+        # T7.4b wires the control-only inputs_* jobs; no packaging lane does yet.
+        input_jobs = {"inputs_linux", "inputs_windows", "inputs_macos"}
         for name, block in self.blocks.items():
-            if name in JOBS:
+            if name in set(JOBS) | input_jobs:
                 continue
             with self.subTest(job=name):
                 waits = [node.text for node in self.doc.nodes
@@ -316,6 +317,9 @@ class AgentJobTests(unittest.TestCase):
                 for job in JOBS:
                     self.assertNotIn(f"needs.{job}.", block)
                     self.assertNotIn(job, waits)
+        for name in input_jobs:
+            with self.subTest(job=name):
+                self.assertIn("needs.agent_", self.blocks[name])
         self.assertNotIn("agent", (GITHUB / "workflows/desktop-release.yml").read_text())
 
 
