@@ -447,22 +447,120 @@ class ProtectedBuildGateTests(unittest.TestCase):
         self.assertEqual(set(windows),
                          {"windows", "agent_windows_smoke", "windows_msi"})
 
+    DMG_GATE = (
+        "needs.linux_tar_policy.result == 'success'",
+        "needs.linux_tar_policy.outputs.enabled == 'true'",
+        "needs.release_admission.result == 'success'",
+        "needs.release_admission.outputs.approved == 'true'",
+        "needs.release_admission.outputs.run_id == github.run_id",
+        "needs.release_admission.outputs.run_attempt == github.run_attempt",
+        "needs.release_admission.outputs.workflow_sha == github.workflow_sha",
+        "needs.release_admission.outputs.source_date_epoch != ''",
+        "needs.macos.result == 'success'",
+        "needs.macos.outputs.package_payload_id != ''",
+        "needs.macos.outputs.package_binary_pins != ''",
+        "needs.inputs_macos.result == 'success'",
+        "needs.inputs_macos.outputs.pins != ''",
+        "needs.agent_macos.result == 'success'",
+        "needs.agent_macos_smoke.result == 'success'",
+    )
+
+    def test_macos_dmg_consumes_inputs_macos_agents_and_pins(self):
+        job = self.jobs["macos_dmg"]
+        self.assertEqual(needs(job), [
+            "linux_tar_policy", "release_admission", "macos",
+            "inputs_macos", "agent_macos", "agent_macos_smoke", "admit",
+        ])
+        self.assertEqual(gate_value(self.jobs, "macos_dmg"),
+                         " && ".join(self.DMG_GATE))
+        for forbidden in (
+            "environment:", "NATIVE_PIN_NAME", "NATIVE_APPROVAL_PIN",
+            "secrets.", "secrets[", "toJSON(needs)", "RUNTIME_PIN",
+            "INTCAD_DMG_ENVIRONMENT_PIN",
+        ):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, job)
+        self.assertEqual(job.count("needs.inputs_macos.outputs.pins"), 2)
+        for line in job.splitlines():
+            if "needs.inputs_macos.outputs.pins" in line:
+                self.assertTrue(
+                    re.fullmatch(
+                        r"\s+NATIVE_INPUT_PINS: "
+                        r"\$\{\{ needs\.inputs_macos\.outputs\.pins \}\}",
+                        line)
+                    or re.fullmatch(
+                        r"\s+needs\.inputs_macos\.outputs\.pins != ''(?: &&)?",
+                        line),
+                    line,
+                )
+        prepare = step_block(job, "prepare")
+        self.assertIn(
+            "          NATIVE_INPUT_PINS: "
+            "${{ needs.inputs_macos.outputs.pins }}", prepare)
+        self.assertEqual(prepare.count("needs.inputs_macos.outputs.pins"), 1)
+        self.assertNotIn(
+            "needs.inputs_macos.outputs.pins",
+            prepare.split("        run:", 1)[1])
+        self.assertIn("python3 -B control/.github/release-drafts/"
+                      "native_package_workflow.py dmg prepare", prepare)
+        self.assertIn(
+            "          NATIVE_ARTIFACT_TOKEN: ${{ github.token }}", prepare)
+        self.assertIn("      - *native-source\n", job)
+        for line in (
+            "          ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}",
+            "          ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}",
+            "          ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}",
+            "          NATIVE_PACKAGE_PAYLOAD_ID: ${{ needs.macos.outputs.package_payload_id }}",
+            "          NATIVE_RECEIPT_ARTIFACT_ID: ${{ needs.macos.outputs.receipt_artifact_id }}",
+            "          AGENT_ARTIFACT_ID: ${{ needs.agent_macos.outputs.artifact_id }}",
+            "          SMOKE_ARTIFACT_ID: ${{ needs.agent_macos_smoke.outputs.artifact_id }}",
+        ):
+            self.assertIn(line, prepare)
+        readback = step_block(job, "readback")
+        self.assertIn(
+            "          NATIVE_ARTIFACT_TOKEN: ${{ github.token }}", readback)
+        for step_id in ("stage", "upload"):
+            self.assertNotIn("github.token", step_block(job, step_id))
+        self.assertEqual(job.count("github.token"), 2)
+
+    def test_only_release_readiness_keeps_environment_and_secret_index(self):
+        import release_workflow_rules as rules
+
+        doc = rules.load({
+            "workflows/desktop-build.yml": BUILD.read_text(encoding="utf-8"),
+        })["workflows/desktop-build.yml"]
+        with_environment = [
+            job for job in rules.job_names(doc)
+            if doc.get(("jobs", job, "environment")) is not None
+        ]
+        self.assertEqual(with_environment, ["release_readiness"])
+        for job, body in self.jobs.items():
+            with self.subTest(job=job):
+                if job == "release_readiness":
+                    self.assertIn("secrets[", body)
+                else:
+                    self.assertNotIn("secrets[", body)
+        self.assertEqual(
+            BUILD.read_text(encoding="utf-8").count("secrets["), 1)
+
     def test_native_installer_jobs_only_wait_for_their_own_build(self):
         for name, build, kind, dependencies in (
                 ("windows_msi", "windows", "msi",
                  ["linux_tar_policy", "release_admission", "windows",
                   "inputs_windows"]),
                 ("macos_dmg", "macos", "dmg",
-                 ["linux_tar_policy", "release_admission", "macos"])):
+                 ["linux_tar_policy", "release_admission", "macos",
+                  "inputs_macos", "agent_macos", "agent_macos_smoke",
+                  "admit"])):
             job = self.jobs[name]
             self.assertEqual(needs(job), dependencies)
             self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", gate_value(self.jobs, name))
             self.assertIn(f"PAYLOAD_ID: ${{{{ needs.{build}.outputs.package_payload_id }}}}", job)
-            if kind == "msi":
-                self.assertNotIn("NATIVE_PIN_NAME", job)
-                self.assertNotIn("NATIVE_APPROVAL_PIN", job)
-            else:
-                self.assertIn(f"NATIVE_PIN_NAME: INTCAD_{kind.upper()}_ENVIRONMENT_PIN", job)
+            self.assertNotIn("NATIVE_PIN_NAME", job)
+            self.assertNotIn("NATIVE_APPROVAL_PIN", job)
+            self.assertNotIn("environment:", job)
+            for forbidden in ("secrets.", "secrets["):
+                self.assertNotIn(forbidden, job)
             self.assertIn(f"native_package_workflow.py {kind} readback", job)
             self.assertNotIn("github.token", step_block(job, "stage"))
             self.assertNotIn("cargo", job)

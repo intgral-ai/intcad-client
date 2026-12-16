@@ -3212,7 +3212,7 @@ jobs:
 
   macos_dmg:
     name: Produce and verify private DMG
-    needs: [linux_tar_policy, release_admission, macos]
+    needs: [linux_tar_policy, release_admission, macos, inputs_macos, agent_macos, agent_macos_smoke, admit]
     if: >-
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
@@ -3224,16 +3224,20 @@ jobs:
       needs.release_admission.outputs.source_date_epoch != '' &&
       needs.macos.result == 'success' &&
       needs.macos.outputs.package_payload_id != '' &&
-      needs.macos.outputs.package_binary_pins != ''
+      needs.macos.outputs.package_binary_pins != '' &&
+      needs.inputs_macos.result == 'success' &&
+      needs.inputs_macos.outputs.pins != '' &&
+      needs.agent_macos.result == 'success' &&
+      needs.agent_macos_smoke.result == 'success'
     runs-on: macos-15
     timeout-minutes: 35
-    environment:
-      name: intcad-linux-tarball-approval
     permissions:
       contents: read
       actions: read
     env:
       INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+      INTCAD_NATIVE_CONTROL: ${{ github.workspace }}/control
+      INTCAD_NATIVE_REPOSITORY: ${{ github.workspace }}/candidate
       RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
       ADMISSION_ID: ${{ needs.release_admission.outputs.artifact_id }}
       ADMISSION_SHA256: ${{ format('sha256:{0}', needs.release_admission.outputs.artifact_digest) }}
@@ -3242,7 +3246,6 @@ jobs:
       PAYLOAD_BINARY_PINS: ${{ needs.macos.outputs.package_binary_pins }}
       # The staged desktop program must carry this release's build-info record.
       RELEASE_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
-      NATIVE_PIN_NAME: INTCAD_DMG_ENVIRONMENT_PIN
     outputs:
       verified: ${{ steps.readback.outputs.verified }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
@@ -3256,12 +3259,41 @@ jobs:
       binding_sha256: ${{ needs.release_admission.outputs.binding_sha256 }}
     steps:
       - *control
+      - *native-source
       - name: Read pinned native build and approval artifacts by ID
         id: prepare
         shell: bash
         env:
-          NATIVE_APPROVAL_PIN: ${{ secrets[env.NATIVE_PIN_NAME] }}
+          NATIVE_INPUT_PINS: ${{ needs.inputs_macos.outputs.pins }}
           NATIVE_ARTIFACT_TOKEN: ${{ github.token }}
+          ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}
+          ADMISSION_ARTIFACT_DIGEST: ${{ needs.release_admission.outputs.artifact_digest }}
+          ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}
+          ADMISSION_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+          ADMISSION_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
+          ADMISSION_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
+          ADMISSION_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
+          ADMISSION_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
+          ADMISSION_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
+          ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
+          ADMISSION_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
+          ADMISSION_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
+          ADMISSION_VERSION: ${{ needs.release_admission.outputs.version }}
+          ADMISSION_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
+          NATIVE_CACHE_HANDOFF: ${{ needs.macos.outputs.cache_handoff }}
+          NATIVE_PACKAGE_BINARY_PINS: ${{ needs.macos.outputs.package_binary_pins }}
+          NATIVE_PACKAGE_PAYLOAD_ID: ${{ needs.macos.outputs.package_payload_id }}
+          NATIVE_PACKAGE_PAYLOAD_SHA256: ${{ needs.macos.outputs.package_payload_sha256 }}
+          NATIVE_RECEIPT_ARTIFACT_DIGEST: ${{ needs.macos.outputs.receipt_artifact_digest }}
+          NATIVE_RECEIPT_ARTIFACT_ID: ${{ needs.macos.outputs.receipt_artifact_id }}
+          AGENT_ARTIFACT_DIGEST: ${{ needs.agent_macos.outputs.artifact_digest }}
+          AGENT_ARTIFACT_ID: ${{ needs.agent_macos.outputs.artifact_id }}
+          AGENT_RECORD_SHA256: ${{ needs.agent_macos.outputs.record_sha256 }}
+          AGENT_TREE_SHA256: ${{ needs.agent_macos.outputs.tree_sha256 }}
+          SMOKE_ARTIFACT_DIGEST: ${{ needs.agent_macos_smoke.outputs.artifact_digest }}
+          SMOKE_ARTIFACT_ID: ${{ needs.agent_macos_smoke.outputs.artifact_id }}
+          SMOKE_SHA256: ${{ needs.agent_macos_smoke.outputs.smoke_sha256 }}
+          SMOKE_TREE_SHA256: ${{ needs.agent_macos_smoke.outputs.tree_sha256 }}
         run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/native_package_workflow.py dmg prepare
       - name: Seal the approved bundle ad hoc, package it and verify the private installer
         id: stage

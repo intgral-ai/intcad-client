@@ -346,25 +346,37 @@ class AccountConfigTests(unittest.TestCase):
             git(control, "commit", "-qm", "fixture")
             sha = git(control, "rev-parse", "HEAD")
             digest = "sha256:" + hashlib.sha256(raw).hexdigest()
-            with patch.object(policy, "ACCOUNT_CONFIG_PATH", path), \
-                    patch.object(policy, "_windows", return_value=True), \
-                    patch.dict(os.environ, {"GITHUB_WORKFLOW_SHA": sha}):
-                self.assertEqual(policy.account_config(), (PRODUCTION, digest))
-                path.write_bytes(raw.replace(b"\n", b"\r\n"))
-                with self.assertRaisesRegex(
-                        policy.PolicyError,
-                        "differs from the trusted workflow Git blob"):
-                    policy.account_config()
-                path.write_bytes(raw)
-                self.assertEqual(policy.account_config(), (PRODUCTION, digest))
-                for bad in ("b" * 40, "", "not-a-commit"):
-                    with self.subTest(workflow_sha=bad), \
-                            patch.dict(os.environ, {"GITHUB_WORKFLOW_SHA": bad}):
-                        with self.assertRaises(policy.PolicyError):
+            for platform in ("nt", "darwin"):
+                with self.subTest(platform=platform):
+                    with patch.object(policy, "ACCOUNT_CONFIG_PATH", path), \
+                            patch.object(policy, "_control_blob_required",
+                                         return_value=True), \
+                            patch.dict(os.environ, {"GITHUB_WORKFLOW_SHA": sha}):
+                        self.assertEqual(policy.account_config(),
+                                         (PRODUCTION, digest))
+                        path.write_bytes(raw.replace(b"\n", b"\r\n"))
+                        with self.assertRaisesRegex(
+                                policy.PolicyError,
+                                "differs from the trusted workflow Git blob"):
                             policy.account_config()
-                with patch.dict(os.environ, {}, clear=True):
-                    with self.assertRaises(policy.PolicyError):
-                        policy.account_config()
+                        path.write_bytes(raw)
+                        self.assertEqual(policy.account_config(),
+                                         (PRODUCTION, digest))
+                        for bad in ("b" * 40, "", "not-a-commit"):
+                            with self.subTest(workflow_sha=bad), \
+                                    patch.dict(os.environ,
+                                               {"GITHUB_WORKFLOW_SHA": bad}):
+                                with self.assertRaises(policy.PolicyError):
+                                    policy.account_config()
+                        with patch.dict(os.environ, {}, clear=True):
+                            with self.assertRaises(policy.PolicyError):
+                                policy.account_config()
+        with patch.object(policy.os, "name", "posix"), \
+                patch.object(policy.sys, "platform", "darwin"):
+            self.assertTrue(policy._control_blob_required())
+        with patch.object(policy.os, "name", "posix"), \
+                patch.object(policy.sys, "platform", "linux"):
+            self.assertFalse(policy._control_blob_required())
 
 
 class SourceDateEpochTests(unittest.TestCase):

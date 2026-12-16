@@ -260,20 +260,21 @@ def parse_account_config(raw):
     return validate_account_config(values)
 
 
-def _windows():
-    return os.name == "nt"
+def _control_blob_required():
+    return os.name == "nt" or sys.platform == "darwin"
 
 
 def account_config(path=None, *, control=None, workflow_sha=None):
     """Return the validated production account values and the file's ``sha256:`` digest.
 
-    On Windows (or when the verification context is given explicitly), the
-    default control file must equal the trusted workflow commit's exact Git
+    On Windows/macOS (or when the verification context is given explicitly),
+    the default control file must equal the trusted workflow commit's exact Git
     blob; a CRLF conversion, tampered file or missing context is refused.
     """
     if path is None:
         path = ACCOUNT_CONFIG_PATH
-        verify = control is not None or workflow_sha is not None or _windows()
+        verify = (control is not None or workflow_sha is not None
+                  or _control_blob_required())
         if verify:
             if workflow_sha is None:
                 workflow_sha = os.environ.get("GITHUB_WORKFLOW_SHA")

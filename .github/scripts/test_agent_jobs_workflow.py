@@ -307,7 +307,8 @@ class AgentJobTests(unittest.TestCase):
 
     def test_only_the_same_run_input_jobs_consume_agent_jobs(self):
         # T7.4b/7.4c wire the control-only input and Flatpak runtime check
-        # jobs; no packaging lane does yet.
+        # jobs; T8c.2's macos_dmg also consumes the macOS lane and smoke
+        # directly for its same-run assembly.
         input_jobs = {"inputs_linux", "inputs_windows", "inputs_macos",
                       "flatpak_runtime_check", "inputs_flatpak"}
         for name, block in self.blocks.items():
@@ -316,6 +317,15 @@ class AgentJobTests(unittest.TestCase):
             with self.subTest(job=name):
                 waits = [node.text for node in self.doc.nodes
                          if node.path[:3] == ("jobs", name, "needs") and node.kind == "scalar"]
+                if name == "macos_dmg":
+                    self.assertIn("agent_macos", waits)
+                    self.assertIn("agent_macos_smoke", waits)
+                    self.assertIn("needs.agent_macos.", block)
+                    self.assertIn("needs.agent_macos_smoke.", block)
+                    for job in JOBS:
+                        if job not in ("agent_macos", "agent_macos_smoke"):
+                            self.assertNotIn(f"needs.{job}.", block)
+                    continue
                 for job in JOBS:
                     self.assertNotIn(f"needs.{job}.", block)
                     self.assertNotIn(job, waits)
