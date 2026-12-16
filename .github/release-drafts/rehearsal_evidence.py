@@ -23,6 +23,7 @@ import tempfile
 from zipfile import BadZipFile, ZipFile
 
 import agent_tree
+import flatpak_inputs_workflow as flatpak_flow
 import linux_appimage_zsync as appimage_zsync
 import linux_tarball_workflow as intake
 import package_inputs
@@ -62,7 +63,6 @@ PASS_MESSAGE = (
     "no signing or publication.")
 MAX_RECORD_BYTES = 1024 * 1024
 MAX_EVIDENCE_BYTES = 64 * 1024 * 1024
-MAX_RUNTIME_ARCHIVE_BYTES = 128 * 1024 * 1024
 MAX_ZSYNC_ARCHIVE_BYTES = appimage_zsync.MAX_ZSYNC_BYTES + 64 * 1024
 MAX_SMOKE_ARCHIVE_BYTES = agent_tree.MAX_SMOKE_RECORD_BYTES + 64 * 1024
 _TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
@@ -298,7 +298,8 @@ def _collect_admission(reader, records, work, *, run_id, workflow_sha):
     }
 
 
-def _collect_linux(reader, records, work, *, run_id, workflow_sha):
+def _collect_linux(reader, records, work, *, run_id, workflow_sha,
+                   binding_sha256):
     inputs_record = _locate(records, "intcad-package-inputs-linux",
                             run_id=run_id, workflow_sha=workflow_sha)
     inputs_archive = _download(
@@ -373,23 +374,9 @@ def _collect_linux(reader, records, work, *, run_id, workflow_sha):
     _require(len(zsync_raw) == entries[0].file_size,
              "zsync artifact member size differs")
 
-    runtime_record = _locate(records, "intcad-flatpak-runtime-check",
-                             run_id=run_id, workflow_sha=workflow_sha)
-    runtime_archive = _download(
-        reader, runtime_record, work, MAX_RUNTIME_ARCHIVE_BYTES)
-    runtime_doc = _json_member(
-        _read_members(runtime_archive, {
-            "runtime.json": MAX_RECORD_BYTES,
-        })["runtime.json"], "Flatpak runtime record")
-    runtime_checks = runtime_doc.get("checks")
-    git = runtime_doc.get("git")
-    _require(type(runtime_checks) is dict
-             and runtime_checks.get("gitRunsInRuntime") == "PASS"
-             and type(git) is dict
-             and type(git.get("version")) is str
-             and type(git.get("archiveSha256")) is str
-             and type(git.get("bytes")) is int,
-             "Flatpak runtime Git record did not pass")
+    runtime_record, runtime_doc, git, archive_evidence = _collect_flatpak_git(
+        reader, records, work, run_id=run_id, workflow_sha=workflow_sha,
+        binding_sha256=binding_sha256)
     return {
         "buildInfo": {
             "status": "PASS", "selfAttested": False,
@@ -416,16 +403,90 @@ def _collect_linux(reader, records, work, *, run_id, workflow_sha):
             "source": "control-artifact (uploaded .zsync)",
             "artifact": _ref(zsync_record),
         },
+        # The candidate runtime-check job reports that Git ran in the
+        # runtime; that conclusion is the job's own statement.
         "flatpakGit": {
-            "gitRunsInRuntime": runtime_checks["gitRunsInRuntime"],
+            "gitRunsInRuntime": "PASS",
             "git": {"version": git["version"],
                     "archiveSha256": git["archiveSha256"],
                     "bytes": git["bytes"]},
             "runtime": runtime_doc.get("runtime"),
-            "selfAttested": False,
-            "source": "control-artifact (Flatpak runtime record)",
+            "selfAttested": True,
+            "source": "self-attested Flatpak runtime record",
             "artifact": _ref(runtime_record),
         },
+        "flatpakGitArchive": archive_evidence,
+    }
+
+
+def _collect_flatpak_git(reader, records, work, *, run_id, workflow_sha,
+                         binding_sha256):
+    """Read the self-attested Git runtime record and measure its archive.
+
+    ``runtime.json`` is written by the candidate runtime-check job after
+    candidate content ran, so its conclusion stays self-attested. The Git
+    archive digest is control evidence twice over: this control job hashes
+    the uploaded ``extra.tar`` bytes itself, and the control job
+    ``inputs_flatpak`` re-measured the same archive with
+    ``flatpak_git.read_git_archive`` before it wrote its runtime evidence.
+    """
+    runtime_record = _locate(records, flatpak_flow.RUNTIME_ARTIFACT_NAME,
+                             run_id=run_id, workflow_sha=workflow_sha)
+    runtime_archive = _download(
+        reader, runtime_record, work, flatpak_flow.MAX_RUNTIME_UPLOAD_BYTES)
+    members = _read_members(runtime_archive, {
+        flatpak_flow.RUNTIME_RECORD_MEMBER: flatpak_flow.MAX_RUNTIME_RECORD_BYTES,
+        flatpak_flow.RUNTIME_ARCHIVE_MEMBER: flatpak_flow.MAX_RUNTIME_ARCHIVE_BYTES,
+    })
+    runtime_doc = _json_member(
+        members[flatpak_flow.RUNTIME_RECORD_MEMBER], "Flatpak runtime record")
+    runtime_checks = runtime_doc.get("checks")
+    git = runtime_doc.get("git")
+    _require(type(runtime_checks) is dict
+             and runtime_checks.get("gitRunsInRuntime") == "PASS"
+             and type(git) is dict
+             and type(git.get("version")) is str
+             and intake._matches(intake.SHA, git.get("archiveSha256"))
+             and type(git.get("bytes")) is int and git["bytes"] > 0,
+             "Flatpak runtime Git record did not pass")
+    archive_raw = members[flatpak_flow.RUNTIME_ARCHIVE_MEMBER]
+    measured_sha256, measured_bytes = intake._sha(archive_raw), len(archive_raw)
+    _require(git["archiveSha256"] == measured_sha256
+             and git["bytes"] == measured_bytes,
+             "Flatpak Git archive differs from the self-attested runtime record")
+
+    inputs_record = _locate(records, inputs_flow.ARTIFACT_NAMES["flatpak"],
+                            run_id=run_id, workflow_sha=workflow_sha)
+    inputs_archive = _download(
+        reader, inputs_record, work, inputs_flow.upload_limit("flatpak"))
+    member = inputs_flow.evidence_member("flatpak", "runtimeAbi")
+    runtime_abi = _json_member(
+        _read_members(inputs_archive, {member: inputs_flow.EVIDENCE_LIMIT})[member],
+        "Flatpak runtime ABI control evidence")
+    abi_checks = runtime_abi.get("checks")
+    abi_measured = runtime_abi.get("measured")
+    _require(runtime_abi.get("bindingSha256") == binding_sha256
+             and type(abi_checks) is dict
+             and abi_checks.get("gitRunsInRuntime") == "PASS"
+             and type(abi_measured) is dict
+             and abi_measured.get("gitVersion") == git["version"]
+             and abi_measured.get("gitArchiveSha256") == measured_sha256,
+             "Flatpak Git archive differs from the inputs_flatpak control evidence")
+    return runtime_record, runtime_doc, git, {
+        "member": flatpak_flow.RUNTIME_ARCHIVE_MEMBER,
+        "sha256": measured_sha256,
+        "bytes": measured_bytes,
+        "runtimeRecord": "MATCH",
+        "inputsFlatpak": {
+            "gitArchiveSha256": abi_measured["gitArchiveSha256"],
+            "evidenceMember": member,
+            "artifact": _ref(inputs_record),
+        },
+        "selfAttested": False,
+        "source": ("control re-measurement of the uploaded Git archive by the "
+                   "rehearsal evidence job, matching the inputs_flatpak "
+                   "control evidence"),
+        "artifact": _ref(runtime_record),
     }
 
 
@@ -685,7 +746,8 @@ def collect_from_environment(environ=None, *, reader=None, now=None,
             if lane == "linux":
                 lane_evidence = _collect_linux(
                     reader_object, records, work, run_id=run_id,
-                    workflow_sha=workflow_sha)
+                    workflow_sha=workflow_sha,
+                    binding_sha256=binding["sha256"])
             elif lane == "msi":
                 lane_evidence = _collect_msi(
                     reader_object, records, work, run_id=run_id,

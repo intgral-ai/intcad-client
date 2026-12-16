@@ -126,20 +126,18 @@ class EvidenceFixture(unittest.TestCase):
             "intcad-linux-appimage-zsync",
             zip_archive({"intcad-0.1.4-linux-x86_64.AppImage.zsync": b"zsync: 0.6.2\nLength: 1\n"}),
         )
-        self.add_artifact(
-            "intcad-flatpak-runtime-check",
-            zip_archive({
-                "runtime.json": encode({
-                    "checks": {"gitRunsInRuntime": "PASS",
-                               "nativeAddonsLoadInRuntime": "PASS"},
-                    "git": {"version": "2.56.1",
-                            "archiveSha256": "sha256:" + "3" * 64,
-                            "bytes": 123},
-                    "runtime": {"ref": "runtime", "commit": "4" * 40},
-                }),
-                "extra.tar": b"extra",
-            }),
-        )
+        self.git_archive = b"extra git tree archive"
+        self.runtime_git = {"version": "2.56.1",
+                            "archiveSha256": digest(self.git_archive),
+                            "bytes": len(self.git_archive)}
+        self.add_runtime_artifact()
+        self.runtime_abi = {
+            "bindingSha256": digest(self.binding_raw),
+            "checks": {"gitRunsInRuntime": "PASS"},
+            "measured": {"gitVersion": "2.56.1",
+                         "gitArchiveSha256": digest(self.git_archive)},
+        }
+        self.add_flatpak_inputs_artifact()
         self.add_artifact(
             "intcad-wix-readback",
             zip_archive({"msi-readback.json": encode({
@@ -239,9 +237,49 @@ class EvidenceFixture(unittest.TestCase):
         self.routes = getattr(self, "routes", {})
         self.routes[path] = raw
 
+    def add_runtime_artifact(self):
+        """The candidate job's self-attested Flatpak runtime record."""
+        self.add_artifact(
+            "intcad-flatpak-runtime-check",
+            zip_archive({
+                "runtime.json": encode({
+                    "checks": {"gitRunsInRuntime": "PASS",
+                               "nativeAddonsLoadInRuntime": "PASS"},
+                    "git": self.runtime_git,
+                    "runtime": {"ref": "runtime", "commit": "4" * 40},
+                }),
+                "extra.tar": self.git_archive,
+            }),
+        )
+
+    def add_flatpak_inputs_artifact(self):
+        """The control job inputs_flatpak's upload with its runtime evidence."""
+        self.add_artifact(
+            "intcad-package-inputs-flatpak",
+            zip_archive({
+                "approval-flatpak.zip": b"approval",
+                "evidence-flatpak-runtimeAbi.json": encode(self.runtime_abi),
+                "evidence-flatpak-toolchain.json": encode({"members": []}),
+            }),
+        )
+
+    def fresh_runner(self):
+        """A new runner temporary folder: one collection per runner."""
+        self.next_runner = getattr(self, "next_runner", 0) + 1
+        self.runner_temp = self.root / f"runner-{self.next_runner}"
+        self.runner_temp.mkdir()
+
+    def replace_artifact(self, logical_name, add):
+        name = rehearsal.artifact_name(logical_name, "rehearsal")
+        self.records = [row for row in self.records if row["name"] != name]
+        add()
+        self.rebuild_listing()
+
     def add_artifact(self, logical_name, archive, *, rename=None):
         name = rename or rehearsal.artifact_name(logical_name, "rehearsal")
-        record_id = 8000 + len(getattr(self, "records", []))
+        # Unique even after a test removes and re-adds an artifact.
+        self.next_id = getattr(self, "next_id", 8000) + 1
+        record_id = self.next_id
         record = self.record(record_id, name, archive)
         self.records = getattr(self, "records", [])
         self.artifacts = getattr(self, "artifacts", {})
@@ -317,11 +355,28 @@ class EvidenceCollectionTests(EvidenceFixture):
                          "self-attested smoke record")
         self.assertEqual(result["linux"]["zsync"]["artifact"]["name"],
                          "rehearsal-intcad-linux-appimage-zsync")
-        self.assertEqual(
-            result["linux"]["flatpakGit"]["gitRunsInRuntime"], "PASS")
-        self.assertEqual(result["linux"]["flatpakGit"]["git"]["version"],
-                         "2.56.1")
-        self.assertEqual(result["linux"]["flatpakGit"]["selfAttested"], False)
+        # The candidate job says Git ran in the runtime: self-attested.
+        flatpak_git = result["linux"]["flatpakGit"]
+        self.assertEqual(flatpak_git["gitRunsInRuntime"], "PASS")
+        self.assertEqual(flatpak_git["git"]["version"], "2.56.1")
+        self.assertIs(flatpak_git["selfAttested"], True)
+        self.assertEqual(flatpak_git["source"],
+                         "self-attested Flatpak runtime record")
+        self.assertEqual(flatpak_git["artifact"]["name"],
+                         "rehearsal-intcad-flatpak-runtime-check")
+        # Control measures the Git archive bytes itself and the control job
+        # inputs_flatpak re-measured the same archive.
+        archive = result["linux"]["flatpakGitArchive"]
+        self.assertIs(archive["selfAttested"], False)
+        self.assertEqual((archive["member"], archive["sha256"], archive["bytes"]),
+                         ("extra.tar", digest(self.git_archive),
+                          len(self.git_archive)))
+        self.assertEqual(archive["runtimeRecord"], "MATCH")
+        self.assertEqual(archive["inputsFlatpak"]["gitArchiveSha256"],
+                         digest(self.git_archive))
+        self.assertEqual(archive["inputsFlatpak"]["artifact"]["name"],
+                         "rehearsal-intcad-package-inputs-flatpak")
+        self.assertTrue(archive["source"].startswith("control"))
         self.assertEqual(result["timings"][0]["source"], "jobs_api")
         self.assertEqual(result["releaseListing"]["pageSize"], 100)
         self.assertEqual(result["releaseListing"]["responseLimitBytes"],
@@ -459,6 +514,46 @@ class EvidenceRefusalTests(EvidenceFixture):
             zip_archive({"binding.json": raw, "admission.json": encode(record)}))
         self.rebuild_listing()
         with self.assertRaises(rehearsal_evidence.Refused):
+            self.collect("linux")
+
+    def test_refuses_a_git_archive_the_control_measurement_contradicts(self):
+        cases = {
+            "record digest": lambda: self.runtime_git.update(
+                archiveSha256="sha256:" + "3" * 64),
+            "record size": lambda: self.runtime_git.update(
+                bytes=len(self.git_archive) + 1),
+            "control evidence digest": lambda: self.runtime_abi["measured"].update(
+                gitArchiveSha256="sha256:" + "3" * 64),
+            "control evidence binding": lambda: self.runtime_abi.update(
+                bindingSha256="sha256:" + "4" * 64),
+            "control evidence check": lambda: self.runtime_abi["checks"].update(
+                gitRunsInRuntime="NOT_RUN"),
+        }
+        runtime_git, runtime_abi = (json.loads(json.dumps(self.runtime_git)),
+                                    json.loads(json.dumps(self.runtime_abi)))
+        for label, mutate in cases.items():
+            with self.subTest(label=label):
+                self.runtime_git = json.loads(json.dumps(runtime_git))
+                self.runtime_abi = json.loads(json.dumps(runtime_abi))
+                mutate()
+                self.replace_artifact("intcad-flatpak-runtime-check",
+                                      self.add_runtime_artifact)
+                self.replace_artifact("intcad-package-inputs-flatpak",
+                                      self.add_flatpak_inputs_artifact)
+                self.fresh_runner()
+                with self.assertRaisesRegex(rehearsal_evidence.Refused,
+                                            "Git archive"):
+                    self.collect("linux")
+        # Without the control job's Flatpak inputs upload nothing is claimed.
+        self.runtime_git, self.runtime_abi = runtime_git, runtime_abi
+        self.replace_artifact("intcad-flatpak-runtime-check",
+                              self.add_runtime_artifact)
+        self.records = [row for row in self.records
+                        if row["name"] != "rehearsal-intcad-package-inputs-flatpak"]
+        self.rebuild_listing()
+        self.fresh_runner()
+        with self.assertRaisesRegex(rehearsal_evidence.Refused,
+                                    "package-inputs-flatpak"):
             self.collect("linux")
 
     def test_cli_uses_fixed_error_categories_without_echoing_input(self):
