@@ -78,6 +78,26 @@ import build_info_record
 
 Refused = intake.Refused
 
+
+class _RefusingArgumentParser(argparse.ArgumentParser):
+    """Argument errors become fixed refusals without usage or argv output.
+
+    Help is deliberately converged with other argument errors: ``-h`` and
+    ``--help`` are not registered, so they also produce the fixed refusal
+    category and return 1 instead of printing usage or raising SystemExit.
+    """
+
+    def __init__(self, *args, **kwargs):
+        kwargs["add_help"] = False
+        super().__init__(*args, **kwargs)
+
+    def error(self, message):
+        raise Refused("invalid command line")
+
+    def exit(self, status=0, message=None):
+        raise Refused("invalid command line")
+
+
 CALLER_WORKFLOW_REF = (
     f"{payload.REPOSITORY}/.github/workflows/"
     "desktop-release.yml@refs/heads/main")
@@ -1018,20 +1038,20 @@ def emit_pins_from_environment(environ=None):
 
 
 def main(argv=None, environ=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _RefusingArgumentParser(description=__doc__)
     parser.add_argument("phase", choices=("assemble", "pins"))
-    arguments = parser.parse_args(argv)
     source = os.environ if environ is None else environ
     env = dict(source)
     token = env.pop(TOKEN_ENV, None)
     # Remove the token before any child program can inherit the environment.
     os.environ.pop(TOKEN_ENV, None)
     try:
+        arguments = parser.parse_args(argv)
         if arguments.phase == "assemble":
             assemble_from_environment(env, token=token)
         else:
             emit_pins_from_environment(env)
-    except Refused:
+    except (Refused, SystemExit):
         print(REFUSED_MESSAGE, file=sys.stderr)
         return 1
     except Exception:

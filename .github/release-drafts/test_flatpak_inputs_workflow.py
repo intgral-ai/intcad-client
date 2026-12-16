@@ -12,6 +12,7 @@ through the production code.
 """
 
 from contextlib import redirect_stderr, redirect_stdout
+import dataclasses
 import io
 import json
 from pathlib import Path
@@ -553,6 +554,114 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
                     context=context, lane_input=lane, staged=staged,
                     git_tree=git_tree, tools_lock=self.tools_lock)
 
+    def test_runtime_record_types_are_strict_for_every_candidate_field(self):
+        lane, agent = self.inputs("linux")
+        staged = self.stage(lane, agent, "strict-type-stage")
+        git_tree = dataclasses.replace(
+            self.fixture_git_tree("strict-type-git"), archive_bytes=1)
+        context = {"run_id": 1, "attempt": 1,
+                   "workflow_sha": self.head_sha}
+        base = {
+            "schemaVersion": 1,
+            "kind": "intcad-client-flatpak-runtime-check",
+            "run": {"id": 1, "attempt": 1,
+                    "workflowSha": self.head_sha},
+            "bindingSha256": lane.shared.binding_sha256,
+            "version": lane.shared.version,
+            "stage": {"identity": staged.identity},
+            "runtime": {"ref": fanout.FLATPAK_RUNTIME,
+                        "commit": fanout.FLATPAK_RUNTIME_COMMITS["runtime"]},
+            "sdk": {"ref": fanout.FLATPAK_SDK,
+                    "commit": fanout.FLATPAK_RUNTIME_COMMITS["sdk"]},
+            "git": {"version": "2.56.1",
+                    "archiveSha256": git_tree.archive_sha256,
+                    "bytes": 1},
+            "nodeVersion": "v22.23.4",
+            "nativeAddons": 1,
+            "flatpakSha256": self.tools_lock.tool("flatpak").executable_sha256,
+            "subject": "staged-tree",
+            "bundleSha256": None,
+            "checks": {
+                "nodeRunsInRuntime": "PASS",
+                "nativeAddonsLoadInRuntime": "PASS",
+                "gitRunsInRuntime": "PASS",
+                "agentSmokeInRuntime": "NOT_RUN"},
+        }
+        raw = (json.dumps(base, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        record = module._validate_runtime_record(
+            raw, context=context, lane_input=lane, staged=staged,
+            git_tree=git_tree, tools_lock=self.tools_lock)
+        self.assertEqual((record.node_version, record.native_addons,
+                          record.git_archive_sha256),
+                         ("v22.23.4", 1, git_tree.archive_sha256))
+        true_cases = {
+            "schemaVersion": lambda d: d.__setitem__("schemaVersion", True),
+            "run.id": lambda d: d["run"].__setitem__("id", True),
+            "run.attempt": lambda d: d["run"].__setitem__("attempt", True),
+            "git.bytes": lambda d: d["git"].__setitem__("bytes", True),
+            "nativeAddons": lambda d: d.__setitem__("nativeAddons", True),
+        }
+        float_cases = {
+            "schemaVersion": lambda d: d.__setitem__("schemaVersion", 1.0),
+            "run.id": lambda d: d["run"].__setitem__("id", 1.0),
+            "run.attempt": lambda d: d["run"].__setitem__("attempt", 1.0),
+            "git.bytes": lambda d: d["git"].__setitem__("bytes", 1.0),
+            "nativeAddons": lambda d: d.__setitem__("nativeAddons", 1.0),
+        }
+        string_cases = {
+            "schemaVersion": lambda d: d.__setitem__("schemaVersion", "1"),
+            "run.id": lambda d: d["run"].__setitem__("id", "1"),
+            "run.attempt": lambda d: d["run"].__setitem__("attempt", "1"),
+            "git.bytes": lambda d: d["git"].__setitem__("bytes", "1"),
+            "nativeAddons": lambda d: d.__setitem__("nativeAddons", "1"),
+        }
+        other_cases = {
+            "kind": lambda d: d.__setitem__("kind", 1),
+            "run missing id": lambda d: d["run"].pop("id"),
+            "run extra field": lambda d: d["run"].__setitem__("extra", 1),
+            "run.workflowSha": lambda d: d["run"].__setitem__("workflowSha", 1),
+            "bindingSha256": lambda d: d.__setitem__("bindingSha256", 1),
+            "version": lambda d: d.__setitem__("version", 1),
+            "stage": lambda d: d.__setitem__("stage", 1),
+            "stage extra field": lambda d: d["stage"].__setitem__("extra", 1),
+            "stage.identity": lambda d: d["stage"].__setitem__("identity", 1),
+            "runtime": lambda d: d.__setitem__("runtime", 1),
+            "runtime.ref": lambda d: d["runtime"].__setitem__("ref", 1),
+            "runtime.commit": lambda d: d["runtime"].__setitem__("commit", 1),
+            "sdk": lambda d: d.__setitem__("sdk", 1),
+            "sdk.ref": lambda d: d["sdk"].__setitem__("ref", 1),
+            "sdk.commit": lambda d: d["sdk"].__setitem__("commit", 1),
+            "git": lambda d: d.__setitem__("git", 1),
+            "git.version": lambda d: d["git"].__setitem__("version", 1),
+            "git.archiveSha256": lambda d: d["git"].__setitem__("archiveSha256", 1),
+            "nodeVersion": lambda d: d.__setitem__("nodeVersion", 1),
+            "flatpakSha256": lambda d: d.__setitem__("flatpakSha256", 1),
+            "subject": lambda d: d.__setitem__("subject", 1),
+            "bundleSha256": lambda d: d.__setitem__("bundleSha256", "none"),
+            "checks": lambda d: d.__setitem__("checks", "PASS"),
+            "checks missing key": lambda d: d["checks"].pop(
+                "agentSmokeInRuntime"),
+            "checks extra key": lambda d: d["checks"].__setitem__("extra", "PASS"),
+            "checks value type": lambda d: d["checks"].__setitem__(
+                "nodeRunsInRuntime", 1),
+            "checks value wrong": lambda d: d["checks"].__setitem__(
+                "nodeRunsInRuntime", "NOT_RUN"),
+        }
+        for label, collection in (("true", true_cases), ("float", float_cases),
+                                  ("string", string_cases), ("other", other_cases)):
+            for field, mutate in collection.items():
+                with self.subTest(case=label, field=field):
+                    doc = json.loads(json.dumps(base))
+                    mutate(doc)
+                    payload = (
+                        json.dumps(doc, sort_keys=True, separators=(",", ":"))
+                        + "\n").encode()
+                    with self.refusal():
+                        module._validate_runtime_record(
+                            payload, context=context, lane_input=lane,
+                            staged=staged, git_tree=git_tree,
+                            tools_lock=self.tools_lock)
+
     def test_prepare_runtime_requires_matching_linux_pins_and_unaltered_tree(self):
         if not JAMMY_READY:
             real_tools.missing("requires the measured Jammy tar and gzip")
@@ -644,6 +753,35 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
                         else module.FAILED_MESSAGE)
             self.assertEqual(stdout.getvalue(), "")
             self.assertEqual(stderr.getvalue().strip(), expected)
+
+    def test_cli_argument_errors_print_only_fixed_category(self):
+        env = self.make_env("msi")[0]
+        env = dict(env)
+        env[module.TOKEN_ENV] = "fixture-read-token"
+        cases = (
+            ["invalid-" + SENTINEL],
+            ["invalid-" + SENTINEL, "assemble"],
+            ["assemble", "extra-" + SENTINEL],
+            ["assemble", "pins", "--" + SENTINEL],
+            ["--" + SENTINEL],
+            ["-h"],
+            ["--help"],
+            [],
+        )
+        for argv in cases:
+            with self.subTest(argv=argv):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    code = module.main(argv, environ=env)
+                self.assertEqual(code, 1)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(stderr.getvalue().strip(),
+                                 module.REFUSED_MESSAGE)
+                output = stdout.getvalue() + stderr.getvalue()
+                self.assertNotIn(SENTINEL, output)
+                self.assertNotIn("usage", output.lower())
+                self.assertNotIn("fixture-read-token", output)
+                self.assertNotIn(str(self.directory), output)
 
     def test_runtime_from_environment_refuses_a_token(self):
         env = self.make_env("msi")[0]

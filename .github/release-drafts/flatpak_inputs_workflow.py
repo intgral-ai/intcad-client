@@ -806,33 +806,68 @@ def _validate_runtime_record(raw, *, context, lane_input, staged, git_tree,
                  "nativeAddons", "flatpakSha256", "subject", "bundleSha256",
                  "checks"},
              "invalid Flatpak runtime record fields")
-    _require(document["schemaVersion"] == 1
-             and document["kind"] == "intcad-client-flatpak-runtime-check"
-             and document["subject"] == "staged-tree"
-             and document["bundleSha256"] is None,
-             "invalid Flatpak runtime record identity")
-    _require(document["run"] == {
-        "id": context["run_id"], "attempt": context["attempt"],
-        "workflowSha": context["workflow_sha"]},
-        "Flatpak runtime record names another run")
-    _require(document["bindingSha256"] == lane_input.shared.binding_sha256
+    _require(type(document["schemaVersion"]) is int
+             and document["schemaVersion"] == 1,
+             "invalid Flatpak runtime record schemaVersion")
+    _require(type(document["kind"]) is str
+             and document["kind"] == "intcad-client-flatpak-runtime-check",
+             "invalid Flatpak runtime record kind")
+    _require(type(document["subject"]) is str
+             and document["subject"] == "staged-tree",
+             "invalid Flatpak runtime record subject")
+    _require(document["bundleSha256"] is None,
+             "invalid Flatpak runtime record bundle digest")
+    run = document["run"]
+    _require(type(run) is dict
+             and set(run) == {"id", "attempt", "workflowSha"},
+             "invalid Flatpak runtime record run structure")
+    _require(type(run["id"]) is int and run["id"] == context["run_id"],
+             "Flatpak runtime record names another run ID")
+    _require(type(run["attempt"]) is int
+             and run["attempt"] == context["attempt"],
+             "Flatpak runtime record names another attempt")
+    _require(type(run["workflowSha"]) is str
+             and run["workflowSha"] == context["workflow_sha"],
+             "Flatpak runtime record names another workflow SHA")
+    _require(type(document["bindingSha256"]) is str
+             and intake._matches(intake.SHA, document["bindingSha256"])
+             and document["bindingSha256"] == lane_input.shared.binding_sha256,
+             "Flatpak runtime record names another binding")
+    _require(type(document["version"]) is str
              and document["version"] == lane_input.shared.version,
-             "Flatpak runtime record names another binding or version")
-    _require(document["stage"] == {"identity": staged.identity},
+             "Flatpak runtime record names another version")
+    stage = document["stage"]
+    _require(type(stage) is dict and set(stage) == {"identity"}
+             and type(stage["identity"]) is str
+             and intake._matches(intake.SHA, stage["identity"])
+             and stage["identity"] == staged.identity,
              "Flatpak runtime record is for another staged tree")
-    _require(document["runtime"] == {
-        "ref": fanout.FLATPAK_RUNTIME,
-        "commit": fanout.FLATPAK_RUNTIME_COMMITS["runtime"]},
-        "Flatpak runtime record names another runtime commit")
-    _require(document["sdk"] == {
-        "ref": fanout.FLATPAK_SDK,
-        "commit": fanout.FLATPAK_RUNTIME_COMMITS["sdk"]},
-        "Flatpak runtime record names another Sdk commit")
-    _require(document["git"] == {
-        "version": flatpak_git.GIT_VERSION,
-        "archiveSha256": git_tree.archive_sha256,
-        "bytes": git_tree.archive_bytes},
-        "Flatpak runtime record Git result differs from the verified tree")
+    runtime = document["runtime"]
+    _require(type(runtime) is dict
+             and set(runtime) == {"ref", "commit"}
+             and type(runtime["ref"]) is str
+             and runtime["ref"] == fanout.FLATPAK_RUNTIME
+             and type(runtime["commit"]) is str
+             and runtime["commit"] == fanout.FLATPAK_RUNTIME_COMMITS["runtime"],
+             "Flatpak runtime record names another runtime commit")
+    sdk = document["sdk"]
+    _require(type(sdk) is dict and set(sdk) == {"ref", "commit"}
+             and type(sdk["ref"]) is str
+             and sdk["ref"] == fanout.FLATPAK_SDK
+             and type(sdk["commit"]) is str
+             and sdk["commit"] == fanout.FLATPAK_RUNTIME_COMMITS["sdk"],
+             "Flatpak runtime record names another Sdk commit")
+    git = document["git"]
+    _require(type(git) is dict
+             and set(git) == {"version", "archiveSha256", "bytes"}
+             and type(git["version"]) is str
+             and git["version"] == flatpak_git.GIT_VERSION
+             and type(git["archiveSha256"]) is str
+             and intake._matches(intake.SHA, git["archiveSha256"])
+             and git["archiveSha256"] == git_tree.archive_sha256
+             and type(git["bytes"]) is int
+             and git["bytes"] == git_tree.archive_bytes,
+             "Flatpak runtime record Git result differs from the verified tree")
     agent = staged.stage / assemble.AGENT.rstrip("/")
     try:
         with producer._regular(agent / "agent.json") as stream:
@@ -849,19 +884,29 @@ def _validate_runtime_record(raw, *, context, lane_input, staged, git_tree,
         1 for name in staged.files
         if name.startswith(assemble.AGENT + "node_modules/")
         and name.endswith(".node"))
-    _require(addons > 0 and document["nativeAddons"] == addons
-             and document["nodeVersion"] == "v" + manifest["node"],
+    _require(type(document["nodeVersion"]) is str
+             and document["nodeVersion"] == "v" + manifest["node"]
+             and type(document["nativeAddons"]) is int
+             and addons > 0 and document["nativeAddons"] == addons,
              "Flatpak runtime record Node or add-on result differs from the staged tree")
     locked = tools_lock.tool("flatpak").executable_sha256
-    _require(intake._matches(intake.SHA, document["flatpakSha256"])
+    _require(type(document["flatpakSha256"]) is str
+             and intake._matches(intake.SHA, document["flatpakSha256"])
              and document["flatpakSha256"] == locked,
              "Flatpak runtime record does not name the locked flatpak program")
-    _require(document["checks"] == {
+    checks = document["checks"]
+    expected_checks = {
         "nodeRunsInRuntime": "PASS",
         "nativeAddonsLoadInRuntime": "PASS",
         "gitRunsInRuntime": "PASS",
-        "agentSmokeInRuntime": "NOT_RUN"},
-        "Flatpak runtime record does not report the expected check results")
+        "agentSmokeInRuntime": "NOT_RUN",
+    }
+    _require(type(checks) is dict
+             and set(checks) == set(expected_checks)
+             and all(type(key) is str and type(value) is str
+                     and checks[key] == expected_checks[key]
+                     for key, value in checks.items()),
+             "Flatpak runtime record does not report the expected check results")
     return fanout.RuntimeCheck(
         subject="staged-tree", staged_identity=staged.identity,
         runtime_commit=document["runtime"]["commit"],
@@ -1311,16 +1356,16 @@ def emit_pins_from_environment(environ=None):
 
 
 def main(argv=None, environ=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = inputs_workflow._RefusingArgumentParser(description=__doc__)
     parser.add_argument("phase", choices=(
         "provision", "prepare", "runtime", "assemble", "pins"))
-    arguments = parser.parse_args(argv)
     source = os.environ if environ is None else environ
     env = dict(source)
     token = env.pop(TOKEN_ENV, None)
     # Remove the token before any child program can inherit the environment.
     os.environ.pop(TOKEN_ENV, None)
     try:
+        arguments = parser.parse_args(argv)
         if arguments.phase == "provision":
             if token is not None:
                 raise Refused("credential-free step received a read token")
@@ -1337,7 +1382,7 @@ def main(argv=None, environ=None):
             if token is not None:
                 raise Refused("credential-free step received a read token")
             emit_pins_from_environment(env)
-    except Refused:
+    except (Refused, SystemExit):
         print(REFUSED_MESSAGE, file=sys.stderr)
         return 1
     except Exception:

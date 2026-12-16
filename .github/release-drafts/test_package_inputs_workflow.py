@@ -1066,6 +1066,38 @@ class CliRefusalTests(PackageInputsWorkflowFixture):
             self.assertEqual(stderr.getvalue().strip(), expected)
 
 
+class CliArgumentTests(PackageInputsWorkflowFixture):
+    def test_argument_errors_print_only_fixed_category_without_echo(self):
+        env, _, _ = self.make_env("msi")
+        env = dict(env)
+        env[module.TOKEN_ENV] = "fixture-read-token"
+        cases = (
+            ["invalid-" + SENTINEL],
+            ["invalid-" + SENTINEL, "pins"],
+            ["assemble", "extra-" + SENTINEL],
+            ["pins", "extra-" + SENTINEL],
+            ["assemble", "--" + SENTINEL],
+            ["--" + SENTINEL],
+            ["-h"],
+            ["--help"],
+            [],
+        )
+        for argv in cases:
+            with self.subTest(argv=argv):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    code = module.main(argv, environ=env)
+                self.assertEqual(code, 1)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(stderr.getvalue().strip(),
+                                 module.REFUSED_MESSAGE)
+                output = stdout.getvalue() + stderr.getvalue()
+                self.assertNotIn(SENTINEL, output)
+                self.assertNotIn("usage", output.lower())
+                self.assertNotIn("fixture-read-token", output)
+                self.assertNotIn(str(self.directory), output)
+
+
 class EmitContextTests(PackageInputsWorkflowFixture):
     def test_main_passes_the_token_separately_from_child_environment(self):
         env, _, _ = self.make_env("msi")
