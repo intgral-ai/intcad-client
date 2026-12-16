@@ -1,0 +1,1138 @@
+"""Offline contract for the control-only same-run package input jobs.
+
+Every lane fixture is the real T7a/T7.2/T7.3 synthetic same-run release:
+``package_inputs.load_inputs`` and ``agent_inputs.load_agent_inputs`` load
+from a fake GitHub reader, the admitted tree is exported from Git objects,
+and the packaging tools are the existing offline fixture kits. Apple's
+``hdiutil``/``codesign`` are never planned or fetched: the DMG job only calls
+``stage_dmg``. The Linux positive case needs the measured Jammy ``tar`` and
+``gzip`` for the tar prediction; elsewhere that case is refused rather than
+faked, and it is skipped only on a host without those exact programs.
+"""
+
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
+if SCRIPTS not in sys.path:
+    sys.path.append(SCRIPTS)
+import agent_inputs  # noqa: E402
+import native_package_workflow as native_workflow  # noqa: E402
+import package_assemble_native as native_assemble  # noqa: E402
+import package_inputs  # noqa: E402
+import package_inputs_workflow as module  # noqa: E402
+import package_tools as tools  # noqa: E402
+import real_tools  # noqa: E402
+import test_package_assemble_same_run as same_run  # noqa: E402
+import test_package_inputs as base  # noqa: E402
+from test_package_assemble import TOOL_BYTES  # noqa: E402
+from test_package_assemble_same_run import SameRunAssemblyFixture  # noqa: E402
+from test_package_inputs import (  # noqa: E402
+    ADMISSION_ARTIFACT, DMG_PAYLOAD_ARTIFACT, DMG_RECEIPT_ARTIFACT,
+    FakeReader, LINUX_ARTIFACT, LINUX_RECEIPT_ARTIFACT, MSI_PAYLOAD_ARTIFACT,
+    MSI_RECEIPT_ARTIFACT, NOW, REPOSITORY_ID, RUN_ID, encode, sha,
+)
+from test_package_tools import (  # noqa: E402
+    FAKE_ZSTD, JAMMY, Opener, deb_bytes, entry, tar_bytes,
+)
+from test_agent_inputs import AGENT_IDS, SMOKE_IDS  # noqa: E402
+
+import linux_build_payload as payload  # noqa: E402
+import linux_tarball_workflow as intake  # noqa: E402
+import make_linux_tarball as producer  # noqa: E402
+
+CALLER_REF = (
+    "intgral-ai/intcad-client/.github/workflows/"
+    "desktop-release.yml@refs/heads/main")
+BUILD_REF = (
+    "intgral-ai/intcad-client/.github/workflows/"
+    "desktop-build.yml@refs/heads/main")
+JAMMY_READY = all(
+    Path(f"/usr/bin/{name}").is_file()
+    and sha(Path(f"/usr/bin/{name}").read_bytes()) == digest
+    for name, digest in producer.JAMMY_TOOLS.items())
+SENTINEL = "intcad-package-inputs-test-sentinel"
+
+
+class _Stop(Exception):
+    pass
+
+
+def read_outputs(path):
+    values = {}
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            values[key] = value
+    return values
+
+
+class PackageInputsWorkflowFixture(SameRunAssemblyFixture):
+    def next_serial(self, label):
+        self._serial_count = getattr(self, "_serial_count", 0) + 1
+        return self.directory / f"{label}-{self._serial_count}"
+
+    def new_runner(self):
+        runner = self.next_serial("runner")
+        runner.mkdir(mode=0o700)
+        return runner
+
+    def new_output(self):
+        output = self.next_serial("github-output")
+        output.touch()
+        return output
+
+    def fill_outputs(self, env, lane):
+        admission = self.locators["admission"]
+        for key, name in module.ADMISSION_ENV.items():
+            env[name] = admission[key]
+        if lane == "linux":
+            for key, name in module.BUILD_ENV.items():
+                env[name] = self.locators["build"][key]
+            for key, name in module.LINUX_ENV.items():
+                env[name] = self.locators["linux"][key]
+        else:
+            for key, name in module.NATIVE_ENV.items():
+                env[name] = self.locators[lane][key]
+        agent = self.agent_locators[lane]["agent"]
+        for key, name in module.AGENT_ENV.items():
+            env[name] = agent[key]
+        if lane != "linux":
+            smoke = self.agent_locators[lane]["smoke"]
+            for key, name in module.SMOKE_ENV.items():
+                env[name] = smoke[key]
+        return env
+
+    def make_env(self, lane, *, runner=None, output=None, cache="present",
+                 updates=None, omit=()):
+        runner = self.new_runner() if runner is None else runner
+        output = self.new_output() if output is None else output
+        env = {
+            "INTCAD_PACKAGE_INPUTS_LANE": lane,
+            "INTCAD_PACKAGE_INPUTS_CONTROL": str(self.control),
+            "INTCAD_PACKAGE_INPUTS_REPOSITORY": str(self.source),
+            "INTCAD_PACKAGE_INPUTS_POLICY_ENABLED": "true",
+            "INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT":
+                self.source_revision,
+            "GITHUB_RUN_ID": str(RUN_ID),
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_WORKFLOW_SHA": self.head_sha,
+            "GITHUB_WORKFLOW_REF": CALLER_REF,
+            "GITHUB_REPOSITORY": payload.REPOSITORY,
+            "GITHUB_REPOSITORY_ID": str(REPOSITORY_ID),
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_REF_PROTECTED": "true",
+            "GITHUB_ACTOR_ID": str(payload.ACTOR_ID),
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "RUNNER_TEMP": str(runner),
+            "GITHUB_OUTPUT": str(output),
+        }
+        self.fill_outputs(env, lane)
+        cache_env = (module.BUILD_ENV["cache_handoff"] if lane == "linux"
+                     else module.NATIVE_ENV["cache_handoff"])
+        if cache == "missing":
+            env.pop(cache_env, None)
+        elif cache == "empty":
+            env[cache_env] = ""
+        elif cache == "present":
+            assert env.get(cache_env) == ""
+        elif cache == "nonempty":
+            env[cache_env] = "987654321"
+        else:
+            raise AssertionError(cache)
+        for key in omit:
+            env.pop(key, None)
+        for key, value in (updates or {}).items():
+            env[key] = value
+        return env, runner, output
+
+    def assemble(self, lane, *, env=None, reader=None, opener=None,
+                 image=JAMMY, now=NOW, cache="present", updates=None,
+                 omit=()):
+        if env is None:
+            env, runner, output = self.make_env(
+                lane, cache=cache, updates=updates, omit=omit)
+        else:
+            runner = Path(env["RUNNER_TEMP"])
+            output = Path(env["GITHUB_OUTPUT"])
+        handoff = module.assemble_from_environment(
+            env,
+            reader=FakeReader(self.routes()) if reader is None else reader,
+            opener=Opener(self.bodies_packaging) if opener is None else opener,
+            image=image, now=now)
+        outputs = read_outputs(output)
+        self.assertEqual(outputs["publish"], str(runner / f"intcad-package-inputs-{lane}" / "publish"))
+        handoff_raw = (runner / f"intcad-package-inputs-{lane}" / "handoff.json").read_bytes()
+        self.assertEqual(outputs["handoff_sha256"], sha(handoff_raw))
+        env["INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256"] = outputs["handoff_sha256"]
+        return handoff, env, outputs, runner, output
+
+    def emit(self, env, *, upload_id="910001", digest=None, **changes):
+        if digest is None:
+            digest = sha(b"outer-upload-" + str(env["INTCAD_PACKAGE_INPUTS_LANE"]).encode())
+        pin_env = dict(env)
+        pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID"] = upload_id
+        pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST"] = digest
+        pin_env.update(changes)
+        result = module.emit_pins_from_environment(pin_env)
+        outputs = read_outputs(pin_env["GITHUB_OUTPUT"])
+        self.assertEqual(outputs.get("pins"), result)
+        return result, json.loads(result)
+
+    def refusal(self):
+        return self.assertRaises(package_inputs.Refused)
+
+
+class LocatorContractTests(PackageInputsWorkflowFixture):
+    def test_environment_field_names_match_the_exact_upstream_output_sets(self):
+        self.assertEqual(frozenset(module.ADMISSION_ENV),
+                         package_inputs.ADMISSION_OUTPUT_NAMES)
+        self.assertEqual(frozenset(module.BUILD_ENV),
+                         package_inputs.BUILD_OUTPUT_NAMES)
+        self.assertEqual(frozenset(module.LINUX_ENV),
+                         package_inputs.LINUX_OUTPUT_NAMES)
+        self.assertEqual(frozenset(module.NATIVE_ENV),
+                         package_inputs.NATIVE_OUTPUT_NAMES)
+        self.assertEqual(frozenset(module.AGENT_ENV),
+                         agent_inputs.AGENT_OUTPUT_NAMES)
+        self.assertEqual(frozenset(module.SMOKE_ENV),
+                         agent_inputs.SMOKE_OUTPUT_NAMES)
+        self.assertEqual(frozenset(module.ARTIFACT_NAMES), {"linux", "msi", "dmg"})
+        env_names = (set(module.ADMISSION_ENV.values())
+                     | set(module.BUILD_ENV.values())
+                     | set(module.LINUX_ENV.values())
+                     | set(module.NATIVE_ENV.values())
+                     | set(module.AGENT_ENV.values())
+                     | set(module.SMOKE_ENV.values()))
+        self.assertEqual(len(env_names),
+                         len(module.ADMISSION_ENV) + len(module.BUILD_ENV)
+                         + len(module.LINUX_ENV) + len(module.NATIVE_ENV)
+                         + len(module.AGENT_ENV) + len(module.SMOKE_ENV))
+
+    def captured_locators(self, lane, **changes):
+        captured = {}
+
+        def stop(*args, **kwargs):
+            captured["locators"] = args[6] if len(args) > 6 else kwargs["locators"]
+            captured["lane"] = args[5] if len(args) > 5 else kwargs["lane"]
+            raise _Stop()
+
+        env, _, _ = self.make_env(lane, **changes)
+        with patch.object(package_inputs, "load_inputs", side_effect=stop), \
+                patch.object(module.package_inputs, "load_inputs", side_effect=stop):
+            with self.assertRaises(_Stop):
+                module.assemble_from_environment(
+                    env, reader=FakeReader(self.routes()), opener=Opener(
+                        self.bodies_packaging), image=JAMMY, now=NOW)
+        return captured
+
+    def test_cache_handoff_missing_and_empty_normalize_to_empty_for_every_lane(self):
+        for lane in ("linux", "msi", "dmg"):
+            section = "build" if lane == "linux" else lane
+            for cache in ("missing", "empty", "present"):
+                with self.subTest(lane=lane, cache=cache):
+                    captured = self.captured_locators(lane, cache=cache)
+                    locators = captured["locators"]
+                    self.assertEqual(captured["lane"], lane)
+                    self.assertEqual(locators[section]["cache_handoff"], "")
+                    expected = {"admission", lane}
+                    if lane == "linux":
+                        expected.add("build")
+                    self.assertEqual(set(locators), expected)
+                    self.assertEqual(set(locators["admission"]),
+                                     package_inputs.ADMISSION_OUTPUT_NAMES)
+                    if lane == "linux":
+                        self.assertEqual(set(locators["linux"]),
+                                         package_inputs.LINUX_OUTPUT_NAMES)
+                        self.assertEqual(set(locators["build"]),
+                                         package_inputs.BUILD_OUTPUT_NAMES)
+                    else:
+                        self.assertEqual(set(locators[lane]),
+                                         package_inputs.NATIVE_OUTPUT_NAMES)
+
+    def test_nonempty_cache_handoff_is_refused_before_any_artifact_read(self):
+        for lane in ("linux", "msi", "dmg"):
+            with self.subTest(lane=lane):
+                env, _, output = self.make_env(lane, cache="nonempty")
+                reader = FakeReader({})
+                with self.refusal():
+                    module.assemble_from_environment(
+                        env, reader=reader, opener=Opener({}), image=JAMMY,
+                        now=NOW)
+                self.assertEqual(reader.requests, [])
+                self.assertNotIn("publish", read_outputs(output))
+
+    def test_missing_or_empty_required_outputs_are_refused_not_dropped(self):
+        cases = (
+            ("linux", [module.ADMISSION_ENV["version"]]),
+            ("linux", [module.BUILD_ENV["receipt_artifact_id"]]),
+            ("linux", [module.LINUX_ENV["verified"]]),
+            ("linux", [module.AGENT_ENV["tree_sha256"]]),
+            ("msi", [module.NATIVE_ENV["package_binary_pins"]]),
+            ("msi", [module.SMOKE_ENV["smoke_sha256"]]),
+            ("msi", [module.AGENT_ENV["record_sha256"]]),
+            ("dmg", [module.NATIVE_ENV["receipt_artifact_digest"]]),
+            ("dmg", [module.SMOKE_ENV["tree_sha256"]]),
+        )
+        for lane, names in cases:
+            for name in names:
+                for mode in ("missing", "empty"):
+                    with self.subTest(lane=lane, field=name, mode=mode):
+                        if mode == "missing":
+                            env, _, _ = self.make_env(lane, omit=[name])
+                        else:
+                            env, _, _ = self.make_env(lane, updates={name: ""})
+                        with self.refusal():
+                            module.assemble_from_environment(
+                                env, reader=FakeReader({}),
+                                opener=Opener({}), image=JAMMY, now=NOW)
+
+    def test_trusted_workflow_run_and_packaging_context_is_validated(self):
+        bad = {
+            "direct dispatch": {"GITHUB_WORKFLOW_REF": BUILD_REF},
+            "cancelled? push event": {"GITHUB_EVENT_NAME": "push"},
+            "other actor": {"GITHUB_ACTOR_ID": "99"},
+            "second attempt": {"GITHUB_RUN_ATTEMPT": "2"},
+            "unprotected ref": {"GITHUB_REF_PROTECTED": "false"},
+            "other branch": {"GITHUB_REF": "refs/heads/other"},
+            "fork": {"GITHUB_REPOSITORY": "fork/intcad-client"},
+            "other repository id": {"GITHUB_REPOSITORY_ID": "42"},
+            "policy disabled": {"INTCAD_PACKAGE_INPUTS_POLICY_ENABLED": "false"},
+            "policy missing": {"INTCAD_PACKAGE_INPUTS_POLICY_ENABLED": ""},
+            "invalid lane": {"INTCAD_PACKAGE_INPUTS_LANE": "other"},
+            "invalid control": {"INTCAD_PACKAGE_INPUTS_CONTROL": "control"},
+            "invalid repository": {"INTCAD_PACKAGE_INPUTS_REPOSITORY": "candidate"},
+            "invalid run id": {"GITHUB_RUN_ID": "0"},
+            "invalid workflow sha": {"GITHUB_WORKFLOW_SHA": "not-a-commit"},
+            "invalid admitted source": {
+                "INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT": "c" * 40},
+        }
+        for label, updates in bad.items():
+            with self.subTest(label=label):
+                env, _, output = self.make_env("msi", updates=updates)
+                reader = FakeReader({})
+                with self.refusal():
+                    module.assemble_from_environment(
+                        env, reader=reader, opener=Opener({}), image=JAMMY,
+                        now=NOW)
+                self.assertNotIn("publish", read_outputs(output))
+
+
+class PositiveLaneTests(PackageInputsWorkflowFixture):
+    def pin_shape(self, pin):
+        self.assertEqual(set(pin), {"name", "artifactId", "digest", "size"})
+        self.assertIsInstance(pin["artifactId"], int)
+        self.assertRegex(pin["digest"], r"\Asha256:[0-9a-f]{64}\Z")
+        self.assertIsInstance(pin["size"], int)
+
+    def test_msi_job_assembles_explicit_wix_materials_and_pins(self):
+        handoff, env, outputs, runner, output = self.assemble("msi")
+        publish = Path(outputs["publish"])
+        self.assertEqual(publish, runner / "intcad-package-inputs-msi" / "publish")
+        expected = {module.approval_member("msi")}
+        expected |= {module.evidence_member("msi", key)
+                     for key in ("releasePlatform", "clientValidation",
+                                 "noticeDisposition", "agentDisposition",
+                                 "toolchain")}
+        expected.add(module.inventory_member("msi"))
+        entries = {path.name: path for path in publish.iterdir()}
+        self.assertEqual(set(entries), expected)
+        self.assertEqual(expected, module.member_set("msi"))
+        for path in entries.values():
+            self.assertTrue(path.is_file() and not path.is_symlink())
+        self.assertEqual(set(handoff["members"]), expected)
+        for name, path in entries.items():
+            self.assertEqual(handoff["members"][name], sha(path.read_bytes()))
+        record = handoff["formats"]["msi"]
+        self.assertEqual(set(handoff["formats"]), {"msi"})
+        self.assertEqual(record["approvalMember"], "approval-msi.zip")
+        self.assertEqual(record["approvalArchiveSha256"],
+                         handoff["members"]["approval-msi.zip"])
+        self.assertEqual(record["approvalArtifact"], "intcad-msi-approval")
+        archive_bytes = (publish / "approval-msi.zip").read_bytes()
+        with ZipFile(publish / "approval-msi.zip") as archive_file:
+            approval_raw = archive_file.read("approval.json")
+            self.assertIn("kit/wix.exe", archive_file.namelist())
+            self.assertIn("kit/package.wxs", archive_file.namelist())
+            self.assertIn("files/vc-runtime-accepted.json",
+                          archive_file.namelist())
+        self.assertEqual(sha(approval_raw), record["approvalSha256"])
+        approval = json.loads(approval_raw)
+        self.assertEqual(approval["format"], "msi")
+        self.assertEqual(approval["binding"], self.binding)
+        work = runner / "intcad-package-inputs-msi"
+        stage, kit = work / "check-stage", work / "check-kit"
+        stage.mkdir()
+        kit.mkdir()
+        extracted = native_workflow.extract_materials(
+            publish / "approval-msi.zip", record["approvalSha256"],
+            self.binding, "msi", stage, kit)
+        self.assertEqual(extracted, approval)
+        self.assertEqual((kit / "wix.exe").read_bytes(),
+                         (kit / "wix.exe").read_bytes())
+        evidence = json.loads(
+            (publish / "evidence-msi-releasePlatform.json").read_bytes())
+        self.assertEqual(evidence["artifactPins"], handoff["artifacts"])
+        inventory = json.loads(
+            (publish / "inventory-msi.json").read_bytes())
+        self.assertEqual(inventory["artifactPins"], handoff["artifacts"])
+        self.assertEqual(handoff["kind"], "intcad-client-package-inputs")
+        self.assertEqual(handoff["run"], {
+            "id": RUN_ID, "attempt": 1, "workflowSha": self.head_sha})
+        self.assertEqual(handoff["bindingSha256"],
+                         self.admission["bindingSha256"])
+        self.assertEqual(set(handoff["artifacts"]),
+                         {"admission", "payload", "receipt", "agentTree",
+                          "agentSmoke"})
+        self.assertEqual(handoff["agent"]["lane"], "msi")
+        self.assertEqual(handoff["agent"]["platform"], "windows-x64")
+        self.assertRegex(handoff["agent"]["smokeSha256"],
+                         r"\Asha256:[0-9a-f]{64}\Z")
+        self.assertEqual(handoff["artifacts"]["admission"]["artifactId"],
+                         ADMISSION_ARTIFACT)
+        self.assertEqual(handoff["artifacts"]["payload"]["artifactId"],
+                         MSI_PAYLOAD_ARTIFACT)
+        self.assertEqual(handoff["artifacts"]["receipt"]["artifactId"],
+                         MSI_RECEIPT_ARTIFACT)
+        self.assertEqual(handoff["artifacts"]["agentTree"]["artifactId"],
+                         AGENT_IDS["msi"])
+        self.assertEqual(handoff["artifacts"]["agentSmoke"]["artifactId"],
+                         SMOKE_IDS["msi"])
+        for pin in handoff["artifacts"].values():
+            self.pin_shape(pin)
+        pins_text, pins = self.emit(env)
+        self.assertEqual(pins["kind"], "intcad-client-package-inputs-pins")
+        self.assertEqual(pins["members"], handoff["members"])
+        self.assertEqual(pins["formats"], handoff["formats"])
+        self.assertEqual(pins["artifacts"], handoff["artifacts"])
+        self.assertEqual(pins["agent"], handoff["agent"])
+        self.assertEqual(pins["upload"], {
+            "artifactName": "intcad-package-inputs-msi",
+            "artifactId": 910001,
+            "digest": sha(b"outer-upload-msi"),
+        })
+        self.assertNotEqual(pins["upload"]["digest"],
+                            pins["members"]["approval-msi.zip"])
+        self.assertNotEqual(record["approvalSha256"],
+                            record["approvalArchiveSha256"])
+        self.assertEqual(pins_text, json.dumps(
+            pins, sort_keys=True, separators=(",", ":")))
+        self.assertNotIn("\n", pins_text)
+        self.assertNotIn(str(self.directory), pins_text)
+        self.assertEqual(len(pins_text), len(pins_text.encode("ascii")))
+
+    def test_dmg_job_stages_only_the_manifest_without_acquiring_apple_tools(self):
+        with patch.object(native_assemble, "_kit_plan",
+                          side_effect=AssertionError("no Apple kit plan")), \
+                patch.object(native_assemble, "_fetch_kit",
+                             side_effect=AssertionError("no Apple kit fetch")):
+            handoff, env, outputs, runner, output = self.assemble("dmg")
+        publish = Path(outputs["publish"])
+        self.assertEqual([path.name for path in publish.iterdir()],
+                         ["stage-manifest.json"])
+        manifest_path = publish / "stage-manifest.json"
+        self.assertTrue(manifest_path.is_file()
+                        and not manifest_path.is_symlink())
+        raw = manifest_path.read_bytes()
+        self.assertEqual(handoff["members"], {"stage-manifest.json": sha(raw)})
+        self.assertEqual(module.member_set("dmg"), {"stage-manifest.json"})
+        self.assertEqual(set(handoff["formats"]), {"dmg"})
+        record = handoff["formats"]["dmg"]
+        self.assertEqual(record, {
+            "manifestMember": "stage-manifest.json",
+            "manifestSha256": sha(raw),
+            "manifestBytes": len(raw),
+        })
+        manifest = json.loads(raw)
+        self.assertEqual(manifest["format"], "dmg")
+        self.assertEqual(manifest["binding"], self.binding)
+        self.assertEqual(manifest["bindingSha256"],
+                         self.admission["bindingSha256"])
+        self.assertEqual(manifest["admission"], self.admission)
+        self.assertEqual(manifest["payload"], handoff["artifacts"]["payload"])
+        self.assertEqual(manifest["agent"]["tree"],
+                         handoff["artifacts"]["agentTree"])
+        self.assertEqual(manifest["agent"]["smoke"],
+                         handoff["artifacts"]["agentSmoke"])
+        self.assertEqual(set(handoff["agent"]), {
+            "lane", "platform", "target", "treeSha256", "recordSha256",
+            "smokeSha256"})
+        self.assertTrue(manifest["files"])
+        work = runner / "intcad-package-inputs-dmg"
+        self.assertFalse((work / "dmg-stage" / "dmg" / "kit").exists())
+        self.assertFalse((work / "dmg-stage" / "dmg" / "tools").exists())
+        self.assertEqual(set(handoff["artifacts"]),
+                         {"admission", "payload", "receipt", "agentTree",
+                          "agentSmoke"})
+        self.assertEqual(handoff["artifacts"]["payload"]["artifactId"],
+                         DMG_PAYLOAD_ARTIFACT)
+        self.assertEqual(handoff["artifacts"]["receipt"]["artifactId"],
+                         DMG_RECEIPT_ARTIFACT)
+        pins_text, pins = self.emit(env)
+        self.assertEqual(pins["formats"], handoff["formats"])
+        self.assertEqual(pins["formats"]["dmg"]["manifestSha256"], sha(raw))
+        self.assertEqual(pins["members"]["stage-manifest.json"], sha(raw))
+        self.assertEqual(pins["upload"]["artifactId"], 910001)
+        self.assertEqual(pins_text, json.dumps(
+            pins, sort_keys=True, separators=(",", ":")))
+
+    def test_linux_job_assembles_one_stage_shared_auxiliary_and_all_formats(self):
+        if not JAMMY_READY:
+            real_tools.missing("requires the measured Jammy tar and gzip")
+        handoff, env, outputs, runner, output = self.assemble(
+            "linux", cache="missing")
+        publish = Path(outputs["publish"])
+        kinds = ("tar", "deb", "rpm", "appimage", "arch")
+        expected = {module.AUXILIARY_MEMBER}
+        for kind in kinds:
+            expected.add(module.approval_member(kind))
+        self.assertEqual(set(handoff["formats"]), set(kinds))
+        for kind in kinds:
+            record = handoff["formats"][kind]
+            expected |= {row["member"] for row in record["evidence"].values()}
+            if "inventory" in record:
+                expected.add(record["inventory"]["member"])
+        entries = {path.name: path for path in publish.iterdir()}
+        self.assertEqual(set(entries), expected)
+        self.assertEqual(expected, module.member_set("linux"))
+        for path in entries.values():
+            self.assertTrue(path.is_file() and not path.is_symlink())
+        self.assertEqual(set(handoff["members"]), expected)
+        for name, path in entries.items():
+            self.assertEqual(handoff["members"][name], sha(path.read_bytes()))
+        stage = handoff["stage"]
+        self.assertEqual(stage["auxiliaryMember"], "auxiliary.zip")
+        self.assertEqual(stage["auxiliarySha256"], sha(
+            (publish / "auxiliary.zip").read_bytes()))
+        self.assertEqual(stage["auxiliarySha256"],
+                         handoff["members"]["auxiliary.zip"])
+        self.assertRegex(stage["identity"], r"\Asha256:[0-9a-f]{64}\Z")
+        predicted = stage["predictedTarball"]
+        self.assertEqual(predicted["name"],
+                         f"intcad-{self.binding['version']}-linux-x86_64.tar.gz")
+        self.assertRegex(predicted["sha256"], r"\Asha256:[0-9a-f]{64}\Z")
+        self.assertGreater(predicted["bytes"], 0)
+        for kind in kinds:
+            record = handoff["formats"][kind]
+            approval_member = module.approval_member(kind)
+            self.assertEqual(record["approvalMember"], approval_member)
+            self.assertEqual(record["approvalArchiveSha256"],
+                             handoff["members"][approval_member])
+            self.assertEqual(sha((publish / approval_member).read_bytes()),
+                             record["approvalArchiveSha256"])
+            with ZipFile(publish / approval_member) as archive_file:
+                raw = archive_file.read("approval.json")
+            self.assertEqual(sha(raw), record["approvalSha256"])
+            approval = json.loads(raw)
+            if kind == "arch":
+                self.assertEqual(approval["format"], "arch")
+                self.assertEqual(approval["bindingSha256"],
+                                 handoff["bindingSha256"])
+                self.assertEqual(approval["tarballSha256"],
+                                 predicted["sha256"])
+                self.assertNotIn("inventory", record)
+            else:
+                self.assertEqual(approval["binding"], self.binding)
+                self.assertEqual(approval["format"],
+                                 {"tar": "tar.gz"}.get(kind, kind))
+                for key, row in record["evidence"].items():
+                    self.assertEqual(approval["evidence"][key],
+                                     row["sha256"])
+                self.assertIn("inventory", record)
+            for key, row in record["evidence"].items():
+                raw_evidence = (publish / row["member"]).read_bytes()
+                self.assertEqual(sha(raw_evidence), row["sha256"])
+                self.assertEqual(handoff["members"][row["member"]],
+                                 row["sha256"])
+                document = json.loads(raw_evidence)
+                self.assertEqual(document["bindingSha256"],
+                                 handoff["bindingSha256"])
+            if "inventory" in record:
+                row = record["inventory"]
+                raw_inventory = (publish / row["member"]).read_bytes()
+                self.assertEqual(sha(raw_inventory), row["sha256"])
+                self.assertEqual(handoff["members"][row["member"]],
+                                 row["sha256"])
+        release_platform = json.loads(
+            (publish / handoff["formats"]["tar"]["evidence"][
+                "releasePlatform"]["member"]).read_bytes())
+        self.assertEqual(release_platform["artifactPins"],
+                         handoff["artifacts"])
+        toolchain = json.loads(
+            (publish / handoff["formats"]["arch"]["evidence"][
+                "toolchain"]["member"]).read_bytes())
+        self.assertEqual(toolchain["artifactPins"], handoff["artifacts"])
+        self.assertEqual(toolchain["tarball"]["name"], predicted["name"])
+        self.assertEqual(toolchain["tarball"]["bytes"], predicted["bytes"])
+        self.assertEqual(handoff["artifacts"]["admission"]["artifactId"],
+                         ADMISSION_ARTIFACT)
+        self.assertEqual(handoff["artifacts"]["payload"]["artifactId"],
+                         LINUX_ARTIFACT)
+        self.assertEqual(handoff["artifacts"]["receipt"]["artifactId"],
+                         LINUX_RECEIPT_ARTIFACT)
+        self.assertEqual(set(handoff["artifacts"]),
+                         {"admission", "payload", "receipt", "agentTree"})
+        self.assertEqual(set(handoff["agent"]), {
+            "lane", "platform", "target", "treeSha256", "recordSha256"})
+        pins_text, pins = self.emit(env)
+        self.assertEqual(pins["stage"], stage)
+        self.assertEqual(pins["formats"], handoff["formats"])
+        self.assertEqual(pins["members"], handoff["members"])
+        self.assertEqual(pins["upload"]["artifactName"],
+                         "intcad-package-inputs-linux")
+        self.assertEqual(pins_text, json.dumps(
+            pins, sort_keys=True, separators=(",", ":")))
+
+
+class RefusalTests(PackageInputsWorkflowFixture):
+    def test_mismatched_locators_and_admission_are_refused(self):
+        cases = {
+            "linux": [
+                (module.ADMISSION_ENV["artifact_digest"], sha(b"other")),
+                (module.BUILD_ENV["receipt_artifact_digest"],
+                 sha(b"other receipt")),
+                (module.BUILD_ENV["artifact_id"], str(LINUX_ARTIFACT + 1)),
+                (module.LINUX_ENV["artifact_id"], str(LINUX_ARTIFACT + 1)),
+                (module.AGENT_ENV["tree_sha256"], sha(b"other tree")),
+            ],
+            "msi": [
+                (module.NATIVE_ENV["package_payload_sha256"],
+                 sha(b"other payload")),
+                (module.NATIVE_ENV["receipt_artifact_id"],
+                 str(MSI_RECEIPT_ARTIFACT + 1)),
+                (module.AGENT_ENV["tree_sha256"], sha(b"other tree")),
+                (module.SMOKE_ENV["smoke_sha256"], sha(b"other smoke")),
+            ],
+            "dmg": [
+                (module.NATIVE_ENV["package_payload_id"],
+                 str(DMG_PAYLOAD_ARTIFACT + 1)),
+                (module.NATIVE_ENV["receipt_artifact_digest"],
+                 sha(b"other receipt")),
+                (module.AGENT_ENV["artifact_id"], str(AGENT_IDS["dmg"] + 1)),
+                (module.SMOKE_ENV["artifact_id"], str(SMOKE_IDS["dmg"] + 1)),
+            ],
+        }
+        for lane, mutations in cases.items():
+            for name, value in mutations:
+                with self.subTest(lane=lane, field=name):
+                    env, _, output = self.make_env(lane, updates={name: value})
+                    with self.refusal():
+                        module.assemble_from_environment(
+                            env, reader=FakeReader(self.routes()),
+                            opener=Opener(self.bodies_packaging), image=JAMMY,
+                            now=NOW)
+                    self.assertNotIn("publish", read_outputs(output))
+
+    def test_direct_dispatch_and_disabled_policy_never_start(self):
+        for updates in (
+            {"GITHUB_WORKFLOW_REF": BUILD_REF},
+            {"GITHUB_EVENT_NAME": "workflow_call",
+             "GITHUB_WORKFLOW_REF": CALLER_REF,
+             "INTCAD_PACKAGE_INPUTS_POLICY_ENABLED": "false"},
+        ):
+            env, _, _ = self.make_env("msi", updates=updates)
+            with self.subTest(updates=updates), self.refusal():
+                module.assemble_from_environment(
+                    env, reader=FakeReader({}), opener=Opener({}),
+                    image=JAMMY, now=NOW)
+
+    def test_missing_tools_fail_closed_and_never_fabricate_a_publish(self):
+        class BrokenOpener:
+            def open(self, request, timeout=None):
+                raise OSError("offline")
+
+        env, runner, output = self.make_env("msi")
+        with self.assertRaisesRegex(package_inputs.Refused,
+                                    "tool|download"):
+            module.assemble_from_environment(
+                env, reader=FakeReader(self.routes()), opener=BrokenOpener(),
+                image=JAMMY, now=NOW)
+        self.assertNotIn("publish", read_outputs(output))
+        work = runner / "intcad-package-inputs-msi"
+        self.assertFalse((work / "publish").exists())
+        self.assertFalse((work / "handoff.json").exists())
+
+        env, runner, output = self.make_env("linux")
+        real = producer._regular
+
+        def missing_tar(path):
+            if str(path) == "/usr/bin/tar":
+                raise OSError("no measured Jammy tar")
+            return real(path)
+
+        with patch.object(producer, "_regular", side_effect=missing_tar):
+            with self.assertRaisesRegex(package_inputs.Refused,
+                                        "tar|producer|Jammy"):
+                module.assemble_from_environment(
+                    env, reader=FakeReader(self.routes()),
+                    opener=Opener(self.bodies_packaging), image=JAMMY, now=NOW)
+        self.assertNotIn("publish", read_outputs(output))
+        work = runner / "intcad-package-inputs-linux"
+        self.assertFalse((work / "publish").exists())
+        self.assertFalse((work / "handoff.json").exists())
+
+    def test_publish_allowlist_excludes_work_tools_candidate_and_source(self):
+        for lane in ("msi", "dmg"):
+            with self.subTest(lane=lane):
+                handoff, env, outputs, runner, output = self.assemble(lane)
+                publish = Path(outputs["publish"])
+                work = runner / f"intcad-package-inputs-{lane}"
+                self.assertEqual(publish.parent, work)
+                self.assertTrue(publish.is_dir()
+                                and not publish.is_symlink())
+                self.assertEqual(set(handoff["members"]),
+                                 {path.name for path in publish.iterdir()})
+                for forbidden in ("candidate", "lane-inputs", "agent",
+                                  "asm-msi", "dmg-stage", "tools", "stage",
+                                  "kit", "control", "source"):
+                    self.assertNotIn(forbidden,
+                                     {path.name for path in publish.iterdir()})
+                self.assertFalse(any(path.is_dir() or path.is_symlink()
+                                     for path in publish.iterdir()))
+
+    def test_no_candidate_program_or_script_is_executed(self):
+        calls = []
+        real_run = subprocess.run
+        real_popen = subprocess.Popen
+
+        def run(argv, *args, **kwargs):
+            calls.append([str(part) for part in argv])
+            return real_run(argv, *args, **kwargs)
+
+        def popen(argv, *args, **kwargs):
+            calls.append([str(part) for part in argv])
+            return real_popen(argv, *args, **kwargs)
+
+        with patch.object(package_inputs.subprocess, "run", side_effect=run), \
+                patch.object(producer.subprocess, "Popen", side_effect=popen):
+            self.assemble("msi")
+            self.assemble("dmg")
+            if JAMMY_READY:
+                self.assemble("linux")
+        self.assertTrue(calls)
+        allowed = {"git", "/usr/bin/tar", "/usr/bin/gzip"}
+        for argv in calls:
+            with self.subTest(argv=argv[:2]):
+                self.assertIn(argv[0], allowed)
+                joined = " ".join(argv)
+                self.assertNotIn("mastra-runtime/scripts", joined)
+                self.assertNotIn("agent-smoke.mjs", joined)
+                self.assertNotIn("agent-package.mjs", joined)
+                self.assertNotIn("python", argv[0])
+                self.assertNotIn("node", argv[0])
+
+    def test_pins_output_is_compact_deterministic_and_ignores_paths(self):
+        for lane in ("msi", "dmg"):
+            with self.subTest(lane=lane):
+                first, env1, _, _, _ = self.assemble(lane)
+                second, env2, _, _, _ = self.assemble(lane)
+                self.assertEqual(first, second)
+                text1, pins1 = self.emit(env1, upload_id="42",
+                                         digest=sha(b"outer"))
+                text2, pins2 = self.emit(env2, upload_id="42",
+                                         digest=sha(b"outer"))
+                self.assertEqual(text1, text2)
+                self.assertEqual(pins1, pins2)
+                self.assertEqual(text1, json.dumps(
+                    pins1, sort_keys=True, separators=(",", ":")))
+                self.assertNotIn("\n", text1)
+                self.assertNotIn(str(self.directory), text1)
+
+    def test_malformed_uploads_and_tampered_publish_are_refused(self):
+        handoff, env, outputs, runner, output = self.assemble("msi")
+        publish = Path(outputs["publish"])
+        backup = {path.name: path.read_bytes()
+                  for path in publish.iterdir()}
+        handoff_path = runner / "intcad-package-inputs-msi" / "handoff.json"
+        handoff_raw = handoff_path.read_bytes()
+
+        def restore():
+            shutil.rmtree(publish)
+            publish.mkdir()
+            for name, raw in backup.items():
+                (publish / name).write_bytes(raw)
+            handoff_path.write_bytes(handoff_raw)
+
+        def emit_refused(**changes):
+            pin_env = dict(env)
+            pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID"] = changes.pop(
+                "upload_id", "910001")
+            pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST"] = changes.pop(
+                "digest", sha(b"outer-upload-msi"))
+            pin_env["GITHUB_OUTPUT"] = str(self.new_output())
+            pin_env.update(changes)
+            with self.refusal():
+                module.emit_pins_from_environment(pin_env)
+            self.assertNotIn("pins", read_outputs(pin_env["GITHUB_OUTPUT"]))
+
+        for upload_id in ("", "0", "01", "abc", "-1", "99999999999999999999x"):
+            with self.subTest(upload_id=upload_id):
+                emit_refused(upload_id=upload_id)
+        for digest in (
+            "", "sha256:sha256:" + "a" * 64, "a" * 64,
+            "sha256:" + "A" * 64, "sha256:" + "a" * 63,
+            "sha256:" + "a" * 65, "sha512:" + "a" * 64,
+            "sha256:" + "a" * 64 + "\n",
+        ):
+            with self.subTest(digest=digest[:20]):
+                emit_refused(digest=digest)
+        with self.subTest("wrong lane"):
+            emit_refused(INTCAD_PACKAGE_INPUTS_LANE="dmg")
+        with self.subTest("missing work root"):
+            emit_refused(RUNNER_TEMP=str(self.new_runner()))
+        with self.subTest("extra publish member"):
+            (publish / "extra.bin").write_bytes(b"unexpected")
+            emit_refused()
+            restore()
+        with self.subTest("missing publish member"):
+            (publish / "inventory-msi.json").unlink()
+            emit_refused()
+            restore()
+        with self.subTest("tampered publish bytes"):
+            (publish / "inventory-msi.json").write_bytes(
+                backup["inventory-msi.json"] + b" ")
+            emit_refused()
+            restore()
+        with self.subTest("symlink in publish"):
+            (publish / "link").symlink_to(publish / "approval-msi.zip")
+            emit_refused()
+            restore()
+        with self.subTest("tampered approval JSON"):
+            approval = publish / "approval-msi.zip"
+            raw = bytearray(approval.read_bytes())
+            raw[-1] ^= 1
+            approval.write_bytes(bytes(raw))
+            emit_refused()
+            restore()
+        with self.subTest("changed handoff"):
+            document = json.loads(handoff_path.read_bytes())
+            document["formats"]["msi"]["approvalSha256"] = sha(b"other")
+            handoff_path.write_bytes(encode(document))
+            emit_refused()
+            restore()
+        with self.subTest("changed handoff lane"):
+            document = json.loads(handoff_path.read_bytes())
+            document["lane"] = "dmg"
+            handoff_path.write_bytes(encode(document))
+            emit_refused()
+            restore()
+        # The intact state still emits the exact expected pins.
+        text, pins = self.emit(env)
+        self.assertEqual(pins["members"], handoff["members"])
+        self.assertEqual(pins["formats"], handoff["formats"])
+
+
+class HandoffBindingTests(PackageInputsWorkflowFixture):
+    def rewrite(self, path, document):
+        raw = (json.dumps(document, sort_keys=True, separators=(",", ":"))
+               + "\n").encode("utf-8")
+        path.write_bytes(raw)
+        return sha(raw)
+
+    def emit_with(self, env, handoff_sha, *, regex=None, remove=False):
+        pin_env = dict(env)
+        pin_env["GITHUB_OUTPUT"] = str(self.new_output())
+        pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID"] = "910001"
+        pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST"] = sha(
+            b"outer-upload-" + env["INTCAD_PACKAGE_INPUTS_LANE"].encode())
+        if remove:
+            pin_env.pop(module.HANDOFF_SHA_ENV, None)
+        else:
+            pin_env[module.HANDOFF_SHA_ENV] = handoff_sha
+        if regex is None:
+            with self.refusal():
+                module.emit_pins_from_environment(pin_env)
+        else:
+            with self.assertRaisesRegex(package_inputs.Refused, regex):
+                module.emit_pins_from_environment(pin_env)
+        self.assertNotIn("pins", read_outputs(pin_env["GITHUB_OUTPUT"]))
+
+    def test_handoff_digest_is_required_and_checked_before_parsing(self):
+        for lane in ("msi", "dmg"):
+            with self.subTest(lane=lane):
+                handoff, env, outputs, runner, output = self.assemble(lane)
+                path = runner / f"intcad-package-inputs-{lane}" / "handoff.json"
+                original = path.read_bytes()
+                self.emit_with(env, "", remove=True, regex="handoff")
+                for bad in (
+                    "", sha(original).removeprefix("sha256:"),
+                    "sha256:sha256:" + "a" * 64, "sha256:" + "A" * 64,
+                    sha(b"another handoff"),
+                ):
+                    with self.subTest(lane=lane, digest=bad[:20]):
+                        self.emit_with(env, bad, regex="handoff")
+                document = json.loads(original)
+                document["bindingSha256"] = sha(b"other binding")
+                self.rewrite(path, document)
+                with self.subTest(lane=lane, case="old digest valid JSON"):
+                    self.emit_with(
+                        env, env[module.HANDOFF_SHA_ENV],
+                        regex="handoff.*measured digest")
+                path.write_bytes(b"{not-json " + SENTINEL.encode())
+                with self.subTest(lane=lane, case="old digest malformed JSON"):
+                    self.emit_with(
+                        env, env[module.HANDOFF_SHA_ENV],
+                        regex="handoff.*measured digest")
+                path.write_bytes(original)
+
+    def test_valid_format_wrong_binding_and_artifact_pins_are_refused(self):
+        for lane in ("msi", "dmg"):
+            for field in ("binding", "artifact"):
+                with self.subTest(lane=lane, field=field):
+                    handoff, env, outputs, runner, output = self.assemble(lane)
+                    path = runner / f"intcad-package-inputs-{lane}" / "handoff.json"
+                    document = json.loads(path.read_bytes())
+                    if field == "binding":
+                        document["bindingSha256"] = sha(b"other binding")
+                        regex = "binding"
+                    else:
+                        document["artifacts"]["payload"]["artifactId"] += 1
+                        regex = "artifact pins|manifest"
+                    new_digest = self.rewrite(path, document)
+                    # Without a matching trusted handoff digest the measured
+                    # byte binding refuses first.
+                    self.emit_with(
+                        env, env[module.HANDOFF_SHA_ENV],
+                        regex="handoff.*measured digest")
+                    # Even when the digest matches the forged handoff, the
+                    # embedded measured evidence/manifest must agree.
+                    self.emit_with(env, new_digest, regex=regex)
+
+    def test_valid_format_wrong_stage_identity_is_refused(self):
+        if not JAMMY_READY:
+            real_tools.missing("requires measured Jammy tar and gzip")
+        handoff, env, outputs, runner, output = self.assemble("linux")
+        path = runner / "intcad-package-inputs-linux" / "handoff.json"
+        document = json.loads(path.read_bytes())
+        document["stage"]["identity"] = sha(b"other stage identity")
+        self.rewrite(path, document)
+        self.emit_with(
+            env, env[module.HANDOFF_SHA_ENV],
+            regex="handoff.*measured digest")
+
+    def test_linux_valid_format_binding_artifact_pin_and_members_are_refused(self):
+        if not JAMMY_READY:
+            real_tools.missing("requires measured Jammy tar and gzip")
+        handoff, env, outputs, runner, output = self.assemble("linux")
+        path = runner / "intcad-package-inputs-linux" / "handoff.json"
+        original = path.read_bytes()
+        cases = {
+            "binding": (lambda doc: doc.__setitem__(
+                "bindingSha256", sha(b"other binding")), "binding"),
+            "artifact pins": (lambda doc: doc["artifacts"]["payload"].__setitem__(
+                "artifactId", doc["artifacts"]["payload"]["artifactId"] + 1),
+                "artifact pins"),
+            "missing member": (lambda doc: doc["members"].pop(
+                next(iter(doc["members"]))), "members|allowlist"),
+            "extra member": (lambda doc: doc["members"].__setitem__(
+                "extra.bin", sha(b"extra")), "members|allowlist"),
+        }
+        for label, (change, regex) in cases.items():
+            with self.subTest(case=label):
+                document = json.loads(original)
+                change(document)
+                new_digest = self.rewrite(path, document)
+                self.emit_with(env, new_digest, regex=regex)
+                path.write_bytes(original)
+
+    def test_handoff_and_publish_member_sets_must_equal_the_lane_allowlist(self):
+        for lane in ("msi", "dmg"):
+            for change in ("missing", "extra"):
+                with self.subTest(lane=lane, change=change):
+                    handoff, env, outputs, runner, output = self.assemble(lane)
+                    path = runner / f"intcad-package-inputs-{lane}" / "handoff.json"
+                    document = json.loads(path.read_bytes())
+                    if change == "missing":
+                        document["members"].pop(next(iter(document["members"])))
+                    else:
+                        document["members"]["extra.bin"] = sha(b"extra")
+                    new_digest = self.rewrite(path, document)
+                    self.emit_with(
+                        env, new_digest, regex="members|allowlist")
+            handoff, env, outputs, runner, output = self.assemble(lane)
+            publish = Path(outputs["publish"])
+            backup = {p.name: p.read_bytes() for p in publish.iterdir()}
+            with self.subTest(lane=lane, change="publish extra"):
+                (publish / "extra.bin").write_bytes(b"extra")
+                self.emit_with(env, env[module.HANDOFF_SHA_ENV],
+                               regex="allowlist|publish")
+                (publish / "extra.bin").unlink()
+            with self.subTest(lane=lane, change="publish missing"):
+                victim = publish / sorted(backup)[0]
+                victim.unlink()
+                self.emit_with(env, env[module.HANDOFF_SHA_ENV],
+                               regex="allowlist|publish")
+                victim.write_bytes(backup[victim.name])
+
+
+class ZstdDebWorkflowFixture(PackageInputsWorkflowFixture):
+    """A Linux fixture whose dpkg-deb tool archive uses data.tar.zst."""
+
+    def setUp(self):
+        original = same_run.lock_entries
+
+        def zstd_entries():
+            rows, bodies = original()
+            new_rows, new_bodies = [], dict(bodies)
+            for row in rows:
+                if row["name"] != "dpkg-deb":
+                    new_rows.append(row)
+                    continue
+                path = "usr/bin/dpkg-deb"
+                archive = deb_bytes(
+                    tar_bytes([(path, "file", TOOL_BYTES["dpkg-deb"], 0o755)],
+                              "w:"), "zst")
+                replacement = entry(
+                    "dpkg-deb", archive, "deb", runner="ubuntu-22.04",
+                    executable={"path": path,
+                                "sha256": sha(TOOL_BYTES["dpkg-deb"])})
+                new_rows.append(replacement)
+                new_bodies.pop(row["url"], None)
+                new_bodies[replacement["url"]] = archive
+            return new_rows, new_bodies
+
+        with patch.object(same_run, "lock_entries", zstd_entries):
+            super().setUp()
+
+
+class ZstdDebTests(ZstdDebWorkflowFixture):
+    def test_deb_extraction_runs_only_the_pinned_host_zstd(self):
+        if not JAMMY_READY:
+            real_tools.missing("requires measured Jammy tar and gzip")
+        host = self.directory / "fixture-zstd"
+        host.write_bytes(FAKE_ZSTD)
+        host.chmod(0o755)
+        calls = []
+        real_popen = subprocess.Popen
+
+        def popen(argv, *args, **kwargs):
+            calls.append(([str(part) for part in argv],
+                          dict(kwargs.get("env") or {})))
+            return real_popen(argv, *args, **kwargs)
+
+        with patch.object(tools, "ZSTD_PROGRAM", host), \
+                patch.object(subprocess, "Popen", side_effect=popen):
+            handoff, env, outputs, runner, output = self.assemble("linux")
+        zstd_calls = [item for item in calls
+                      if item[0] and "host-zstd" in item[0][0]]
+        self.assertEqual(len(zstd_calls), 1)
+        argv, environment = zstd_calls[0]
+        self.assertTrue(argv[0].startswith(str(runner)))
+        self.assertEqual(argv[1:3], ["-d", "-c"])
+        self.assertEqual(environment, {
+            "PATH": tools.SYSTEM_PATH, "LANG": "C"})
+        for other, _ in calls:
+            if other[0] in ("git", "/usr/bin/tar", "/usr/bin/gzip"):
+                continue
+            self.assertIn("host-zstd", other[0])
+            self.assertNotIn("mastra-runtime/scripts", " ".join(other))
+        self.assertIn("approval-deb.zip", handoff["members"])
+
+
+class CliRefusalTests(PackageInputsWorkflowFixture):
+    def test_cli_refusals_print_only_fixed_categories_without_sensitive_text(self):
+        env, _, _ = self.make_env("msi")
+        for phase, target, error in (
+            ("assemble", "assemble_from_environment", package_inputs.Refused(
+                f"{SENTINEL} candidate/desktop/secret {self.source}")),
+            ("assemble", "assemble_from_environment",
+             RuntimeError(f"{SENTINEL} /secret/token")),
+            ("pins", "emit_pins_from_environment", package_inputs.Refused(
+                f"{SENTINEL} handoff/path")),
+            ("pins", "emit_pins_from_environment",
+             ValueError(f"{SENTINEL} unexpected")),
+        ):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.object(module, target, side_effect=error), \
+                    redirect_stdout(stdout), redirect_stderr(stderr):
+                code = module.main([phase], environ=env)
+            self.assertEqual(code, 1)
+            output = stdout.getvalue() + stderr.getvalue()
+            self.assertNotIn(SENTINEL, output)
+            self.assertNotIn(str(self.directory), output)
+            self.assertNotIn("candidate/desktop", output)
+            expected = (module.REFUSED_MESSAGE
+                        if isinstance(error, package_inputs.Refused)
+                        else module.FAILED_MESSAGE)
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertEqual(stderr.getvalue().strip(), expected)
+
+
+class CliArgumentTests(PackageInputsWorkflowFixture):
+    def test_argument_errors_print_only_fixed_category_without_echo(self):
+        env, _, _ = self.make_env("msi")
+        env = dict(env)
+        env[module.TOKEN_ENV] = "fixture-read-token"
+        cases = (
+            ["invalid-" + SENTINEL],
+            ["invalid-" + SENTINEL, "pins"],
+            ["assemble", "extra-" + SENTINEL],
+            ["pins", "extra-" + SENTINEL],
+            ["assemble", "--" + SENTINEL],
+            ["--" + SENTINEL],
+            ["-h"],
+            ["--help"],
+            [],
+        )
+        for argv in cases:
+            with self.subTest(argv=argv):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    code = module.main(argv, environ=env)
+                self.assertEqual(code, 1)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(stderr.getvalue().strip(),
+                                 module.REFUSED_MESSAGE)
+                output = stdout.getvalue() + stderr.getvalue()
+                self.assertNotIn(SENTINEL, output)
+                self.assertNotIn("usage", output.lower())
+                self.assertNotIn("fixture-read-token", output)
+                self.assertNotIn(str(self.directory), output)
+
+
+class EmitContextTests(PackageInputsWorkflowFixture):
+    def test_main_passes_the_token_separately_from_child_environment(self):
+        env, _, _ = self.make_env("msi")
+        env["INTCAD_PACKAGE_INPUTS_TOKEN"] = "fixture-read-token"
+        seen = {}
+
+        def fake(environ, token=None):
+            seen["environ"] = environ
+            seen["token"] = token
+
+        with patch.object(module, "assemble_from_environment", side_effect=fake):
+            code = module.main(["assemble"], environ=env)
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["token"], "fixture-read-token")
+        self.assertNotIn("INTCAD_PACKAGE_INPUTS_TOKEN", seen["environ"])
+        self.assertNotIn("fixture-read-token", json.dumps(seen["environ"]))
+
+    def test_emit_validates_github_context_again(self):
+        handoff, env, outputs, runner, output = self.assemble("dmg")
+        for updates in (
+            {"GITHUB_WORKFLOW_REF": BUILD_REF},
+            {"GITHUB_ACTOR_ID": "99"},
+            {"GITHUB_WORKFLOW_SHA": "b" * 40},
+            {"INTCAD_PACKAGE_INPUTS_POLICY_ENABLED": "false"},
+        ):
+            pin_env = dict(env)
+            pin_env["GITHUB_OUTPUT"] = str(self.new_output())
+            pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID"] = "910001"
+            pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST"] = sha(
+                b"outer-upload-dmg")
+            pin_env.update(updates)
+            with self.subTest(updates=updates), self.refusal():
+                module.emit_pins_from_environment(pin_env)
+            self.assertNotIn("pins", read_outputs(pin_env["GITHUB_OUTPUT"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

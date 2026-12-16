@@ -178,7 +178,12 @@ class Tarball:
 
 @dataclass(frozen=True)
 class RuntimeCheck:
-    """What ``check_flatpak_runtime`` measured in the pinned runtime."""
+    """What ``check_flatpak_runtime`` measured in the pinned runtime.
+
+    The three Git fields are optional for the old waiting-run/rehearsal path;
+    on the same-run release path they are required and bind the runtime
+    result to the verified Git tree and pinned Sdk commit.
+    """
 
     subject: str
     staged_identity: str
@@ -187,6 +192,9 @@ class RuntimeCheck:
     native_addons: int
     flatpak_sha256: str
     bundle_sha256: str | None
+    sdk_commit: str | None = None
+    git_version: str | None = None
+    git_archive_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -208,38 +216,51 @@ class FanoutArtifacts:
     total_bytes: int
 
 
-def predict_tarball(artifacts: base.Artifacts, release: package_inputs.ReleaseInputs,
+def predict_tarball(artifacts: base.Artifacts,
+                    release: package_inputs.ReleaseInputs
+                    | package_inputs.LinuxInputs,
                     work: Path) -> Tarball:
     """Produce the tarball the tar lane will produce, from its assembled inputs.
 
     ``artifacts`` is what ``package_assemble.assemble("tar", ...)`` returned
-    for ``release``. The lane's own code takes the document and the auxiliary
-    archive in and runs the deterministic producer in the new directory
-    ``work``; it refuses unless ``/usr/bin/tar`` and ``/usr/bin/gzip`` are the
-    measured Jammy programs.
+    for ``release``. ``release`` is the waiting-run ``ReleaseInputs`` or the
+    verified same-run ``LinuxInputs`` lane. The lane's own code takes the
+    document and the auxiliary archive in and runs the deterministic producer
+    in the new directory ``work``; it refuses unless ``/usr/bin/tar`` and
+    ``/usr/bin/gzip`` are the measured Jammy programs.
     """
     intake._require(type(artifacts) is base.Artifacts and artifacts.kind == "tar",
                     "predicting the tarball needs the tar lane's assembled inputs")
-    intake._require(type(release) is package_inputs.ReleaseInputs,
-                    "invalid release inputs")
+    if type(release) is package_inputs.LinuxInputs:
+        context = base._context(release)
+        base._require_selected_lane(context, "linux")
+        facts = base._linux_facts(release, context)
+        binding = context.binding
+        payload = release.payload
+    elif type(release) is package_inputs.ReleaseInputs:
+        context = base._context(release)
+        facts = base._linux_facts(release, context)
+        binding = context.binding
+        payload = release.linux_payload
+    else:
+        raise Refused("invalid release inputs")
     intake._require(isinstance(work, Path) and work.is_absolute(),
                     "package work directory must be absolute")
     base._new_directory(work)
     raw = intake._read_zip_entries(
         artifacts.kit_archive, {"approval.json": intake.MAX_APPROVAL_BYTES})["approval.json"]
     approval = intake._validate_approval(
-        raw, pin=artifacts.approval_sha256, binding=release.binding,
-        facts=release.linux_facts)
+        raw, pin=artifacts.approval_sha256, binding=binding, facts=facts)
     intake._check_auxiliary(artifacts.auxiliary_archive, approval)
     auxiliary = intake._extract_auxiliary(artifacts.auxiliary_archive, approval,
                                           work / "auxiliary")
     paths = {name: work / name for name in ("approval.json", "binding.json", "facts.json")}
     base._write(paths["approval.json"], raw, 0o644)
-    base._write(paths["binding.json"], json.dumps(release.binding).encode(), 0o644)
-    base._write(paths["facts.json"], json.dumps(release.linux_facts).encode(), 0o644)
+    base._write(paths["binding.json"], json.dumps(binding).encode(), 0o644)
+    base._write(paths["facts.json"], json.dumps(facts).encode(), 0o644)
     try:
         tarball, _ = producer.produce_from_verified_payload(
-            payload_zip=release.linux_payload, verified_facts=paths["facts.json"],
+            payload_zip=payload, verified_facts=paths["facts.json"],
             expected_binding=paths["binding.json"], approval_path=paths["approval.json"],
             approval_sha256=artifacts.approval_sha256, auxiliary_snapshot=auxiliary,
             output=work / "tarball")
@@ -393,7 +414,8 @@ def build_git_tree(tools: package_tools.ToolLock, home: Path, work: Path, *,
 def check_flatpak_runtime(staged: base.Staged, tools: package_tools.ToolLock,
                           home: Path, *, bundle: Path | None = None,
                           runner=_host_run,
-                          flatpak: Path = Path("/usr/bin/flatpak")) -> RuntimeCheck:
+                          flatpak: Path = Path("/usr/bin/flatpak"),
+                          git_tree: flatpak_git.GitTree | None = None) -> RuntimeCheck:
     """Run the bundled Node and its native add-ons inside the pinned runtime.
 
     The host's ``flatpak``, which must be the tool lock's bytes, deploys the
@@ -407,10 +429,24 @@ def check_flatpak_runtime(staged: base.Staged, tools: package_tools.ToolLock,
     the produced bundle is installed and its own ``/app`` agent is run; that
     record cannot enter the evidence the bundle was made from.
 
+    When ``git_tree`` is given (the verified tree built by
+    ``build_git_tree``), the tree is also mounted read-only in the same
+    runtime and its exact ``bin/git`` binary is executed, requiring
+    ``git version 2.56.1``; the record then binds the tree archive digest,
+    the Sdk commit and the measured version. This is a staged-tree check:
+    a bundle check does not take a Git tree.
+
     This needs the network (Flathub, about 435 MB once), the Flatpak package,
     a system bus, ``dbus-run-session`` and a host where ``bwrap`` may create
     its sandbox. It does not start the application or reach a model service.
     """
+    intake._require(git_tree is None or bundle is None,
+                    "a bundle check does not take a Git tree")
+    if git_tree is not None:
+        git_archive = flatpak_git.verify_git_tree(git_tree)
+        git_archive_sha256 = intake._sha(git_archive)
+        intake._require(git_archive_sha256 == git_tree.archive_sha256,
+                        "Git tree archive differs from its recorded digest")
     intake._require(type(staged) is base.Staged, "invalid staged tree")
     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
     intake._require(isinstance(home, Path) and home.is_absolute(),
@@ -440,6 +476,8 @@ def check_flatpak_runtime(staged: base.Staged, tools: package_tools.ToolLock,
     if bundle is None:
         node, inside, target = agent / "node", agent, FLATPAK_RUNTIME
         session += (f"--filesystem={staged.stage}:ro",)
+        if git_tree is not None:
+            session += (f"--filesystem={git_tree.root}:ro",)
         bundle_digest = None
     else:
         bundle_digest = intake._hash_path(bundle)[1]
@@ -461,10 +499,29 @@ def check_flatpak_runtime(staged: base.Staged, tools: package_tools.ToolLock,
         raise Refused("native add-ons gave no answer in the runtime") from None
     intake._require(failed == [] and count == addons,
                     f"native add-ons did not all load in the runtime: {failed!r}"[:600])
+    if git_tree is not None:
+        # The verified binary is reached only through the read-only mount,
+        # never through the host's PATH or /usr/bin/git.
+        git_binary = git_tree.root / "bin" / "git"
+        reported = run(
+            "sandbox run of the verified Git binary", *session,
+            f"--command={git_binary}", target, "--version",
+            timeout=RUNTIME_RUN_TIMEOUT)
+        expected = f"git version {flatpak_git.GIT_VERSION}"
+        intake._require(reported == expected,
+                        "verified Git binary did not report git version 2.56.1 in the runtime")
+        git_fields = {
+            "sdk_commit": FLATPAK_RUNTIME_COMMITS["sdk"],
+            "git_version": flatpak_git.GIT_VERSION,
+            "git_archive_sha256": git_archive_sha256,
+        }
+    else:
+        git_fields = {}
     return RuntimeCheck(
         subject="staged-tree" if bundle is None else "bundle",
         staged_identity=staged.identity, runtime_commit=deployed, node_version=version,
-        native_addons=count, flatpak_sha256=digest, bundle_sha256=bundle_digest)
+        native_addons=count, flatpak_sha256=digest, bundle_sha256=bundle_digest,
+        **git_fields)
 
 
 def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarball,
@@ -473,33 +530,35 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
     """Write one fan-out lane's document, kit and evidence.
 
     Called by ``package_assemble.assemble`` for ``arch`` and ``flatpak``, with
-    its arguments. ``staged`` is the tree ``package_assemble.stage`` wrote and
-    ``tarball`` what ``predict_tarball`` returned; both are required. The
-    Flatpak also requires ``git_tree``, what ``build_git_tree`` returned (or
-    its artifact, read back): it must be exactly ``flatpak_git.GIT_FILES``.
+    its arguments. ``release``/``agent`` are the waiting-run pair or the
+    verified same-run ``LinuxInputs``/``AgentInputs`` pair. ``staged`` is the
+    tree ``package_assemble.stage`` wrote and ``tarball`` what
+    ``predict_tarball`` returned; both are required. The Flatpak also requires
+    ``git_tree``, what ``build_git_tree`` returned (or its artifact, read
+    back): it must be exactly ``flatpak_git.GIT_FILES``.
     """
     intake._require(kind in KIT, f"unknown package kind {kind!r}")
     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
-    base._arguments(release, agent, work, source)
+    same_run = base._arguments(release, agent, work, source)
     intake._require(type(staged) is base.Staged,
                     "a fan-out lane needs the staged tree its tarball was made from")
     intake._require(type(tarball) is Tarball,
                     "a fan-out lane needs the predicted tarball")
-    binding, _ = base._release(release)
+    context = base._context(release)
+    base._require_selected_lane(context, "linux")
+    facts = base._linux_facts(release, context)
+    agent_build, pins = base._prepare_agent(
+        agent, context, lane="linux", local_reference=local_reference)
+    binding = context.binding
+    if not same_run:
+        _require_runtime_check(kind, False, staged, tools, runtime_check)
     candidate = package_inputs.read_candidate(source, release)
-    rows = base._agent(agent, local_reference)
+    rows = base._agent(agent_build, local_reference)
     version = binding["version"]
     # linux_tar_formats.stage_for_format looks for the policy version's name.
     intake._require(version == producer.payload.PRODUCT_VERSION,
                     "release version is not the build policy's product version, "
                     "whose tarball the fan-out lanes look for")
-    intake._require(
-        runtime_check is None or (
-            kind == "flatpak" and type(runtime_check) is RuntimeCheck
-            and runtime_check.subject == "staged-tree"
-            and runtime_check.staged_identity == staged.identity
-            and runtime_check.runtime_commit == FLATPAK_RUNTIME_COMMITS["runtime"]),
-        "runtime check is not of this staged tree in the pinned runtime")
     if kind == "flatpak":
         intake._require(git_tree is not None,
                         "the Flatpak needs the Git tree built in the pinned Sdk")
@@ -511,8 +570,13 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
     optional = _arch_dependencies(candidate) if kind == "arch" else None
     if image is None:
         image = package_tools.host_image(tools)
-    base._verify_staged(staged, base._identity(release, agent, rows, candidate,
-                                               local_reference))
+    base._verify_staged(
+        staged, base._identity(context, agent_build, rows, candidate,
+                               local_reference, pins=pins, facts=facts))
+    base._check_stage_build_info(context, "linux", staged.stage)
+    if same_run:
+        _require_runtime_check(kind, True, staged, tools, runtime_check,
+                               git_tree=git_tree)
     files = dict(staged.files)
     _verify_tarball(tarball, f"intcad-{version}-linux-x86_64", files)
 
@@ -527,7 +591,7 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
     def document(name, **fields):
         return {"schemaVersion": 1, "kind": base.EVIDENCE_KIND, "document": name,
                 "format": kind, "target": base.TARGET,
-                "bindingSha256": release.binding_sha256,
+                "bindingSha256": context.binding_sha256,
                 "source": base._source_identity(binding, candidate),
                 "tarballSha256": tarball.sha256, **fields}
 
@@ -538,6 +602,7 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
                    "imageVersion": image.image_version,
                    "architecture": image.architecture},
         tarball={"name": tarball.name, "bytes": tarball.bytes},
+        **({"artifactPins": pins} if pins is not None else {}),
         **({"dependencies": list(ARCH_DEPENDENCIES),
             "optionalDependenciesNotDeclared": optional,
             "dependencySource": {
@@ -569,7 +634,7 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
                                  else "toolchain.json")
         base._write(paths[key], base._encode(value), 0o644)
 
-    approval = {"format": kind, "bindingSha256": release.binding_sha256,
+    approval = {"format": kind, "bindingSha256": context.binding_sha256,
                 "tarballSha256": tarball.sha256, "tools": digests}
     if kind == "arch":
         approval["dependencies"] = list(ARCH_DEPENDENCIES)
@@ -597,7 +662,7 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
         "approval.json": MAX_APPROVAL_BYTES,
         **{name: member["limit"] for name, member in members.items()}})
     accepted = formats._approval(kind, kit / "approval.json", pin, {
-        "RELEASE_BINDING_SHA256": release.binding_sha256,
+        "RELEASE_BINDING_SHA256": context.binding_sha256,
         "INTCAD_LINUX_TAR_TARBALL_SHA256": tarball.sha256})
     intake._require(set(members) == set(formats.TOOLS[kind])
                     and all(intake._sha(entries[name]) == accepted["tools"][name]
@@ -612,6 +677,69 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
         total_bytes=sum(row["size"] for row in files.values()))
 
 
+def _require_runtime_check(kind, same_run, staged, tools, runtime_check,
+                           *, git_tree=None):
+    """Require the Flatpak runtime evidence; same-run needs a full match."""
+    if not same_run:
+        # Old rehearsal/lane compatibility: a record is optional, but if
+        # supplied it must already be for this staged tree and pinned runtime.
+        intake._require(
+            runtime_check is None or (
+                kind == "flatpak" and type(runtime_check) is RuntimeCheck
+                and runtime_check.subject == "staged-tree"
+                and runtime_check.staged_identity == staged.identity
+                and runtime_check.runtime_commit == FLATPAK_RUNTIME_COMMITS["runtime"]),
+            "runtime check is not of this staged tree in the pinned runtime")
+        return
+    if kind != "flatpak":
+        intake._require(runtime_check is None,
+                        "only the Flatpak lane takes a runtime check")
+        return
+    intake._require(
+        type(runtime_check) is RuntimeCheck
+        and runtime_check.subject == "staged-tree"
+        and runtime_check.bundle_sha256 is None
+        and runtime_check.staged_identity == staged.identity
+        and runtime_check.runtime_commit == FLATPAK_RUNTIME_COMMITS["runtime"],
+        "runtime check is not a verified staged-tree record of this tree in "
+        "the pinned runtime")
+    locked = tools.tool("flatpak").executable_sha256
+    intake._require(
+        intake._matches(intake.SHA, runtime_check.flatpak_sha256)
+        and runtime_check.flatpak_sha256 == locked,
+        "runtime check does not name the locked flatpak program")
+    agent = staged.stage / base.AGENT.rstrip("/")
+    addons = sum(
+        1 for name in staged.files
+        if name.startswith(base.AGENT + "node_modules/") and name.endswith(".node"))
+    intake._require(
+        addons > 0 and type(runtime_check.native_addons) is int
+        and runtime_check.native_addons == addons,
+        "runtime check native add-on count differs from the staged tree inventory")
+    try:
+        with producer._regular(agent / "agent.json") as stream:
+            raw = stream.read(1024 * 1024)
+        manifest = json.loads(raw)
+    except (OSError, ValueError, producer.Refused):
+        raise Refused("runtime check cannot read the staged agent manifest") from None
+    intake._require(
+        intake._sha(raw) == staged.files[base.AGENT + "agent.json"]["sha256"]
+        and type(manifest) is dict and type(manifest.get("node")) is str
+        and bool(manifest["node"]),
+        "staged agent manifest differs from its inventory or names no Node",
+    )
+    intake._require(
+        runtime_check.node_version == "v" + manifest["node"],
+        "runtime check Node version differs from the staged agent")
+    intake._require(
+        type(git_tree) is flatpak_git.GitTree
+        and runtime_check.sdk_commit == FLATPAK_RUNTIME_COMMITS["sdk"]
+        and runtime_check.git_version == flatpak_git.GIT_VERSION
+        and intake._matches(intake.SHA, runtime_check.git_archive_sha256)
+        and runtime_check.git_archive_sha256 == git_tree.archive_sha256,
+        "runtime check does not bind the verified Git tree and pinned Sdk commit")
+
+
 def _runtime_checks(record):
     """Say PASS only for what ``check_flatpak_runtime`` measured."""
     if record is None:
@@ -619,13 +747,22 @@ def _runtime_checks(record):
                            "nativeAddonsLoadInRuntime": "NOT_RUN",
                            "agentSmokeInRuntime": "NOT_RUN"},
                 "checksReason": "the runtime check was not run for this assembly"}
-    return {"checks": {"nodeRunsInRuntime": "PASS", "nativeAddonsLoadInRuntime": "PASS",
-                       # The check runs Node and loads the add-ons; no smoke.
-                       "agentSmokeInRuntime": "NOT_RUN"},
-            "measured": {"runtimeCommit": record.runtime_commit,
-                         "nodeVersion": record.node_version,
-                         "nativeAddons": record.native_addons,
-                         "flatpakSha256": record.flatpak_sha256}}
+    checks = {"nodeRunsInRuntime": "PASS", "nativeAddonsLoadInRuntime": "PASS",
+              # The check runs Node and loads the add-ons; no smoke.
+              "agentSmokeInRuntime": "NOT_RUN"}
+    measured = {"runtimeCommit": record.runtime_commit,
+                "nodeVersion": record.node_version,
+                "nativeAddons": record.native_addons,
+                "flatpakSha256": record.flatpak_sha256}
+    if record.git_version is not None or record.git_archive_sha256 is not None \
+            or record.sdk_commit is not None:
+        checks["gitRunsInRuntime"] = "PASS"
+        measured.update({
+            "sdkCommit": record.sdk_commit,
+            "gitVersion": record.git_version,
+            "gitArchiveSha256": record.git_archive_sha256,
+        })
+    return {"checks": checks, "measured": measured}
 
 
 def _member_origin(member, tools, git_tree):

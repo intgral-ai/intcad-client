@@ -4,10 +4,12 @@ import ctypes
 import ctypes.util
 import errno
 import functools
+import mmap
 import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -90,6 +92,169 @@ def _require_static_crt(path):
     except crt.MalformedImage as error:
         raise Refused(f"{path.name} is not a readable x64 Windows image: {error}") from None
     _require(not found, f"{path.name} loads {', '.join(found)}; the static C runtime is required")
+
+
+_PE_MACHINE_AMD64 = 0x8664
+_PE32_PLUS_MAGIC = 0x20B
+_IMAGE_FILE_EXECUTABLE_IMAGE = 0x0002
+_IMAGE_FILE_DLL = 0x2000
+_MACHO_64 = {b"\xcf\xfa\xed\xfe": "<", b"\xfe\xed\xfa\xcf": ">"}
+_ARM64_CPU_TYPE = 0x0100000C
+_MH_EXECUTE = 2
+_MACHO_HEADER_64 = 32
+_MACHO_SEGMENT_64 = 72
+_MACHO_SECTION_64 = 80
+_MACHO_LC_SEGMENT_64 = 0x19
+_MACHO_MAIN = 24
+_MACHO_LC_MAIN = 0x80000028
+_MACHO_VM_PROT_EXECUTE = 0x4
+_MACHO_MAX_LOAD_COMMANDS = 4096
+_UINT64 = 1 << 64
+
+
+def _require_pe_executable(path, name):
+    try:
+        with _regular(path) as stream:
+            info = os.fstat(stream.fileno())
+            _require(info.st_size >= 0x40 and info.st_size <= MAX_NATIVE_ARCHIVE_BYTES // 2,
+                     f"{name} is not a Windows PE executable")
+            header = stream.read(0x40)
+            _require(len(header) == 0x40 and header[:2] == b"MZ",
+                     f"{name} is not a Windows PE executable")
+            pe = struct.unpack_from("<I", header, 0x3c)[0]
+            _require(0x40 <= pe <= info.st_size - 24,
+                     f"{name} is not a Windows PE executable")
+            stream.seek(pe)
+            raw = stream.read(24)
+            _require(len(raw) == 24 and raw[:4] == b"PE\0\0",
+                     f"{name} is not a Windows PE executable")
+            (machine, _sections, _stamp, _symbols, _count, optional_size,
+             characteristics) = struct.unpack_from("<HHIIIHH", raw, 4)
+            _require(machine == _PE_MACHINE_AMD64,
+                     f"{name} is not an AMD64 x64 PE executable")
+            _require(bool(characteristics & _IMAGE_FILE_EXECUTABLE_IMAGE)
+                     and not characteristics & _IMAGE_FILE_DLL,
+                     f"{name} is not a Windows executable image")
+            _require(optional_size >= 2 and pe + 24 + optional_size <= info.st_size,
+                     f"{name} is not a PE32+ executable")
+            stream.seek(pe + 24)
+            magic = struct.unpack("<H", stream.read(2))[0]
+            _require(magic == _PE32_PLUS_MAGIC,
+                     f"{name} is not a PE32+ x64 executable")
+    except OSError:
+        raise Refused(f"{name} is not a Windows PE executable") from None
+
+
+def _require_macho_executable_slice(view, start, end, name):
+    size = end - start
+    _require(size >= _MACHO_HEADER_64,
+             f"{name} is not a 64-bit ARM64 Mach-O executable")
+    magic = bytes(view[start:start + 4])
+    order = _MACHO_64.get(magic)
+    _require(order is not None,
+             f"{name} is not a 64-bit ARM64 Mach-O executable")
+    (cputype, _cpusubtype, filetype, ncmds, sizeofcmds, _flags,
+     _reserved) = struct.unpack_from(order + "iiIIIII", view, start + 4)
+    _require(cputype == _ARM64_CPU_TYPE,
+             f"{name} is not an ARM64 Mach-O executable")
+    _require(filetype == _MH_EXECUTE,
+             f"{name} is not an executable Mach-O image")
+    _require(0 < ncmds <= _MACHO_MAX_LOAD_COMMANDS and sizeofcmds >= 8,
+             f"{name} has no valid Mach-O load commands")
+    commands_start = start + _MACHO_HEADER_64
+    commands_end = commands_start + sizeofcmds
+    _require(commands_end <= end,
+             f"{name} has truncated Mach-O load commands")
+    segments, main_entries = [], []
+    cursor = commands_start
+    for _ in range(ncmds):
+        _require(cursor + 8 <= commands_end,
+                 f"{name} has unbounded Mach-O load commands")
+        cmd, cmdsize = struct.unpack_from(order + "II", view, cursor)
+        _require(cmdsize >= 8 and cmdsize % 8 == 0
+                 and cursor + cmdsize <= commands_end,
+                 f"{name} has an invalid Mach-O load command size")
+        if cmd == _MACHO_LC_SEGMENT_64:
+            _require(cmdsize >= _MACHO_SEGMENT_64,
+                     f"{name} has an invalid Mach-O segment command")
+            segname = bytes(view[cursor + 8:cursor + 24]).split(b"\0", 1)[0]
+            (vmaddr, vmsize, fileoff, filesize, maxprot, initprot,
+             nsects, _segflags) = struct.unpack_from(
+                 order + "QQQQiiII", view, cursor + 24)
+            _require(cmdsize >= _MACHO_SEGMENT_64
+                     + nsects * _MACHO_SECTION_64,
+                     f"{name} has Mach-O sections outside its segment command")
+            _require(vmaddr + vmsize <= _UINT64 and fileoff <= size
+                     and filesize <= size - fileoff and filesize <= vmsize,
+                     f"{name} has a Mach-O segment outside the slice")
+            segments.append((segname, vmaddr, vmsize, fileoff, filesize,
+                             maxprot, initprot))
+        elif cmd == _MACHO_LC_MAIN:
+            _require(cmdsize == _MACHO_MAIN,
+                     f"{name} has an invalid Mach-O LC_MAIN command")
+            entryoff, _stacksize = struct.unpack_from(
+                order + "QQ", view, cursor + 8)
+            main_entries.append(entryoff)
+        cursor += cmdsize
+    _require(cursor == commands_end,
+             f"{name} has unbounded Mach-O load commands")
+    _require(len(main_entries) == 1,
+             f"{name} has no unique Mach-O LC_MAIN entry point")
+    headers = [segment for segment in segments
+               if segment[3] == 0 and segment[4] > 0]
+    _require(len(headers) == 1 and headers[0][0] == b"__TEXT",
+             f"{name} has no unique __TEXT header mapping")
+    header = headers[0]
+    _require(header[4] >= _MACHO_HEADER_64 + sizeofcmds,
+             f"{name} does not map its Mach-O headers in __TEXT")
+    entryoff = main_entries[0]
+    _require(entryoff >= _MACHO_HEADER_64 + sizeofcmds,
+             f"{name} has an LC_MAIN entry point inside the Mach-O headers")
+    _require(entryoff < _UINT64 - header[1],
+             f"{name} has an LC_MAIN entry address overflow")
+    entry_va = header[1] + entryoff
+    executable = [
+        segment for segment in segments
+        if segment[5] & _MACHO_VM_PROT_EXECUTE
+        and segment[6] & _MACHO_VM_PROT_EXECUTE and segment[4] > 0
+    ]
+    _require(bool(executable),
+             f"{name} has no executable Mach-O segment")
+    _require(any(segment[1] <= entry_va < segment[1] + segment[4]
+                 for segment in executable),
+             f"{name} has an LC_MAIN entry outside its executable "
+             "file-backed mapping")
+
+
+def _require_macho_arm64_executable(path, name):
+    try:
+        with _regular(path) as stream:
+            info = os.fstat(stream.fileno())
+            _require(0 < info.st_size <= MAX_NATIVE_ARCHIVE_BYTES // 2,
+                     f"{name} is not an ARM64 Mach-O executable")
+            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as view:
+                try:
+                    parts = build_info_record.slices(view, "macho")
+                except build_info_record.BuildInfoError as error:
+                    raise Refused(
+                        f"{name} is not an ARM64 Mach-O executable: {error}"
+                    ) from None
+                for _label, start, end in parts:
+                    _require_macho_executable_slice(view, start, end, name)
+    except OSError:
+        raise Refused(f"{name} is not an ARM64 Mach-O executable") from None
+
+
+def verify_native_binary_formats(kind, stage):
+    """Require both staged native programs to be the lane's target executables."""
+    _require(kind in BINARY_LAYOUTS, "invalid native package kind")
+    for name, relative in BINARY_LAYOUTS[kind].items():
+        path = stage / relative
+        if kind == "msi":
+            _require_pe_executable(path, name)
+            _require_static_crt(path)
+        else:
+            _require_macho_arm64_executable(path, name)
 
 
 # The desktop program of each lane and its executable format. intcad-cli

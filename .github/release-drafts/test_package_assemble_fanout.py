@@ -433,6 +433,7 @@ class FakeFlatpak:
     def __init__(self, case, **changes):
         self.case, self.calls = case, []
         self.answers = {"commit": PIN, "version": "v22.23.4",
+                        "gitVersion": "git version 2.56.1",
                         "addons": {"loaded": 1, "failed": []}, "fail": None}
         self.answers.update(changes)
         self.deployed = self.answers.pop("deployed", False)
@@ -450,6 +451,10 @@ class FakeFlatpak:
             return (0, (self.answers["commit"] + "\n").encode()) if self.deployed \
                 else (1, b"")
         if "--version" in argv:
+            command = next((part.split("=", 1)[1] for part in argv
+                            if part.startswith("--command=")), "")
+            if command.endswith("/bin/git"):
+                return 0, (self.answers["gitVersion"] + "\n").encode()
             return 0, (self.answers["version"] + "\n").encode()
         if "-e" in argv:
             return 0, json.dumps(self.answers["addons"]).encode() + b"\n"
@@ -527,6 +532,32 @@ class RuntimeCheckTests(FanoutCase):
             self.check(FakeFlatpak(self), staged=staged, flatpak=other)
         with self.assertRaisesRegex(assemble_module.Refused, "native add-on"):
             self.check(FakeFlatpak(self, addons={"loaded": 0, "failed": []}))
+
+    def test_git_tree_check_runs_the_verified_git_binary_read_only(self):
+        staged = self.staged_with_addon()
+        runner = FakeFlatpak(self)
+        record = self.check(runner, staged=staged, git_tree=self.git_tree)
+        self.assertEqual(record.git_version, "2.56.1")
+        self.assertEqual(record.sdk_commit,
+                         fanout_module.FLATPAK_RUNTIME_COMMITS["sdk"])
+        self.assertEqual(record.git_archive_sha256, self.git_tree.archive_sha256)
+        joined = [" ".join(argv) for argv in runner.calls]
+        git_line = next(line for line in joined
+                        if f"--command={self.git_tree.root}/bin/git" in line)
+        self.assertIn(f"--filesystem={self.git_tree.root}:ro", git_line)
+        self.assertIn("--version", git_line)
+        self.assertNotIn("/usr/bin/git", git_line)
+        wrong = FakeFlatpak(self, gitVersion="git version 2.56.0")
+        with self.assertRaisesRegex(assemble_module.Refused, "git version"):
+            self.check(wrong, staged=staged, git_tree=self.git_tree)
+        bundle = self.root / "with-git.flatpak"
+        bundle.write_bytes(b"flatpak\0bundle")
+        with self.assertRaisesRegex(assemble_module.Refused, "bundle"):
+            self.check(FakeFlatpak(self), staged=staged, bundle=bundle,
+                       git_tree=self.git_tree)
+        tree = dataclasses.replace(self.git_tree, archive_sha256=sha(b"other"))
+        with self.assertRaises(assemble_module.Refused):
+            self.check(FakeFlatpak(self), staged=staged, git_tree=tree)
 
     def test_bundle_check_runs_the_installed_application(self):
         staged = self.staged_with_addon()

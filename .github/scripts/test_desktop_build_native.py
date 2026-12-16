@@ -22,6 +22,10 @@ STATIC_CRT_KEY = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"
 STATIC_CRT_FLAG = "-C target-feature=+crt-static"
 
 CACHE_LANES = {"build": "linux_x64", "windows": "windows_x64", "macos": "macos_arm64"}
+CALLER_REF = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main"
+BUILD_REF = "intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main"
+RELEASE_RETENTION = (
+    f"${{{{ github.workflow_ref == '{CALLER_REF}' && 90 || 7 }}}}")
 
 
 def release_values(commit=None):
@@ -100,7 +104,10 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                           "linux_tar", "linux_arch", "linux_flatpak", "linux_deb", "linux_rpm",
                           "linux_appimage", "windows_msi", "macos_dmg", "release_readiness"} |
                          {"agent_linux", "agent_windows", "agent_macos",
-                          "agent_windows_smoke", "agent_macos_smoke"})
+                          "agent_windows_smoke", "agent_macos_smoke",
+                          "inputs_linux", "inputs_windows", "inputs_macos",
+                          "flatpak_runtime_check", "inputs_flatpak",
+                          "payload_record"})
         self.assertIn("int1501-protected-desktop-build", top)
         self.assertIn("queue: max", top)
         self.assertIn("cancel-in-progress: false", top)
@@ -265,7 +272,8 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             "            ${{ runner.temp }}/intcad-desktop-evidence/inventory.json\n",
             evidence,
         )
-        self.assertIn("          retention-days: 7\n", evidence)
+        self.assertIn(
+            f"          retention-days: {RELEASE_RETENTION}\n", evidence)
         self.assertIn("          if-no-files-found: error\n", evidence)
 
         self.assertIn(
@@ -280,7 +288,8 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             "          name: intcad-desktop-build-jammy-x86_64-upload-receipt\n", upload)
         self.assertIn(
             "          path: ${{ runner.temp }}/intcad-desktop-upload-receipt/receipt.json\n", upload)
-        self.assertIn("          retention-days: 7\n", upload)
+        self.assertIn(
+            f"          retention-days: {RELEASE_RETENTION}\n", upload)
         self.assertIn("          if-no-files-found: error\n", upload)
         self.assertNotIn("if:", upload)
         self.assertNotIn("github.event", upload)
@@ -294,6 +303,7 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             "      artifact_id: ${{ steps.evidence.outputs.artifact-id }}\n"
             "      archive_sha256: ${{ format('sha256:{0}', steps.evidence.outputs.artifact-digest) }}\n"
             "      receipt_artifact_id: ${{ steps.receipt_upload.outputs.artifact-id }}\n"
+            "      receipt_artifact_digest: ${{ format('sha256:{0}', steps.receipt_upload.outputs.artifact-digest) }}\n"
             "      run_id: ${{ github.run_id }}\n"
             "      run_attempt: ${{ github.run_attempt }}\n"
             "      cache_handoff: ${{ steps.cache_upload.outputs.artifact-id }}\n"
@@ -337,6 +347,94 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         for forbidden in ("cargo package", "cargo publish", "npm publish", "gh release",
                           "softprops/action-gh-release"):
             self.assertNotIn(forbidden, build)
+
+    def retention_days(self, expression, workflow_ref):
+        self.assertTrue(expression.startswith("${{")
+                        and expression.endswith("}}"))
+        body = expression[3:-2].strip()
+        body = body.replace("github.workflow_ref", repr(workflow_ref))
+        body = body.replace("&&", " and ").replace("||", " or ")
+        self.assertNotIn("github.", body)
+        return int(eval(body, {"__builtins__": {}}))
+
+    def test_native_receipt_upload_is_one_anchored_step_for_both_jobs(self):
+        text = WORKFLOW.read_text()
+        _, jobs = text.split("\njobs:\n", 1)
+        parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
+        lanes = dict(zip(parts[1::2], parts[2::2]))
+        windows, macos = lanes["windows"], lanes["macos"]
+        self.assertIn("      - &native-receipt\n", windows)
+        self.assertIn("      - *native-receipt\n", macos)
+        anchored = windows.split(
+            "      - &native-receipt\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("        id: native_receipt\n", anchored)
+        self.assertIn(
+            f"          retention-days: {RELEASE_RETENTION}\n", anchored)
+        self.assertEqual(text.count("id: native_receipt"), 1)
+        expected = {
+            "package_payload_id":
+                "${{ steps.native_payload.outputs.artifact-id }}",
+            "package_payload_sha256":
+                "${{ format('sha256:{0}', steps.native_payload.outputs.artifact-digest) }}",
+            "package_binary_pins":
+                "${{ steps.build.outputs.package_binary_pins }}",
+            "cache_handoff":
+                "${{ steps.cache_upload.outputs.artifact-id }}",
+            "receipt_artifact_id":
+                "${{ steps.native_receipt.outputs.artifact-id }}",
+            "receipt_artifact_digest":
+                "${{ format('sha256:{0}', steps.native_receipt.outputs.artifact-digest) }}",
+        }
+        for name in ("windows", "macos"):
+            with self.subTest(job=name):
+                outputs = lanes[name].split("    outputs:\n", 1)[1].split(
+                    "    env:\n", 1)[0]
+                for key, value in expected.items():
+                    self.assertIn(f"      {key}: {value}\n", outputs)
+        self.assertNotIn("sha256:sha256:", text)
+
+    def test_formal_release_payloads_are_retained_90_days_direct_builds_7(self):
+        text = WORKFLOW.read_text()
+        _, jobs = text.split("\njobs:\n", 1)
+        parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
+        lanes = dict(zip(parts[1::2], parts[2::2]))
+
+        def step(job, name):
+            block = lanes[job]
+            start = block.index(f"      - name: {name}\n")
+            end = block.find("\n      - ", start + 10)
+            return block[start:] if end == -1 else block[start:end]
+
+        formal = {
+            "admission": step(
+                "release_admission",
+                "Upload only the private release admission"),
+            "linux evidence": step(
+                "build", "Upload only the private build evidence"),
+            "linux receipt": step(
+                "build", "Upload only the private Jammy upload receipt"),
+            "native receipt": lanes["windows"].split(
+                "      - &native-receipt\n", 1)[1].split(
+                    "\n      - ", 1)[0],
+            "native payload": lanes["windows"].split(
+                "      - &native-payload-upload\n", 1)[1].split(
+                    "\n      - ", 1)[0],
+        }
+        for label, block in formal.items():
+            with self.subTest(artifact=label):
+                self.assertIn(
+                    f"          retention-days: {RELEASE_RETENTION}\n", block)
+                self.assertEqual(
+                    self.retention_days(RELEASE_RETENTION, CALLER_REF), 90)
+                self.assertEqual(
+                    self.retention_days(RELEASE_RETENTION, BUILD_REF), 7)
+                self.assertEqual(self.retention_days(
+                    RELEASE_RETENTION,
+                    "intgral-ai/intcad-client/.github/workflows/"
+                    "other.yml@refs/heads/main"), 7)
+        # Cache handoffs stay at one day and legacy package consumers at seven.
+        self.assertEqual(text.count("          retention-days: 1\n"), 6)
+        self.assertEqual(text.count("          retention-days: 7\n"), 9)
 
     def test_linux_payload_verifier_needs_only_jammy_build_and_release_admission(self):
         text = WORKFLOW.read_text()
@@ -856,6 +954,19 @@ class DesktopBuildNativeTest(unittest.TestCase):
                 self.assertIn("binary-publication", receipt["excluded"])
                 self.assertEqual("windows-static-crt" in receipt["checks"], label == "windows-2025")
                 self.assertEqual(receipt["release"], policy.release_evidence(release_values()))
+                self.assertNotIn("package_binary_pins", receipt)
+
+    def test_a_packaging_receipt_carries_the_known_binary_pins(self):
+        pins = {
+            "intcad.exe": {"sha256": "sha256:" + "a" * 64, "bytes": 10},
+            "intcad-cli.exe": {"sha256": "sha256:" + "b" * 64, "bytes": 11},
+        }
+        receipt = self.native.receipt(
+            {"run_attempt": 1}, {"label": "windows-2025"},
+            "x86_64-pc-windows-msvc", {"cargo-release-build": 12},
+            release_values(), "none", package_pins=pins,
+        )
+        self.assertEqual(receipt["package_binary_pins"], pins)
 
 
 DIRECT = {"GITHUB_WORKFLOW_REF": policy.WORKFLOW_REF, "GITHUB_EVENT_NAME": "workflow_dispatch"}
@@ -870,20 +981,33 @@ class NativeColdBuildTest(unittest.TestCase):
     def setUp(self):
         self.native = importlib.import_module("desktop_build_native")
 
-    def run_main(self, environ, receipt=None, *, approved=False, packaging=False):
+    def run_main(self, environ, receipt=None, *, approved=False, packaging=False,
+                 label="macos-15"):
         native = self.native
+        target, suffix = (("x86_64-pc-windows-msvc", ".exe")
+                          if label == "windows-2025"
+                          else ("aarch64-apple-darwin", ""))
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             tool = root / "tool"
             tool.write_text("")
+            output_file = root / "github-output"
+            output_file.write_text("")
 
             def run(*args, cwd, env, capture=False):
                 if args[1:3] == ("which", "--toolchain"):
                     return str(tool)
-                return "release: 1.99.1\nhost: aarch64-apple-darwin\n" if args[-1] == "-vV" else ""
+                return f"release: 1.99.1\nhost: {target}\n" if args[-1] == "-vV" else ""
 
-            variables = {"INTCAD_ADMITTED_SOURCE": policy.SOURCE_COMMIT, "INTCAD_NATIVE_LABEL": "macos-15",
-                         "RUNNER_TEMP": str(root),
+            def build_release(*args, **kwargs):
+                for name in policy.BINARIES:
+                    path = (root / "intcad-desktop-native/target" / target /
+                            "release" / (name + suffix))
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(f"binary {name}\n".encode())
+
+            variables = {"INTCAD_ADMITTED_SOURCE": policy.SOURCE_COMMIT, "INTCAD_NATIVE_LABEL": label,
+                         "RUNNER_TEMP": str(root), "GITHUB_OUTPUT": str(output_file),
                          "INTCAD_NATIVE_PACKAGE_PAYLOAD": "true" if packaging else "false"} | environ
             with patch.dict(os.environ, variables), \
                     patch.object(policy, "run_facts", return_value={"workflow_sha": "b" * 40}), \
@@ -892,10 +1016,10 @@ class NativeColdBuildTest(unittest.TestCase):
                     patch.object(native, "verify_source"), \
                     patch.object(native.desktop_cache, "approved_local_cache",
                                  return_value=(dict(CACHE_ENV), b"") if approved else None), \
-                    patch.object(native, "runner_facts", return_value={"label": "macos-15"}), \
+                    patch.object(native, "runner_facts", return_value={"label": label}), \
                     patch.object(native.shutil, "which", return_value="/runner/rustup"), \
                     patch.object(native, "run", side_effect=run), \
-                    patch.object(native, "build_release") as self.build_release, \
+                    patch.object(native, "build_release", side_effect=build_release) as self.build_release, \
                     patch.object(native, "smoke_binaries"), \
                     patch.object(native, "stop_compiler_cache"), \
                     redirect_stdout(io.StringIO()):
@@ -928,6 +1052,21 @@ class NativeColdBuildTest(unittest.TestCase):
         with self.assertRaisesRegex(policy.PolicyError, "release payload"):
             self.run_main(DIRECT, '{"platform":"macos-arm64"}', approved=True, packaging=True)
         self.build_release.assert_not_called()
+
+    def test_main_writes_the_packaging_receipt_with_the_exact_binary_pins(self):
+        for label, suffix in (("windows-2025", ".exe"), ("macos-15", "")):
+            with self.subTest(label=label):
+                receipt = self.run_main(RELEASE, packaging=True, label=label)
+                expected = {
+                    name + suffix: {
+                        "sha256": "sha256:" + hashlib.sha256(
+                            f"binary {name}\n".encode()).hexdigest(),
+                        "bytes": len(f"binary {name}\n".encode()),
+                    }
+                    for name in policy.BINARIES
+                }
+                self.assertEqual(receipt["package_binary_pins"], expected)
+                self.assertEqual(receipt["build"]["cache"], "none")
 
 
 if __name__ == "__main__":

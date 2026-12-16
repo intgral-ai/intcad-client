@@ -141,7 +141,7 @@ jobs:
           path: |
             ${{ runner.temp }}/intcad-release-admission/binding.json
             ${{ runner.temp }}/intcad-release-admission/admission.json
-          retention-days: 7
+          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
           if-no-files-found: error
 
   cache_restore_linux_x64:
@@ -347,6 +347,7 @@ jobs:
       artifact_id: ${{ steps.evidence.outputs.artifact-id }}
       archive_sha256: ${{ format('sha256:{0}', steps.evidence.outputs.artifact-digest) }}
       receipt_artifact_id: ${{ steps.receipt_upload.outputs.artifact-id }}
+      receipt_artifact_digest: ${{ format('sha256:{0}', steps.receipt_upload.outputs.artifact-digest) }}
       run_id: ${{ github.run_id }}
       run_attempt: ${{ github.run_attempt }}
       cache_handoff: ${{ steps.cache_upload.outputs.artifact-id }}
@@ -413,7 +414,7 @@ jobs:
             ${{ runner.temp }}/intcad-desktop-evidence/intcad
             ${{ runner.temp }}/intcad-desktop-evidence/intcad-cli
             ${{ runner.temp }}/intcad-desktop-evidence/inventory.json
-          retention-days: 7
+          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
           if-no-files-found: error
 
       # Bind the exact uploaded evidence to this protected run. The receipt
@@ -490,7 +491,7 @@ jobs:
         with:
           name: intcad-desktop-build-jammy-x86_64-upload-receipt
           path: ${{ runner.temp }}/intcad-desktop-upload-receipt/receipt.json
-          retention-days: 7
+          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
           if-no-files-found: error
 
       # Credential-free local packaging, direct dispatch only. Only a
@@ -534,6 +535,8 @@ jobs:
       package_payload_sha256: ${{ format('sha256:{0}', steps.native_payload.outputs.artifact-digest) }}
       package_binary_pins: ${{ steps.build.outputs.package_binary_pins }}
       cache_handoff: ${{ steps.cache_upload.outputs.artifact-id }}
+      receipt_artifact_id: ${{ steps.native_receipt.outputs.artifact-id }}
+      receipt_artifact_digest: ${{ format('sha256:{0}', steps.native_receipt.outputs.artifact-digest) }}
     env:
       INTCAD_NATIVE_LABEL: windows-2025
       INTCAD_NATIVE_PYTHON: python
@@ -584,11 +587,12 @@ jobs:
         run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_native.py --materialized-cache'
       - &native-receipt
         name: Upload only the private native scope receipt
+        id: native_receipt
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: intcad-desktop-native-${{ env.INTCAD_NATIVE_LABEL }}
           path: ${{ runner.temp }}/intcad-desktop-native/receipt.json
-          retention-days: 7
+          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
           if-no-files-found: error
       - &native-payload-upload
         name: Upload only the private, measured native packaging binaries
@@ -598,7 +602,7 @@ jobs:
         with:
           name: intcad-native-package-payload-${{ env.INTCAD_NATIVE_LABEL }}
           path: ${{ runner.temp }}/intcad-desktop-native/package-payload/
-          retention-days: 7
+          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
           if-no-files-found: error
       - name: Package the local sccache snapshot
         id: cache_package
@@ -636,6 +640,8 @@ jobs:
       package_payload_sha256: ${{ format('sha256:{0}', steps.native_payload.outputs.artifact-digest) }}
       package_binary_pins: ${{ steps.build.outputs.package_binary_pins }}
       cache_handoff: ${{ steps.cache_upload.outputs.artifact-id }}
+      receipt_artifact_id: ${{ steps.native_receipt.outputs.artifact-id }}
+      receipt_artifact_digest: ${{ format('sha256:{0}', steps.native_receipt.outputs.artifact-digest) }}
     env:
       INTCAD_NATIVE_LABEL: macos-15
       INTCAD_NATIVE_PYTHON: python3
@@ -1215,6 +1221,918 @@ jobs:
           INTCAD_AGENT_RECORD_SHA256: ${{ needs.agent_macos.outputs.record_sha256 }}
         run: python3 -B control/.github/release-drafts/agent_tree.py smoke --platform "$INTCAD_AGENT_PLATFORM"
       - *agent-smoke-upload
+
+  inputs_linux:
+    name: Assemble the same-run Linux package inputs
+    needs: [admit, release_admission, linux_tar_policy, build, linux_build_payload, agent_linux]
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      needs.admit.result == 'success' &&
+      needs.admit.outputs.source_commit != '' &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
+      needs.release_admission.outputs.source_date_epoch != '' &&
+      needs.linux_tar_policy.result == 'success' &&
+      needs.linux_tar_policy.outputs.enabled == 'true' &&
+      needs.build.result == 'success' &&
+      needs.build.outputs.run_id == github.run_id &&
+      needs.build.outputs.run_attempt == github.run_attempt &&
+      needs.build.outputs.workflow_sha == github.workflow_sha &&
+      needs.build.outputs.artifact_id != '' &&
+      needs.build.outputs.archive_sha256 != '' &&
+      needs.build.outputs.receipt_artifact_id != '' &&
+      needs.build.outputs.receipt_artifact_digest != '' &&
+      needs.build.outputs.inventory_sha256 != '' &&
+      needs.build.outputs.inventory_bytes != '' &&
+      needs.build.outputs.intcad_sha256 != '' &&
+      needs.build.outputs.intcad_bytes != '' &&
+      needs.build.outputs.intcad_cli_sha256 != '' &&
+      needs.build.outputs.intcad_cli_bytes != '' &&
+      needs.linux_build_payload.result == 'success' &&
+      needs.linux_build_payload.outputs.verified == 'true' &&
+      needs.linux_build_payload.outputs.artifact_id != '' &&
+      needs.linux_build_payload.outputs.archive_sha256 != '' &&
+      needs.linux_build_payload.outputs.inventory_sha256 != '' &&
+      needs.linux_build_payload.outputs.inventory_bytes != '' &&
+      needs.linux_build_payload.outputs.intcad_sha256 != '' &&
+      needs.linux_build_payload.outputs.intcad_cli_sha256 != '' &&
+      needs.agent_linux.result == 'success' &&
+      needs.agent_linux.outputs.artifact_id != '' &&
+      needs.agent_linux.outputs.artifact_digest != '' &&
+      needs.agent_linux.outputs.tree_sha256 != '' &&
+      needs.agent_linux.outputs.record_sha256 != ''
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    # Fixed by-ID reads only. The token reaches only the control
+    # entrypoint step; packaging tool downloads use a separate
+    # credential-free opener, and no candidate code runs here.
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      pins: ${{ steps.pins.outputs.pins }}
+    env:
+      INTCAD_PACKAGE_INPUTS_LANE: linux
+      INTCAD_PACKAGE_INPUTS_CONTROL: ${{ github.workspace }}/control
+      INTCAD_PACKAGE_INPUTS_REPOSITORY: ${{ github.workspace }}/candidate
+      INTCAD_PACKAGE_INPUTS_POLICY_ENABLED: ${{ needs.linux_tar_policy.outputs.enabled }}
+      INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
+      ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}
+      ADMISSION_ARTIFACT_DIGEST: ${{ needs.release_admission.outputs.artifact_digest }}
+      ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}
+      ADMISSION_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+      ADMISSION_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
+      ADMISSION_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
+      ADMISSION_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
+      ADMISSION_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
+      ADMISSION_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
+      ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
+      ADMISSION_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
+      ADMISSION_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
+      ADMISSION_VERSION: ${{ needs.release_admission.outputs.version }}
+      ADMISSION_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
+      BUILD_ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
+      BUILD_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+      BUILD_CACHE_HANDOFF: ${{ needs.build.outputs.cache_handoff }}
+      BUILD_ENGINE_REVISION: ${{ needs.build.outputs.engine_revision }}
+      BUILD_INTCAD_BYTES: ${{ needs.build.outputs.intcad_bytes }}
+      BUILD_INTCAD_CLI_BYTES: ${{ needs.build.outputs.intcad_cli_bytes }}
+      BUILD_INTCAD_CLI_SHA256: ${{ needs.build.outputs.intcad_cli_sha256 }}
+      BUILD_INTCAD_SHA256: ${{ needs.build.outputs.intcad_sha256 }}
+      BUILD_INVENTORY_BYTES: ${{ needs.build.outputs.inventory_bytes }}
+      BUILD_INVENTORY_SHA256: ${{ needs.build.outputs.inventory_sha256 }}
+      BUILD_LOCK_SHA256: ${{ needs.build.outputs.lock_sha256 }}
+      BUILD_RECEIPT_ARTIFACT_DIGEST: ${{ needs.build.outputs.receipt_artifact_digest }}
+      BUILD_RECEIPT_ARTIFACT_ID: ${{ needs.build.outputs.receipt_artifact_id }}
+      BUILD_RUN_ATTEMPT: ${{ needs.build.outputs.run_attempt }}
+      BUILD_RUN_ID: ${{ needs.build.outputs.run_id }}
+      BUILD_SOURCE_REVISION: ${{ needs.build.outputs.source_revision }}
+      BUILD_SOURCE_TREE: ${{ needs.build.outputs.source_tree }}
+      BUILD_WORKFLOW_SHA: ${{ needs.build.outputs.workflow_sha }}
+      LINUX_ARCHIVE_BYTES: ${{ needs.linux_build_payload.outputs.archive_bytes }}
+      LINUX_ARCHIVE_SHA256: ${{ needs.linux_build_payload.outputs.archive_sha256 }}
+      LINUX_ARTIFACT_ID: ${{ needs.linux_build_payload.outputs.artifact_id }}
+      LINUX_BINDING_SHA256: ${{ needs.linux_build_payload.outputs.binding_sha256 }}
+      LINUX_ENGINE_REVISION: ${{ needs.linux_build_payload.outputs.engine_revision }}
+      LINUX_INTCAD_BYTES: ${{ needs.linux_build_payload.outputs.intcad_bytes }}
+      LINUX_INTCAD_CLI_BYTES: ${{ needs.linux_build_payload.outputs.intcad_cli_bytes }}
+      LINUX_INTCAD_CLI_SHA256: ${{ needs.linux_build_payload.outputs.intcad_cli_sha256 }}
+      LINUX_INTCAD_SHA256: ${{ needs.linux_build_payload.outputs.intcad_sha256 }}
+      LINUX_INVENTORY_BYTES: ${{ needs.linux_build_payload.outputs.inventory_bytes }}
+      LINUX_INVENTORY_SHA256: ${{ needs.linux_build_payload.outputs.inventory_sha256 }}
+      LINUX_LOCK_SHA256: ${{ needs.linux_build_payload.outputs.lock_sha256 }}
+      LINUX_QUALIFICATION_SHA256: ${{ needs.linux_build_payload.outputs.qualification_sha256 }}
+      LINUX_RUN_ATTEMPT: ${{ needs.linux_build_payload.outputs.run_attempt }}
+      LINUX_RUN_ID: ${{ needs.linux_build_payload.outputs.run_id }}
+      LINUX_SOURCE_REVISION: ${{ needs.linux_build_payload.outputs.source_revision }}
+      LINUX_SOURCE_TREE: ${{ needs.linux_build_payload.outputs.source_tree }}
+      LINUX_VERIFIED: ${{ needs.linux_build_payload.outputs.verified }}
+      LINUX_WORKFLOW_SHA: ${{ needs.linux_build_payload.outputs.workflow_sha }}
+      AGENT_ARTIFACT_DIGEST: ${{ needs.agent_linux.outputs.artifact_digest }}
+      AGENT_ARTIFACT_ID: ${{ needs.agent_linux.outputs.artifact_id }}
+      AGENT_RECORD_SHA256: ${{ needs.agent_linux.outputs.record_sha256 }}
+      AGENT_TREE_SHA256: ${{ needs.agent_linux.outputs.tree_sha256 }}
+    steps:
+      - *control
+      - name: Check out the admitted candidate commit as data
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.admit.outputs.source_commit }}
+          path: candidate
+          persist-credentials: false
+      - name: Assemble and measure the same-run Linux package inputs
+        id: assemble
+        env:
+          INTCAD_PACKAGE_INPUTS_TOKEN: ${{ github.token }}
+        run: python3 -B control/.github/release-drafts/package_inputs_workflow.py assemble
+      - name: Upload only the explicit Linux package inputs
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-package-inputs-linux
+          path: |
+            ${{ steps.assemble.outputs.publish }}/approval-appimage.zip
+            ${{ steps.assemble.outputs.publish }}/approval-arch.zip
+            ${{ steps.assemble.outputs.publish }}/approval-deb.zip
+            ${{ steps.assemble.outputs.publish }}/approval-rpm.zip
+            ${{ steps.assemble.outputs.publish }}/approval-tar.zip
+            ${{ steps.assemble.outputs.publish }}/auxiliary.zip
+            ${{ steps.assemble.outputs.publish }}/evidence-appimage-agentDisposition.json
+            ${{ steps.assemble.outputs.publish }}/evidence-appimage-clientValidation.json
+            ${{ steps.assemble.outputs.publish }}/evidence-appimage-noticeDisposition.json
+            ${{ steps.assemble.outputs.publish }}/evidence-appimage-releasePlatform.json
+            ${{ steps.assemble.outputs.publish }}/evidence-appimage-toolchain.json
+            ${{ steps.assemble.outputs.publish }}/evidence-arch-toolchain.json
+            ${{ steps.assemble.outputs.publish }}/evidence-deb-agentDisposition.json
+            ${{ steps.assemble.outputs.publish }}/evidence-deb-clientValidation.json
+            ${{ steps.assemble.outputs.publish }}/evidence-deb-noticeDisposition.json
+            ${{ steps.assemble.outputs.publish }}/evidence-deb-releasePlatform.json
+            ${{ steps.assemble.outputs.publish }}/evidence-deb-toolchain.json
+            ${{ steps.assemble.outputs.publish }}/evidence-rpm-agentDisposition.json
+            ${{ steps.assemble.outputs.publish }}/evidence-rpm-clientValidation.json
+            ${{ steps.assemble.outputs.publish }}/evidence-rpm-noticeDisposition.json
+            ${{ steps.assemble.outputs.publish }}/evidence-rpm-releasePlatform.json
+            ${{ steps.assemble.outputs.publish }}/evidence-rpm-toolchain.json
+            ${{ steps.assemble.outputs.publish }}/evidence-tar-agentDisposition.json
+            ${{ steps.assemble.outputs.publish }}/evidence-tar-clientValidation.json
+            ${{ steps.assemble.outputs.publish }}/evidence-tar-noticeDisposition.json
+            ${{ steps.assemble.outputs.publish }}/evidence-tar-releasePlatform.json
+            ${{ steps.assemble.outputs.publish }}/evidence-tar-toolchain.json
+            ${{ steps.assemble.outputs.publish }}/inventory-appimage.json
+            ${{ steps.assemble.outputs.publish }}/inventory-deb.json
+            ${{ steps.assemble.outputs.publish }}/inventory-rpm.json
+            ${{ steps.assemble.outputs.publish }}/inventory-tar.json
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
+      - name: Validate the upload identity and emit the per-lane pins
+        id: pins
+        env:
+          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+          INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256: ${{ steps.assemble.outputs.handoff_sha256 }}
+        run: python3 -B control/.github/release-drafts/package_inputs_workflow.py pins
+
+  inputs_windows:
+    name: Assemble the same-run MSI package inputs
+    needs: [admit, release_admission, linux_tar_policy, windows, agent_windows, agent_windows_smoke]
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      needs.admit.result == 'success' &&
+      needs.admit.outputs.source_commit != '' &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
+      needs.release_admission.outputs.source_date_epoch != '' &&
+      needs.linux_tar_policy.result == 'success' &&
+      needs.linux_tar_policy.outputs.enabled == 'true' &&
+      needs.windows.result == 'success' &&
+      needs.windows.outputs.package_payload_id != '' &&
+      needs.windows.outputs.package_payload_sha256 != '' &&
+      needs.windows.outputs.package_binary_pins != '' &&
+      needs.windows.outputs.receipt_artifact_id != '' &&
+      needs.windows.outputs.receipt_artifact_digest != '' &&
+      needs.agent_windows.result == 'success' &&
+      needs.agent_windows.outputs.artifact_id != '' &&
+      needs.agent_windows.outputs.artifact_digest != '' &&
+      needs.agent_windows.outputs.tree_sha256 != '' &&
+      needs.agent_windows.outputs.record_sha256 != '' &&
+      needs.agent_windows_smoke.result == 'success' &&
+      needs.agent_windows_smoke.outputs.artifact_id != '' &&
+      needs.agent_windows_smoke.outputs.artifact_digest != '' &&
+      needs.agent_windows_smoke.outputs.tree_sha256 != '' &&
+      needs.agent_windows_smoke.outputs.smoke_sha256 != ''
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    # Fixed by-ID reads only. The token reaches only the control
+    # entrypoint step; packaging tool downloads use a separate
+    # credential-free opener, and no candidate code runs here.
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      pins: ${{ steps.pins.outputs.pins }}
+    env:
+      INTCAD_PACKAGE_INPUTS_LANE: msi
+      INTCAD_PACKAGE_INPUTS_CONTROL: ${{ github.workspace }}/control
+      INTCAD_PACKAGE_INPUTS_REPOSITORY: ${{ github.workspace }}/candidate
+      INTCAD_PACKAGE_INPUTS_POLICY_ENABLED: ${{ needs.linux_tar_policy.outputs.enabled }}
+      INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
+      ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}
+      ADMISSION_ARTIFACT_DIGEST: ${{ needs.release_admission.outputs.artifact_digest }}
+      ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}
+      ADMISSION_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+      ADMISSION_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
+      ADMISSION_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
+      ADMISSION_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
+      ADMISSION_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
+      ADMISSION_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
+      ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
+      ADMISSION_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
+      ADMISSION_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
+      ADMISSION_VERSION: ${{ needs.release_admission.outputs.version }}
+      ADMISSION_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
+      NATIVE_CACHE_HANDOFF: ${{ needs.windows.outputs.cache_handoff }}
+      NATIVE_PACKAGE_BINARY_PINS: ${{ needs.windows.outputs.package_binary_pins }}
+      NATIVE_PACKAGE_PAYLOAD_ID: ${{ needs.windows.outputs.package_payload_id }}
+      NATIVE_PACKAGE_PAYLOAD_SHA256: ${{ needs.windows.outputs.package_payload_sha256 }}
+      NATIVE_RECEIPT_ARTIFACT_DIGEST: ${{ needs.windows.outputs.receipt_artifact_digest }}
+      NATIVE_RECEIPT_ARTIFACT_ID: ${{ needs.windows.outputs.receipt_artifact_id }}
+      AGENT_ARTIFACT_DIGEST: ${{ needs.agent_windows.outputs.artifact_digest }}
+      AGENT_ARTIFACT_ID: ${{ needs.agent_windows.outputs.artifact_id }}
+      AGENT_RECORD_SHA256: ${{ needs.agent_windows.outputs.record_sha256 }}
+      AGENT_TREE_SHA256: ${{ needs.agent_windows.outputs.tree_sha256 }}
+      SMOKE_ARTIFACT_DIGEST: ${{ needs.agent_windows_smoke.outputs.artifact_digest }}
+      SMOKE_ARTIFACT_ID: ${{ needs.agent_windows_smoke.outputs.artifact_id }}
+      SMOKE_SHA256: ${{ needs.agent_windows_smoke.outputs.smoke_sha256 }}
+      SMOKE_TREE_SHA256: ${{ needs.agent_windows_smoke.outputs.tree_sha256 }}
+    steps:
+      - *control
+      - name: Check out the admitted candidate commit as data
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.admit.outputs.source_commit }}
+          path: candidate
+          persist-credentials: false
+      - name: Assemble and measure the same-run MSI package inputs
+        id: assemble
+        env:
+          INTCAD_PACKAGE_INPUTS_TOKEN: ${{ github.token }}
+        run: python3 -B control/.github/release-drafts/package_inputs_workflow.py assemble
+      - name: Upload only the explicit MSI package inputs
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-package-inputs-msi
+          path: |
+            ${{ steps.assemble.outputs.publish }}/approval-msi.zip
+            ${{ steps.assemble.outputs.publish }}/evidence-msi-agentDisposition.json
+            ${{ steps.assemble.outputs.publish }}/evidence-msi-clientValidation.json
+            ${{ steps.assemble.outputs.publish }}/evidence-msi-noticeDisposition.json
+            ${{ steps.assemble.outputs.publish }}/evidence-msi-releasePlatform.json
+            ${{ steps.assemble.outputs.publish }}/evidence-msi-toolchain.json
+            ${{ steps.assemble.outputs.publish }}/inventory-msi.json
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
+      - name: Validate the upload identity and emit the per-lane pins
+        id: pins
+        env:
+          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+          INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256: ${{ steps.assemble.outputs.handoff_sha256 }}
+        run: python3 -B control/.github/release-drafts/package_inputs_workflow.py pins
+
+  inputs_macos:
+    name: Assemble the same-run DMG package inputs
+    needs: [admit, release_admission, linux_tar_policy, macos, agent_macos, agent_macos_smoke]
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      needs.admit.result == 'success' &&
+      needs.admit.outputs.source_commit != '' &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
+      needs.release_admission.outputs.source_date_epoch != '' &&
+      needs.linux_tar_policy.result == 'success' &&
+      needs.linux_tar_policy.outputs.enabled == 'true' &&
+      needs.macos.result == 'success' &&
+      needs.macos.outputs.package_payload_id != '' &&
+      needs.macos.outputs.package_payload_sha256 != '' &&
+      needs.macos.outputs.package_binary_pins != '' &&
+      needs.macos.outputs.receipt_artifact_id != '' &&
+      needs.macos.outputs.receipt_artifact_digest != '' &&
+      needs.agent_macos.result == 'success' &&
+      needs.agent_macos.outputs.artifact_id != '' &&
+      needs.agent_macos.outputs.artifact_digest != '' &&
+      needs.agent_macos.outputs.tree_sha256 != '' &&
+      needs.agent_macos.outputs.record_sha256 != '' &&
+      needs.agent_macos_smoke.result == 'success' &&
+      needs.agent_macos_smoke.outputs.artifact_id != '' &&
+      needs.agent_macos_smoke.outputs.artifact_digest != '' &&
+      needs.agent_macos_smoke.outputs.tree_sha256 != '' &&
+      needs.agent_macos_smoke.outputs.smoke_sha256 != ''
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    # Fixed by-ID reads only. The token reaches only the control
+    # entrypoint step; packaging tool downloads use a separate
+    # credential-free opener, and no candidate code runs here.
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      pins: ${{ steps.pins.outputs.pins }}
+    env:
+      INTCAD_PACKAGE_INPUTS_LANE: dmg
+      INTCAD_PACKAGE_INPUTS_CONTROL: ${{ github.workspace }}/control
+      INTCAD_PACKAGE_INPUTS_REPOSITORY: ${{ github.workspace }}/candidate
+      INTCAD_PACKAGE_INPUTS_POLICY_ENABLED: ${{ needs.linux_tar_policy.outputs.enabled }}
+      INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
+      ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}
+      ADMISSION_ARTIFACT_DIGEST: ${{ needs.release_admission.outputs.artifact_digest }}
+      ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}
+      ADMISSION_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+      ADMISSION_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
+      ADMISSION_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
+      ADMISSION_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
+      ADMISSION_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
+      ADMISSION_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
+      ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
+      ADMISSION_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
+      ADMISSION_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
+      ADMISSION_VERSION: ${{ needs.release_admission.outputs.version }}
+      ADMISSION_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
+      NATIVE_CACHE_HANDOFF: ${{ needs.macos.outputs.cache_handoff }}
+      NATIVE_PACKAGE_BINARY_PINS: ${{ needs.macos.outputs.package_binary_pins }}
+      NATIVE_PACKAGE_PAYLOAD_ID: ${{ needs.macos.outputs.package_payload_id }}
+      NATIVE_PACKAGE_PAYLOAD_SHA256: ${{ needs.macos.outputs.package_payload_sha256 }}
+      NATIVE_RECEIPT_ARTIFACT_DIGEST: ${{ needs.macos.outputs.receipt_artifact_digest }}
+      NATIVE_RECEIPT_ARTIFACT_ID: ${{ needs.macos.outputs.receipt_artifact_id }}
+      AGENT_ARTIFACT_DIGEST: ${{ needs.agent_macos.outputs.artifact_digest }}
+      AGENT_ARTIFACT_ID: ${{ needs.agent_macos.outputs.artifact_id }}
+      AGENT_RECORD_SHA256: ${{ needs.agent_macos.outputs.record_sha256 }}
+      AGENT_TREE_SHA256: ${{ needs.agent_macos.outputs.tree_sha256 }}
+      SMOKE_ARTIFACT_DIGEST: ${{ needs.agent_macos_smoke.outputs.artifact_digest }}
+      SMOKE_ARTIFACT_ID: ${{ needs.agent_macos_smoke.outputs.artifact_id }}
+      SMOKE_SHA256: ${{ needs.agent_macos_smoke.outputs.smoke_sha256 }}
+      SMOKE_TREE_SHA256: ${{ needs.agent_macos_smoke.outputs.tree_sha256 }}
+    steps:
+      - *control
+      - name: Check out the admitted candidate commit as data
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.admit.outputs.source_commit }}
+          path: candidate
+          persist-credentials: false
+      - name: Assemble and measure the same-run DMG package inputs
+        id: assemble
+        env:
+          INTCAD_PACKAGE_INPUTS_TOKEN: ${{ github.token }}
+        run: python3 -B control/.github/release-drafts/package_inputs_workflow.py assemble
+      - name: Upload only the explicit DMG package inputs
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-package-inputs-dmg
+          path: |
+            ${{ steps.assemble.outputs.publish }}/stage-manifest.json
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
+      - name: Validate the upload identity and emit the per-lane pins
+        id: pins
+        env:
+          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+          INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256: ${{ steps.assemble.outputs.handoff_sha256 }}
+        run: python3 -B control/.github/release-drafts/package_inputs_workflow.py pins
+
+  payload_record:
+    name: Record the verified release payloads for reuse
+    needs: [admit, release_admission, linux_tar_policy, build, windows, macos, linux_build_payload, inputs_windows, inputs_macos]
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      needs.admit.result == 'success' &&
+      needs.admit.outputs.source_commit != '' &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
+      needs.release_admission.outputs.source_date_epoch != '' &&
+      needs.linux_tar_policy.result == 'success' &&
+      needs.linux_tar_policy.outputs.enabled == 'true' &&
+      needs.build.result == 'success' &&
+      needs.build.outputs.run_id == github.run_id &&
+      needs.build.outputs.run_attempt == github.run_attempt &&
+      needs.build.outputs.workflow_sha == github.workflow_sha &&
+      needs.build.outputs.artifact_id != '' &&
+      needs.build.outputs.archive_sha256 != '' &&
+      needs.build.outputs.receipt_artifact_id != '' &&
+      needs.build.outputs.receipt_artifact_digest != '' &&
+      needs.build.outputs.inventory_sha256 != '' &&
+      needs.build.outputs.inventory_bytes != '' &&
+      needs.build.outputs.intcad_sha256 != '' &&
+      needs.build.outputs.intcad_bytes != '' &&
+      needs.build.outputs.intcad_cli_sha256 != '' &&
+      needs.build.outputs.intcad_cli_bytes != '' &&
+      needs.linux_build_payload.result == 'success' &&
+      needs.linux_build_payload.outputs.verified == 'true' &&
+      needs.linux_build_payload.outputs.artifact_id != '' &&
+      needs.linux_build_payload.outputs.archive_sha256 != '' &&
+      needs.linux_build_payload.outputs.inventory_sha256 != '' &&
+      needs.linux_build_payload.outputs.inventory_bytes != '' &&
+      needs.linux_build_payload.outputs.intcad_sha256 != '' &&
+      needs.linux_build_payload.outputs.intcad_cli_sha256 != '' &&
+      needs.windows.result == 'success' &&
+      needs.windows.outputs.package_payload_id != '' &&
+      needs.windows.outputs.package_payload_sha256 != '' &&
+      needs.windows.outputs.package_binary_pins != '' &&
+      needs.windows.outputs.receipt_artifact_id != '' &&
+      needs.windows.outputs.receipt_artifact_digest != '' &&
+      needs.macos.result == 'success' &&
+      needs.macos.outputs.package_payload_id != '' &&
+      needs.macos.outputs.package_payload_sha256 != '' &&
+      needs.macos.outputs.package_binary_pins != '' &&
+      needs.macos.outputs.receipt_artifact_id != '' &&
+      needs.macos.outputs.receipt_artifact_digest != '' &&
+      needs.inputs_windows.result == 'success' &&
+      needs.inputs_windows.outputs.pins != '' &&
+      needs.inputs_macos.result == 'success' &&
+      needs.inputs_macos.outputs.pins != ''
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    # Fixed by-ID reads only. The token reaches only the assemble step; the
+    # candidate checkout is read only as Git data for release_env().
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.pins.outputs.artifact_id }}
+      artifact_digest: ${{ steps.pins.outputs.artifact_digest }}
+      record_sha256: ${{ steps.pins.outputs.record_sha256 }}
+    env:
+      INTCAD_PACKAGE_INPUTS_CONTROL: ${{ github.workspace }}/control
+      INTCAD_PACKAGE_INPUTS_REPOSITORY: ${{ github.workspace }}/candidate
+      INTCAD_PACKAGE_INPUTS_POLICY_ENABLED: ${{ needs.linux_tar_policy.outputs.enabled }}
+      INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
+      ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}
+      ADMISSION_ARTIFACT_DIGEST: ${{ needs.release_admission.outputs.artifact_digest }}
+      ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}
+      ADMISSION_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+      ADMISSION_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
+      ADMISSION_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
+      ADMISSION_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
+      ADMISSION_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
+      ADMISSION_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
+      ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
+      ADMISSION_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
+      ADMISSION_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
+      ADMISSION_VERSION: ${{ needs.release_admission.outputs.version }}
+      ADMISSION_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
+      BUILD_ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
+      BUILD_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+      BUILD_CACHE_HANDOFF: ${{ needs.build.outputs.cache_handoff }}
+      BUILD_ENGINE_REVISION: ${{ needs.build.outputs.engine_revision }}
+      BUILD_INTCAD_BYTES: ${{ needs.build.outputs.intcad_bytes }}
+      BUILD_INTCAD_CLI_BYTES: ${{ needs.build.outputs.intcad_cli_bytes }}
+      BUILD_INTCAD_CLI_SHA256: ${{ needs.build.outputs.intcad_cli_sha256 }}
+      BUILD_INTCAD_SHA256: ${{ needs.build.outputs.intcad_sha256 }}
+      BUILD_INVENTORY_BYTES: ${{ needs.build.outputs.inventory_bytes }}
+      BUILD_INVENTORY_SHA256: ${{ needs.build.outputs.inventory_sha256 }}
+      BUILD_LOCK_SHA256: ${{ needs.build.outputs.lock_sha256 }}
+      BUILD_RECEIPT_ARTIFACT_DIGEST: ${{ needs.build.outputs.receipt_artifact_digest }}
+      BUILD_RECEIPT_ARTIFACT_ID: ${{ needs.build.outputs.receipt_artifact_id }}
+      BUILD_RUN_ATTEMPT: ${{ needs.build.outputs.run_attempt }}
+      BUILD_RUN_ID: ${{ needs.build.outputs.run_id }}
+      BUILD_SOURCE_REVISION: ${{ needs.build.outputs.source_revision }}
+      BUILD_SOURCE_TREE: ${{ needs.build.outputs.source_tree }}
+      BUILD_WORKFLOW_SHA: ${{ needs.build.outputs.workflow_sha }}
+      LINUX_ARCHIVE_BYTES: ${{ needs.linux_build_payload.outputs.archive_bytes }}
+      LINUX_ARCHIVE_SHA256: ${{ needs.linux_build_payload.outputs.archive_sha256 }}
+      LINUX_ARTIFACT_ID: ${{ needs.linux_build_payload.outputs.artifact_id }}
+      LINUX_BINDING_SHA256: ${{ needs.linux_build_payload.outputs.binding_sha256 }}
+      LINUX_ENGINE_REVISION: ${{ needs.linux_build_payload.outputs.engine_revision }}
+      LINUX_INTCAD_BYTES: ${{ needs.linux_build_payload.outputs.intcad_bytes }}
+      LINUX_INTCAD_CLI_BYTES: ${{ needs.linux_build_payload.outputs.intcad_cli_bytes }}
+      LINUX_INTCAD_CLI_SHA256: ${{ needs.linux_build_payload.outputs.intcad_cli_sha256 }}
+      LINUX_INTCAD_SHA256: ${{ needs.linux_build_payload.outputs.intcad_sha256 }}
+      LINUX_INVENTORY_BYTES: ${{ needs.linux_build_payload.outputs.inventory_bytes }}
+      LINUX_INVENTORY_SHA256: ${{ needs.linux_build_payload.outputs.inventory_sha256 }}
+      LINUX_LOCK_SHA256: ${{ needs.linux_build_payload.outputs.lock_sha256 }}
+      LINUX_QUALIFICATION_SHA256: ${{ needs.linux_build_payload.outputs.qualification_sha256 }}
+      LINUX_RUN_ATTEMPT: ${{ needs.linux_build_payload.outputs.run_attempt }}
+      LINUX_RUN_ID: ${{ needs.linux_build_payload.outputs.run_id }}
+      LINUX_SOURCE_REVISION: ${{ needs.linux_build_payload.outputs.source_revision }}
+      LINUX_SOURCE_TREE: ${{ needs.linux_build_payload.outputs.source_tree }}
+      LINUX_VERIFIED: ${{ needs.linux_build_payload.outputs.verified }}
+      LINUX_WORKFLOW_SHA: ${{ needs.linux_build_payload.outputs.workflow_sha }}
+      WINDOWS_PACKAGE_PAYLOAD_ID: ${{ needs.windows.outputs.package_payload_id }}
+      WINDOWS_PACKAGE_PAYLOAD_SHA256: ${{ needs.windows.outputs.package_payload_sha256 }}
+      WINDOWS_PACKAGE_BINARY_PINS: ${{ needs.windows.outputs.package_binary_pins }}
+      WINDOWS_CACHE_HANDOFF: ${{ needs.windows.outputs.cache_handoff }}
+      WINDOWS_RECEIPT_ARTIFACT_ID: ${{ needs.windows.outputs.receipt_artifact_id }}
+      WINDOWS_RECEIPT_ARTIFACT_DIGEST: ${{ needs.windows.outputs.receipt_artifact_digest }}
+      MACOS_PACKAGE_PAYLOAD_ID: ${{ needs.macos.outputs.package_payload_id }}
+      MACOS_PACKAGE_PAYLOAD_SHA256: ${{ needs.macos.outputs.package_payload_sha256 }}
+      MACOS_PACKAGE_BINARY_PINS: ${{ needs.macos.outputs.package_binary_pins }}
+      MACOS_CACHE_HANDOFF: ${{ needs.macos.outputs.cache_handoff }}
+      MACOS_RECEIPT_ARTIFACT_ID: ${{ needs.macos.outputs.receipt_artifact_id }}
+      MACOS_RECEIPT_ARTIFACT_DIGEST: ${{ needs.macos.outputs.receipt_artifact_digest }}
+      INPUTS_WINDOWS_PINS: ${{ needs.inputs_windows.outputs.pins }}
+      INPUTS_MACOS_PINS: ${{ needs.inputs_macos.outputs.pins }}
+    steps:
+      - *control
+      - name: Check out the admitted candidate commit as data
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.admit.outputs.source_commit }}
+          path: candidate
+          persist-credentials: false
+      - name: Record and measure the retained payload identity
+        id: assemble
+        env:
+          INTCAD_PACKAGE_INPUTS_TOKEN: ${{ github.token }}
+        run: python3 -B control/.github/release-drafts/payload_record_workflow.py assemble
+      - name: Upload the single payload record member
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-payload-record
+          path: ${{ steps.assemble.outputs.publish }}/payload-record.json
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
+      - name: Validate the upload identity and emit separate record outputs
+        id: pins
+        env:
+          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+          INTCAD_PAYLOAD_RECORD_SHA256: ${{ steps.assemble.outputs.record_sha256 }}
+        run: python3 -B control/.github/release-drafts/payload_record_workflow.py pins
+
+  flatpak_runtime_check:
+    name: Check the staged Linux tree in the pinned Flatpak runtime
+    needs: [admit, release_admission, linux_tar_policy, build, linux_build_payload, agent_linux, inputs_linux]
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      needs.admit.result == 'success' &&
+      needs.admit.outputs.source_commit != '' &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
+      needs.release_admission.outputs.source_date_epoch != '' &&
+      needs.linux_tar_policy.result == 'success' &&
+      needs.linux_tar_policy.outputs.enabled == 'true' &&
+      needs.build.result == 'success' &&
+      needs.build.outputs.run_id == github.run_id &&
+      needs.build.outputs.run_attempt == github.run_attempt &&
+      needs.build.outputs.workflow_sha == github.workflow_sha &&
+      needs.build.outputs.artifact_id != '' &&
+      needs.build.outputs.archive_sha256 != '' &&
+      needs.build.outputs.receipt_artifact_id != '' &&
+      needs.build.outputs.receipt_artifact_digest != '' &&
+      needs.build.outputs.inventory_sha256 != '' &&
+      needs.build.outputs.inventory_bytes != '' &&
+      needs.build.outputs.intcad_sha256 != '' &&
+      needs.build.outputs.intcad_bytes != '' &&
+      needs.build.outputs.intcad_cli_sha256 != '' &&
+      needs.build.outputs.intcad_cli_bytes != '' &&
+      needs.linux_build_payload.result == 'success' &&
+      needs.linux_build_payload.outputs.verified == 'true' &&
+      needs.linux_build_payload.outputs.artifact_id != '' &&
+      needs.linux_build_payload.outputs.archive_sha256 != '' &&
+      needs.linux_build_payload.outputs.inventory_sha256 != '' &&
+      needs.linux_build_payload.outputs.inventory_bytes != '' &&
+      needs.linux_build_payload.outputs.intcad_sha256 != '' &&
+      needs.linux_build_payload.outputs.intcad_cli_sha256 != '' &&
+      needs.agent_linux.result == 'success' &&
+      needs.agent_linux.outputs.artifact_id != '' &&
+      needs.agent_linux.outputs.artifact_digest != '' &&
+      needs.agent_linux.outputs.tree_sha256 != '' &&
+      needs.agent_linux.outputs.record_sha256 != '' &&
+      needs.inputs_linux.result == 'success' &&
+      needs.inputs_linux.outputs.pins != ''
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    # Control code only. The token reaches only the preparation/assembly step;
+    # the runtime step is credential-free, and no candidate expression appears
+    # in shell text, logs or paths.
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+    env:
+      INTCAD_PACKAGE_INPUTS_CONTROL: ${{ github.workspace }}/control
+      INTCAD_PACKAGE_INPUTS_REPOSITORY: ${{ github.workspace }}/candidate
+      INTCAD_FLATPAK_LINUX_PINS: ${{ needs.inputs_linux.outputs.pins }}
+      INTCAD_PACKAGE_INPUTS_POLICY_ENABLED: ${{ needs.linux_tar_policy.outputs.enabled }}
+      INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
+      ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}
+      ADMISSION_ARTIFACT_DIGEST: ${{ needs.release_admission.outputs.artifact_digest }}
+      ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}
+      ADMISSION_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+      ADMISSION_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
+      ADMISSION_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
+      ADMISSION_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
+      ADMISSION_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
+      ADMISSION_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
+      ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
+      ADMISSION_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
+      ADMISSION_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
+      ADMISSION_VERSION: ${{ needs.release_admission.outputs.version }}
+      ADMISSION_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
+      BUILD_ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
+      BUILD_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+      BUILD_CACHE_HANDOFF: ${{ needs.build.outputs.cache_handoff }}
+      BUILD_ENGINE_REVISION: ${{ needs.build.outputs.engine_revision }}
+      BUILD_INTCAD_BYTES: ${{ needs.build.outputs.intcad_bytes }}
+      BUILD_INTCAD_CLI_BYTES: ${{ needs.build.outputs.intcad_cli_bytes }}
+      BUILD_INTCAD_CLI_SHA256: ${{ needs.build.outputs.intcad_cli_sha256 }}
+      BUILD_INTCAD_SHA256: ${{ needs.build.outputs.intcad_sha256 }}
+      BUILD_INVENTORY_BYTES: ${{ needs.build.outputs.inventory_bytes }}
+      BUILD_INVENTORY_SHA256: ${{ needs.build.outputs.inventory_sha256 }}
+      BUILD_LOCK_SHA256: ${{ needs.build.outputs.lock_sha256 }}
+      BUILD_RECEIPT_ARTIFACT_DIGEST: ${{ needs.build.outputs.receipt_artifact_digest }}
+      BUILD_RECEIPT_ARTIFACT_ID: ${{ needs.build.outputs.receipt_artifact_id }}
+      BUILD_RUN_ATTEMPT: ${{ needs.build.outputs.run_attempt }}
+      BUILD_RUN_ID: ${{ needs.build.outputs.run_id }}
+      BUILD_SOURCE_REVISION: ${{ needs.build.outputs.source_revision }}
+      BUILD_SOURCE_TREE: ${{ needs.build.outputs.source_tree }}
+      BUILD_WORKFLOW_SHA: ${{ needs.build.outputs.workflow_sha }}
+      LINUX_ARCHIVE_BYTES: ${{ needs.linux_build_payload.outputs.archive_bytes }}
+      LINUX_ARCHIVE_SHA256: ${{ needs.linux_build_payload.outputs.archive_sha256 }}
+      LINUX_ARTIFACT_ID: ${{ needs.linux_build_payload.outputs.artifact_id }}
+      LINUX_BINDING_SHA256: ${{ needs.linux_build_payload.outputs.binding_sha256 }}
+      LINUX_ENGINE_REVISION: ${{ needs.linux_build_payload.outputs.engine_revision }}
+      LINUX_INTCAD_BYTES: ${{ needs.linux_build_payload.outputs.intcad_bytes }}
+      LINUX_INTCAD_CLI_BYTES: ${{ needs.linux_build_payload.outputs.intcad_cli_bytes }}
+      LINUX_INTCAD_CLI_SHA256: ${{ needs.linux_build_payload.outputs.intcad_cli_sha256 }}
+      LINUX_INTCAD_SHA256: ${{ needs.linux_build_payload.outputs.intcad_sha256 }}
+      LINUX_INVENTORY_BYTES: ${{ needs.linux_build_payload.outputs.inventory_bytes }}
+      LINUX_INVENTORY_SHA256: ${{ needs.linux_build_payload.outputs.inventory_sha256 }}
+      LINUX_LOCK_SHA256: ${{ needs.linux_build_payload.outputs.lock_sha256 }}
+      LINUX_QUALIFICATION_SHA256: ${{ needs.linux_build_payload.outputs.qualification_sha256 }}
+      LINUX_RUN_ATTEMPT: ${{ needs.linux_build_payload.outputs.run_attempt }}
+      LINUX_RUN_ID: ${{ needs.linux_build_payload.outputs.run_id }}
+      LINUX_SOURCE_REVISION: ${{ needs.linux_build_payload.outputs.source_revision }}
+      LINUX_SOURCE_TREE: ${{ needs.linux_build_payload.outputs.source_tree }}
+      LINUX_VERIFIED: ${{ needs.linux_build_payload.outputs.verified }}
+      LINUX_WORKFLOW_SHA: ${{ needs.linux_build_payload.outputs.workflow_sha }}
+      AGENT_ARTIFACT_DIGEST: ${{ needs.agent_linux.outputs.artifact_digest }}
+      AGENT_ARTIFACT_ID: ${{ needs.agent_linux.outputs.artifact_id }}
+      AGENT_RECORD_SHA256: ${{ needs.agent_linux.outputs.record_sha256 }}
+      AGENT_TREE_SHA256: ${{ needs.agent_linux.outputs.tree_sha256 }}
+    steps:
+      - *control
+      - name: Provision and verify the pinned Jammy Flatpak prerequisites
+        run: python3 -B control/.github/release-drafts/flatpak_inputs_workflow.py provision
+      - name: Check out the admitted candidate commit as data
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.admit.outputs.source_commit }}
+          path: candidate
+          persist-credentials: false
+      - name: Prepare and verify the staged Linux tree against the trusted pins
+        id: prepare
+        env:
+          INTCAD_PACKAGE_INPUTS_TOKEN: ${{ github.token }}
+        run: python3 -B control/.github/release-drafts/flatpak_inputs_workflow.py prepare
+      - name: Run the staged Node, add-ons and verified Git in the pinned runtime
+        id: runtime
+        env:
+          INTCAD_FLATPAK_PREPARE_SHA256: ${{ steps.prepare.outputs.handoff_sha256 }}
+        run: python3 -B control/.github/release-drafts/flatpak_inputs_workflow.py runtime
+      - name: Upload only the runtime record and verified Git tree archive
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-flatpak-runtime-check
+          path: |
+            ${{ steps.runtime.outputs.publish }}/runtime.json
+            ${{ steps.runtime.outputs.publish }}/extra.tar
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
+
+  inputs_flatpak:
+    name: Assemble the same-run Flatpak inputs and Git source
+    needs: [admit, release_admission, linux_tar_policy, build, linux_build_payload, agent_linux, inputs_linux, flatpak_runtime_check]
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      needs.admit.result == 'success' &&
+      needs.admit.outputs.source_commit != '' &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
+      needs.release_admission.outputs.source_date_epoch != '' &&
+      needs.linux_tar_policy.result == 'success' &&
+      needs.linux_tar_policy.outputs.enabled == 'true' &&
+      needs.build.result == 'success' &&
+      needs.build.outputs.run_id == github.run_id &&
+      needs.build.outputs.run_attempt == github.run_attempt &&
+      needs.build.outputs.workflow_sha == github.workflow_sha &&
+      needs.build.outputs.artifact_id != '' &&
+      needs.build.outputs.archive_sha256 != '' &&
+      needs.build.outputs.receipt_artifact_id != '' &&
+      needs.build.outputs.receipt_artifact_digest != '' &&
+      needs.build.outputs.inventory_sha256 != '' &&
+      needs.build.outputs.inventory_bytes != '' &&
+      needs.build.outputs.intcad_sha256 != '' &&
+      needs.build.outputs.intcad_bytes != '' &&
+      needs.build.outputs.intcad_cli_sha256 != '' &&
+      needs.build.outputs.intcad_cli_bytes != '' &&
+      needs.linux_build_payload.result == 'success' &&
+      needs.linux_build_payload.outputs.verified == 'true' &&
+      needs.linux_build_payload.outputs.artifact_id != '' &&
+      needs.linux_build_payload.outputs.archive_sha256 != '' &&
+      needs.linux_build_payload.outputs.inventory_sha256 != '' &&
+      needs.linux_build_payload.outputs.inventory_bytes != '' &&
+      needs.linux_build_payload.outputs.intcad_sha256 != '' &&
+      needs.linux_build_payload.outputs.intcad_cli_sha256 != '' &&
+      needs.agent_linux.result == 'success' &&
+      needs.agent_linux.outputs.artifact_id != '' &&
+      needs.agent_linux.outputs.artifact_digest != '' &&
+      needs.agent_linux.outputs.tree_sha256 != '' &&
+      needs.agent_linux.outputs.record_sha256 != '' &&
+      needs.inputs_linux.result == 'success' &&
+      needs.inputs_linux.outputs.pins != '' &&
+      needs.flatpak_runtime_check.result == 'success' &&
+      needs.flatpak_runtime_check.outputs.artifact_id != '' &&
+      needs.flatpak_runtime_check.outputs.artifact_digest != ''
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    # Control code only. The token reaches only the preparation/assembly step;
+    # the runtime step is credential-free, and no candidate expression appears
+    # in shell text, logs or paths.
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      pins: ${{ steps.pins.outputs.pins }}
+    env:
+      INTCAD_PACKAGE_INPUTS_CONTROL: ${{ github.workspace }}/control
+      INTCAD_PACKAGE_INPUTS_REPOSITORY: ${{ github.workspace }}/candidate
+      INTCAD_FLATPAK_LINUX_PINS: ${{ needs.inputs_linux.outputs.pins }}
+      INTCAD_PACKAGE_INPUTS_POLICY_ENABLED: ${{ needs.linux_tar_policy.outputs.enabled }}
+      INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
+      ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}
+      ADMISSION_ARTIFACT_DIGEST: ${{ needs.release_admission.outputs.artifact_digest }}
+      ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}
+      ADMISSION_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+      ADMISSION_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
+      ADMISSION_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
+      ADMISSION_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
+      ADMISSION_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
+      ADMISSION_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
+      ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
+      ADMISSION_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
+      ADMISSION_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
+      ADMISSION_VERSION: ${{ needs.release_admission.outputs.version }}
+      ADMISSION_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
+      BUILD_ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
+      BUILD_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+      BUILD_CACHE_HANDOFF: ${{ needs.build.outputs.cache_handoff }}
+      BUILD_ENGINE_REVISION: ${{ needs.build.outputs.engine_revision }}
+      BUILD_INTCAD_BYTES: ${{ needs.build.outputs.intcad_bytes }}
+      BUILD_INTCAD_CLI_BYTES: ${{ needs.build.outputs.intcad_cli_bytes }}
+      BUILD_INTCAD_CLI_SHA256: ${{ needs.build.outputs.intcad_cli_sha256 }}
+      BUILD_INTCAD_SHA256: ${{ needs.build.outputs.intcad_sha256 }}
+      BUILD_INVENTORY_BYTES: ${{ needs.build.outputs.inventory_bytes }}
+      BUILD_INVENTORY_SHA256: ${{ needs.build.outputs.inventory_sha256 }}
+      BUILD_LOCK_SHA256: ${{ needs.build.outputs.lock_sha256 }}
+      BUILD_RECEIPT_ARTIFACT_DIGEST: ${{ needs.build.outputs.receipt_artifact_digest }}
+      BUILD_RECEIPT_ARTIFACT_ID: ${{ needs.build.outputs.receipt_artifact_id }}
+      BUILD_RUN_ATTEMPT: ${{ needs.build.outputs.run_attempt }}
+      BUILD_RUN_ID: ${{ needs.build.outputs.run_id }}
+      BUILD_SOURCE_REVISION: ${{ needs.build.outputs.source_revision }}
+      BUILD_SOURCE_TREE: ${{ needs.build.outputs.source_tree }}
+      BUILD_WORKFLOW_SHA: ${{ needs.build.outputs.workflow_sha }}
+      LINUX_ARCHIVE_BYTES: ${{ needs.linux_build_payload.outputs.archive_bytes }}
+      LINUX_ARCHIVE_SHA256: ${{ needs.linux_build_payload.outputs.archive_sha256 }}
+      LINUX_ARTIFACT_ID: ${{ needs.linux_build_payload.outputs.artifact_id }}
+      LINUX_BINDING_SHA256: ${{ needs.linux_build_payload.outputs.binding_sha256 }}
+      LINUX_ENGINE_REVISION: ${{ needs.linux_build_payload.outputs.engine_revision }}
+      LINUX_INTCAD_BYTES: ${{ needs.linux_build_payload.outputs.intcad_bytes }}
+      LINUX_INTCAD_CLI_BYTES: ${{ needs.linux_build_payload.outputs.intcad_cli_bytes }}
+      LINUX_INTCAD_CLI_SHA256: ${{ needs.linux_build_payload.outputs.intcad_cli_sha256 }}
+      LINUX_INTCAD_SHA256: ${{ needs.linux_build_payload.outputs.intcad_sha256 }}
+      LINUX_INVENTORY_BYTES: ${{ needs.linux_build_payload.outputs.inventory_bytes }}
+      LINUX_INVENTORY_SHA256: ${{ needs.linux_build_payload.outputs.inventory_sha256 }}
+      LINUX_LOCK_SHA256: ${{ needs.linux_build_payload.outputs.lock_sha256 }}
+      LINUX_QUALIFICATION_SHA256: ${{ needs.linux_build_payload.outputs.qualification_sha256 }}
+      LINUX_RUN_ATTEMPT: ${{ needs.linux_build_payload.outputs.run_attempt }}
+      LINUX_RUN_ID: ${{ needs.linux_build_payload.outputs.run_id }}
+      LINUX_SOURCE_REVISION: ${{ needs.linux_build_payload.outputs.source_revision }}
+      LINUX_SOURCE_TREE: ${{ needs.linux_build_payload.outputs.source_tree }}
+      LINUX_VERIFIED: ${{ needs.linux_build_payload.outputs.verified }}
+      LINUX_WORKFLOW_SHA: ${{ needs.linux_build_payload.outputs.workflow_sha }}
+      AGENT_ARTIFACT_DIGEST: ${{ needs.agent_linux.outputs.artifact_digest }}
+      AGENT_ARTIFACT_ID: ${{ needs.agent_linux.outputs.artifact_id }}
+      AGENT_RECORD_SHA256: ${{ needs.agent_linux.outputs.record_sha256 }}
+      AGENT_TREE_SHA256: ${{ needs.agent_linux.outputs.tree_sha256 }}
+      INTCAD_FLATPAK_RUNTIME_ARTIFACT_ID: ${{ needs.flatpak_runtime_check.outputs.artifact_id }}
+      INTCAD_FLATPAK_RUNTIME_ARTIFACT_DIGEST: ${{ needs.flatpak_runtime_check.outputs.artifact_digest }}
+    steps:
+      - *control
+      - name: Provision and verify the pinned Jammy Flatpak prerequisites
+        run: python3 -B control/.github/release-drafts/flatpak_inputs_workflow.py provision
+      - name: Check out the admitted candidate commit as data
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.admit.outputs.source_commit }}
+          path: candidate
+          persist-credentials: false
+      - name: Verify the runtime check and assemble the Flatpak inputs
+        id: assemble
+        env:
+          INTCAD_PACKAGE_INPUTS_TOKEN: ${{ github.token }}
+        run: python3 -B control/.github/release-drafts/flatpak_inputs_workflow.py assemble
+      - name: Upload only the explicit Flatpak package inputs
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-package-inputs-flatpak
+          path: |
+            ${{ steps.assemble.outputs.publish }}/approval-flatpak.zip
+            ${{ steps.assemble.outputs.publish }}/evidence-flatpak-runtimeAbi.json
+            ${{ steps.assemble.outputs.publish }}/evidence-flatpak-toolchain.json
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
+      - name: Upload only the pinned Git corresponding-source archive
+        id: upload_git_source
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-git-source
+          path: ${{ steps.assemble.outputs.publish_git_source }}/git-2.56.1.tar.xz
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
+      - name: Validate both upload identities and emit the Flatpak pins
+        id: pins
+        env:
+          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+          INTCAD_FLATPAK_GIT_SOURCE_UPLOAD_ARTIFACT_ID: ${{ steps.upload_git_source.outputs.artifact-id }}
+          INTCAD_FLATPAK_GIT_SOURCE_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload_git_source.outputs.artifact-digest) }}
+          INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256: ${{ steps.assemble.outputs.handoff_sha256 }}
+        run: python3 -B control/.github/release-drafts/flatpak_inputs_workflow.py pins
 
   linux_tar_input:
     name: Produce and verify the private Linux tarball

@@ -94,11 +94,15 @@ import sys
 import tarfile
 import time
 import zipfile
+import zlib
 
 import linux_build_payload as payload
 import linux_build_payload_github as transport
 import make_linux_tarball as producer
-from verify_release_bytes import Blocked, check_zip_members
+from verify_release_bytes import (
+    ZIP_DESCRIPTOR, Blocked, check_zip_members, measure_payload,
+    read_local_header,
+)
 
 # The strict fan-out intake lives with the other registered workflow scripts.
 _SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
@@ -690,6 +694,71 @@ def _read_zip_entries(path, limits):
         except Blocked:
             raise Refused("artifact ZIP is invalid") from None
     return raw
+
+
+def _measure_zip_entries(path, limits, label="ZIP archive"):
+    """Stream the exact regular members of one bounded ZIP and hash them.
+
+    The member allowlist and per-member size limits are explicit. Declared
+    central/local headers, descriptors, CRC and the real decompressed byte
+    length must agree with the declared size; duplicate, missing, extra,
+    directory, symlink and oversized members are refused without holding the
+    member contents in memory.
+    """
+    _require(isinstance(limits, dict) and bool(limits)
+             and all(type(name) is str and bool(name)
+                     and type(limit) is int and limit > 0
+                     for name, limit in limits.items()),
+             f"invalid {label} member limits")
+    measured = {}
+    try:
+        with open(path, "rb") as stream:
+            with zipfile.ZipFile(stream) as archive:
+                entries = archive.infolist()
+                names = [entry.filename for entry in entries]
+                _require(len(entries) == len(limits)
+                         and len(set(names)) == len(names)
+                         and set(names) == set(limits),
+                         f"{label} member set mismatch")
+                for row in entries:
+                    name = row.filename
+                    _require(row.orig_filename == name and not row.is_dir()
+                             and not (row.external_attr & 0x18)
+                             and stat.S_IFMT(row.external_attr >> 16)
+                             in (0, stat.S_IFREG),
+                             f"{label} member is not a regular file")
+                    _require(row.compress_type in (
+                        zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                        and not row.flag_bits & 1,
+                        f"{label} member uses unsupported ZIP options")
+                    limit = limits[name]
+                    _require(type(row.file_size) is int
+                             and 0 < row.file_size <= limit,
+                             f"{label} member exceeds its size limit")
+                    # ZipExtFile stops at the declared size; verify the local
+                    # and central records, then measure the real streamed bytes.
+                    with archive.open(row):
+                        pass
+                    has_descriptor = read_local_header(stream, row)
+                    digest, crc = measure_payload(
+                        stream, row.compress_size, row.compress_type,
+                        row.file_size)
+                    if has_descriptor:
+                        descriptor = ZIP_DESCRIPTOR.pack(
+                            b"PK\x07\x08", row.CRC, row.compress_size,
+                            row.file_size)
+                        _require(stream.read(len(descriptor)) == descriptor,
+                                 f"{label} member descriptor is inconsistent")
+                    _require(crc == row.CRC, f"{label} member CRC mismatch")
+                    measured[name] = digest
+    except Refused:
+        raise
+    except Blocked:
+        raise Refused(f"{label} is invalid") from None
+    except (OSError, EOFError, RuntimeError, ValueError,
+            NotImplementedError, zipfile.BadZipFile, zlib.error):
+        raise Refused(f"{label} is invalid") from None
+    return measured
 
 
 def _read_zip_member(path, name, limit):

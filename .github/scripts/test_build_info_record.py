@@ -206,6 +206,25 @@ class FatMachOTests(unittest.TestCase):
         with self.assertRaisesRegex(reader.BuildInfoError, "outside"):
             self.check(image)
 
+    def test_truncated_universal_macho_headers_are_refused_not_struct_errors(self):
+        for magic in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
+            for length in range(4, 8):
+                with self.subTest(magic=magic, length=length), \
+                        self.assertRaisesRegex(reader.BuildInfoError,
+                                               "truncated|Mach-O"):
+                    reader.slices(magic + bytes(length - 4), "macho")
+
+    def test_truncated_thin_macho_headers_are_refused(self):
+        for magic, minimum in ((b"\xcf\xfa\xed\xfe", 32),
+                               (b"\xfe\xed\xfa\xcf", 32),
+                               (b"\xce\xfa\xed\xfe", 28),
+                               (b"\xfe\xed\xfa\xce", 28)):
+            for length in (4, minimum - 1):
+                with self.subTest(magic=magic, length=length), \
+                        self.assertRaisesRegex(reader.BuildInfoError,
+                                               "not a Mach-O image"):
+                    reader.slices(magic + bytes(max(0, length - 4)), "macho")
+
     def test_malformed_universal_headers_are_refused(self):
         good = fixture.fat((fixture.CPU_ARM64, fixture.macho(fixture.record())))
         mismatched = fixture.fat((fixture.CPU_X86_64, fixture.macho(fixture.record())))
