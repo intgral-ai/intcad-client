@@ -1153,6 +1153,10 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
             }
             Ok(_) if reuse_open(app, request) => {}
             Ok(made) if running.matches(&app.session) => {
+                // Not meshed yet: framing it while it goes in must not mesh it here.
+                let previous_framing = app.open_meshing_next;
+                app.open_meshing_next = true;
+                crate::frame_watch::step(app, "before the open");
                 let adopted = if request.insert() {
                     app.session.accept_computed(made.session);
                     app.big_operation = true;
@@ -1160,6 +1164,9 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
                 } else {
                     crate::agent_chat::with_tool_request(app, request.chat_turn.as_ref(), |app| crate::documents::adopt(app, made.session))
                 };
+                if adopted.is_err() {
+                    app.open_meshing_next = previous_framing;
+                }
                 match adopted {
                     Err(refusal) => {
                         // The switch could not be made: nothing was opened, the previous design is
@@ -1169,9 +1176,6 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
                         app.set_status(words, true);
                     }
                     Ok(()) => {
-                        // Not meshed yet: framing it while it goes in must not mesh it here.
-                        app.open_meshing_next = true;
-                        crate::frame_watch::step(app, "before the open");
                         if request.kind == Kind::Open {
                             app.home.add_recent(&request.path);
                         }
