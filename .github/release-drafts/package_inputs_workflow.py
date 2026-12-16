@@ -117,6 +117,7 @@ MEMBER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 DECIMAL = re.compile(r"[1-9][0-9]{0,19}")
 STABLE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 PLACEHOLDER = "intcad-client-package-inputs"
+PINS_KIND = "intcad-client-package-inputs-pins"
 
 TOKEN_ENV = "INTCAD_PACKAGE_INPUTS_TOKEN"
 LANE_ENV = "INTCAD_PACKAGE_INPUTS_LANE"
@@ -1010,7 +1011,7 @@ def emit_pins_from_environment(environ=None):
     upload_id, upload_digest = _upload_identity(env)
     pins = {
         "schemaVersion": 1,
-        "kind": "intcad-client-package-inputs-pins",
+        "kind": PINS_KIND,
         "lane": lane,
         "run": handoff["run"],
         "version": handoff["version"],

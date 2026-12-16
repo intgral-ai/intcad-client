@@ -434,6 +434,11 @@ class RefusalRecordTests(PayloadRecordFixture):
                 result.payload_artifact, artifact_id=LINUX_PAYLOAD_ID)
             return dataclasses.replace(result, payload_artifact=pin)
 
+        def duplicate_digest(result):
+            pin = dataclasses.replace(
+                result.payload_artifact, digest=result.receipt.digest)
+            return dataclasses.replace(result, payload_artifact=pin)
+
         cases = {
             "binding": different_binding,
             "run": different_run,
@@ -441,6 +446,7 @@ class RefusalRecordTests(PayloadRecordFixture):
             "admission": different_admission,
             "duplicate payload/receipt": duplicated_payload,
             "cross-lane duplicate ID": cross_lane_duplicate,
+            "different IDs same digest": duplicate_digest,
         }
         for label, mutate in cases.items():
             for lane in ("msi", "dmg"):
@@ -453,6 +459,25 @@ class RefusalRecordTests(PayloadRecordFixture):
                                 env, reader=FakeReader(
                                     self.routes()), now=NOW)
                     self.assertNotIn("publish", read_outputs(output))
+
+    def test_distinct_ids_with_same_measured_digest_are_refused(self):
+        real = package_inputs.load_inputs
+
+        def wrapper(*args, **kwargs):
+            result = real(*args, **kwargs)
+            lane = kwargs.get("lane", args[5] if len(args) > 5 else None)
+            if lane == "linux":
+                pin = dataclasses.replace(
+                    result.receipt, digest=result.payload_artifact.digest)
+                return dataclasses.replace(result, receipt=pin)
+            return result
+
+        env, _, output = self.record_env()
+        with patch.object(package_inputs, "load_inputs", side_effect=wrapper):
+            with self.refusal():
+                module.assemble_from_environment(
+                    env, reader=FakeReader(self.routes()), now=NOW)
+        self.assertNotIn("publish", read_outputs(output))
 
     def test_absent_or_substituted_payload_and_receipt_are_refused(self):
         names = [
@@ -621,6 +646,12 @@ class RefusalRecordTests(PayloadRecordFixture):
                         "artifactId": pins["artifacts"]["receipt"]["artifactId"] + 1}}},
                 sort_keys=True, separators=(",", ":")),
             "wrong lane pins": self._native_input_pins["dmg"][0],
+            "wrong kind value": json.dumps(
+                pins | {"kind": inputs_workflow.PLACEHOLDER},
+                sort_keys=True, separators=(",", ":")),
+            "wrong kind type": json.dumps(
+                pins | {"kind": 1},
+                sort_keys=True, separators=(",", ":")),
         }
         for label, changed in cases.items():
             with self.subTest(label=label):
@@ -644,6 +675,135 @@ class RefusalRecordTests(PayloadRecordFixture):
                     now=NOW)
         finally:
             self.jobs = saved
+
+    def test_input_outer_upload_is_live_measured_and_members_match(self):
+        artifact_name = inputs_workflow.ARTIFACT_NAMES["msi"]
+        original_pins_text, original_pins = self._native_input_pins["msi"]
+        original_record = copy.deepcopy(self.records[artifact_name])
+        original_blob = self.blobs[artifact_name]
+
+        def restore():
+            self.records[artifact_name] = copy.deepcopy(original_record)
+            self.blobs[artifact_name] = original_blob
+            self._native_input_pins["msi"] = (
+                original_pins_text, original_pins)
+
+        def pins_text(document):
+            return json.dumps(
+                document, sort_keys=True, separators=(",", ":"))
+
+        def tampered_outer(*, change_member=True):
+            with ZipFile(io.BytesIO(original_blob)) as archive:
+                entries = {name: archive.read(name)
+                           for name in archive.namelist()}
+            if change_member:
+                entries["inventory-msi.json"] += b" "
+            buffer = io.BytesIO()
+            with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
+                for name in sorted(entries):
+                    archive.writestr(name, entries[name])
+            return buffer.getvalue()
+
+        def run_refused():
+            env, _, output = self.record_env()
+            with self.refusal():
+                module.assemble_from_environment(
+                    env, reader=FakeReader(self.routes()), now=NOW)
+            self.assertNotIn("publish", read_outputs(output))
+
+        try:
+            # Absent input artifact.
+            self.records.pop(artifact_name)
+            self.blobs.pop(artifact_name)
+            run_refused()
+            restore()
+
+            # Same name replaced by another artifact ID.
+            other_id = original_record["id"] + 1000
+            self.records[artifact_name] = self.record(
+                other_id, artifact_name, original_blob)
+            run_refused()
+            restore()
+
+            # Pins carry a wrong outer upload digest.
+            pins = copy.deepcopy(original_pins)
+            pins["upload"]["digest"] = "sha256:" + "9" * 64
+            self._native_input_pins["msi"] = (
+                pins_text(pins), pins)
+            run_refused()
+            restore()
+
+            # Live metadata/bytes differ from the pinned digest.
+            self.replace(artifact_name, original_record["id"], b"other-upload")
+            run_refused()
+            restore()
+
+            # Outer upload is expired or lacks the minimum lifetime.
+            expired = copy.deepcopy(original_record)
+            expired["expired"] = True
+            self.records[artifact_name] = expired
+            run_refused()
+            restore()
+            short = copy.deepcopy(original_record)
+            short["expires_at"] = "2026-12-15T12:00:00Z"
+            self.records[artifact_name] = short
+            run_refused()
+            restore()
+
+            # Outer upload is live and its digest matches, but a member differs
+            # from the pins.
+            changed = tampered_outer()
+            self.replace(artifact_name, original_record["id"], changed)
+            pins = copy.deepcopy(original_pins)
+            pins["upload"]["digest"] = sha(changed)
+            self._native_input_pins["msi"] = (pins_text(pins), pins)
+            run_refused()
+            restore()
+
+            # Extra outer member is refused by the exact member-set check.
+            with ZipFile(io.BytesIO(original_blob)) as archive:
+                entries = {name: archive.read(name)
+                           for name in archive.namelist()}
+            entries["extra.json"] = b"{}"
+            buffer = io.BytesIO()
+            with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
+                for name in sorted(entries):
+                    archive.writestr(name, entries[name])
+            extra = buffer.getvalue()
+            self.replace(artifact_name, original_record["id"], extra)
+            pins = copy.deepcopy(original_pins)
+            pins["upload"]["digest"] = sha(extra)
+            self._native_input_pins["msi"] = (pins_text(pins), pins)
+            run_refused()
+            restore()
+
+            # The untouched live upload still succeeds.
+            env, _, output = self.record_env()
+            module.assemble_from_environment(
+                env, reader=FakeReader(self.routes()), now=NOW)
+            self.assertIn("publish", read_outputs(output))
+        finally:
+            restore()
+
+    def test_validator_rejects_distinct_ids_with_duplicate_digests(self):
+        record, _, _, _ = self.assemble_record()
+        cases = {
+            "input upload digest equals lane payload": lambda doc: (
+                doc["packageInputs"]["msi"]["upload"].__setitem__(
+                    "digest", doc["lanes"]["linux"]["payloadArtifact"]["digest"])),
+            "admission digest equals lane receipt": lambda doc: (
+                doc["provenance"]["admissionArtifact"].__setitem__(
+                    "digest", doc["lanes"]["dmg"]["receiptArtifact"]["digest"])),
+            "two lane payloads share a digest": lambda doc: (
+                doc["lanes"]["msi"]["payloadArtifact"].__setitem__(
+                    "digest", doc["lanes"]["linux"]["payloadArtifact"]["digest"])),
+        }
+        for label, mutate in cases.items():
+            with self.subTest(label=label):
+                changed = copy.deepcopy(record)
+                mutate(changed)
+                with self.refusal():
+                    module._validate_record(changed)
 
     def test_pins_step_requires_exact_member_and_upload_identity(self):
         record, env, outputs, root = self.assemble_record()

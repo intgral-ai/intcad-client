@@ -10,12 +10,13 @@ candidate program, script, smoke or package is executed.
 
 Three independent calls to the same-run desktop intake
 (``package_inputs.load_inputs``) load the Linux, MSI and DMG lanes.  Every lane
-must share one verified admission and binding, and all payload, receipt and
-admission artifacts must have distinct exact live IDs, names and digests.  The
-``inputs_windows`` and ``inputs_macos`` pins are parsed strictly, checked
-against their successful jobs, the measured lane and binding, and the
-committed control tool lock before being recorded by digest and upload
-identity.
+must share one verified admission and binding, and all admission, payload,
+receipt and native package-input outer upload artifacts must have distinct exact
+live IDs, names and digests.  The ``inputs_windows`` and ``inputs_macos`` pins
+are parsed strictly, checked against their successful jobs, the measured lane
+and binding, and the committed control tool lock; their outer upload artifacts
+are then downloaded, measured and matched member-for-member to the pinned
+member digests before being recorded by digest and upload identity.
 
 The record keeps provenance identity (repository, actor, run, attempt,
 workflow SHA, binding and admission pins) separate from reusable identity
@@ -80,6 +81,7 @@ KIND = "intcad-client-payload-record"
 LANES = ("linux", "msi", "dmg")
 MAX_RECORD_BYTES = 256 * 1024
 MAX_BINARY_BYTES = 2 * 1024 * 1024 * 1024
+MAX_INPUTS_ARTIFACT_BYTES = 1024 * 1024 * 1024
 
 TOKEN_ENV = inputs_workflow.TOKEN_ENV
 CONTROL_ENV = inputs_workflow.CONTROL_ENV
@@ -236,7 +238,7 @@ def _common_admission(lanes, context, admit_source):
     return shared
 
 
-def _require_distinct_artifacts(lanes, shared):
+def _require_distinct_artifacts(lanes, shared, input_pins):
     pins = {
         "admission": _pin_dict(
             shared.admission_artifact, label="admission artifact"),
@@ -247,11 +249,17 @@ def _require_distinct_artifacts(lanes, shared):
             lane_input.payload_artifact, label=f"{lane} payload artifact")
         pins[f"{lane}.receipt"] = _pin_dict(
             lane_input.receipt, label=f"{lane} receipt artifact")
+    for lane in ("msi", "dmg"):
+        pins[f"{lane}.inputs"] = _pin_dict(
+            input_pins[lane], label=f"{lane} inputs upload artifact")
     identifiers = [pin["artifactId"] for pin in pins.values()]
     names = [pin["name"] for pin in pins.values()]
+    digests = [pin["digest"] for pin in pins.values()]
     _require(len(set(identifiers)) == len(identifiers)
-             and len(set(names)) == len(names),
-             "payload, receipt and admission artifacts must be distinct")
+             and len(set(names)) == len(names)
+             and len(set(digests)) == len(digests),
+             "payload, receipt, admission and input artifacts must be "
+             "distinct")
     return pins
 
 
@@ -415,7 +423,35 @@ def _lane_record(lane, lane_input):
     }
 
 
-def _load_input_pins(raw_text, context, tools_lock, lane, lane_input):
+def _input_member_limits(lane):
+    limits = {}
+    for name in inputs_workflow.member_set(lane):
+        if name.startswith("approval-"):
+            limits[name] = (
+                inputs_workflow.MSI_APPROVAL_BYTES
+                if lane == "msi" else intake.MAX_APPROVAL_BYTES)
+        elif name == inputs_workflow.MANIFEST_MEMBER:
+            limits[name] = native_assemble.MAX_STAGE_MANIFEST_BYTES
+        else:
+            limits[name] = inputs_workflow.EVIDENCE_LIMIT
+    return limits
+
+
+def _verify_input_upload(reader, context, upload, destination, *, now,
+                         min_lifetime):
+    records = package_inputs._artifact_listing(reader, context["run_id"])
+    record = package_inputs._located_artifact(
+        records, upload["artifactName"], artifact_id=upload["artifactId"],
+        digest=upload["digest"], run_id=context["run_id"],
+        workflow_sha=context["workflow_sha"])
+    _, actual = package_inputs._download_checked(
+        reader, record, upload["artifactName"], MAX_INPUTS_ARTIFACT_BYTES,
+        destination, context, now=now, min_lifetime=min_lifetime)
+    return package_inputs._artifact_pin(actual)
+
+
+def _load_input_pins(raw_text, context, tools_lock, lane, lane_input, *,
+                     reader, destination, now, min_lifetime):
     _require(type(raw_text) is str and bool(raw_text),
              f"missing trusted {lane} inputs pins")
     raw = raw_text.encode("utf-8")
@@ -441,6 +477,9 @@ def _load_input_pins(raw_text, context, tools_lock, lane, lane_input):
              and 0 < upload["artifactId"] < 10**20
              and intake._matches(_SHA, upload.get("digest")),
              f"invalid trusted {lane} inputs upload identity")
+    _require(type(document.get("kind")) is str
+             and document["kind"] == inputs_workflow.PINS_KIND,
+             f"invalid trusted {lane} inputs pins kind")
     handoff = {key: value for key, value in document.items()
                if key != "upload"}
     handoff["artifactName"] = upload["artifactName"]
@@ -470,7 +509,18 @@ def _load_input_pins(raw_text, context, tools_lock, lane, lane_input):
                  lane_input.receipt, label=f"{lane} receipt artifact"),
              f"trusted {lane} inputs pins differ from the measured payload "
              "or receipt")
-    return raw, document
+    actual = _verify_input_upload(
+        reader, context, upload, destination, now=now,
+        min_lifetime=min_lifetime)
+    limits = _input_member_limits(lane)
+    _require(type(document["members"]) is dict
+             and set(document["members"]) == set(limits),
+             f"trusted {lane} inputs members differ from their pins")
+    members = intake._read_zip_entries(destination, limits)
+    measured = {name: intake._sha(data) for name, data in members.items()}
+    _require(measured == document["members"],
+             f"trusted {lane} inputs outer members differ from their pins")
+    return raw, document, actual
 
 
 def assemble_from_environment(environ=None, *, reader=None, now=None,
@@ -498,36 +548,42 @@ def assemble_from_environment(environ=None, *, reader=None, now=None,
     if reader is None:
         reader = package_inputs.GitHubReader(token_value)
     root = _record_root(env, create=True)
+    sampled, min_lifetime = package_inputs._sampled_time(
+        now, package_inputs.MIN_LIFETIME)
     locators = _locators(env)
     lanes = {}
     for lane in LANES:
         lanes[lane] = package_inputs.load_inputs(
             context["run_id"], reader, root / f"lane-{lane}",
             control=control, trusted_control_sha=workflow_sha, lane=lane,
-            locators=locators[lane], now=now)
+            locators=locators[lane], now=sampled, min_lifetime=min_lifetime)
     shared = _common_admission(lanes, context, admit_source)
     _validate_input_jobs(reader, context)
-    _require_distinct_artifacts(lanes, shared)
+    tools_lock = agent_inputs._control_tool_lock(control, workflow_sha)
+    upload_pins = {}
+    package_inputs_record = {}
+    for lane, env_name in (("msi", INPUTS_MSI_PINS_ENV),
+                           ("dmg", INPUTS_DMG_PINS_ENV)):
+        pins_raw, pins, actual = _load_input_pins(
+            env.get(env_name), context, tools_lock, lane, lanes[lane],
+            reader=reader, destination=root / f"inputs_{lane}_outer.zip",
+            now=sampled, min_lifetime=min_lifetime)
+        upload_pins[lane] = actual
+        package_inputs_record[lane] = {
+            "pinsSha256": intake._sha(pins_raw),
+            "upload": {
+                "artifactName": actual.name,
+                "artifactId": actual.artifact_id,
+                "digest": actual.digest,
+            },
+        }
+    _require_distinct_artifacts(lanes, shared, upload_pins)
     release, evidence, epoch, account_digest = _release_identity(
         shared, shared.admission, repository)
     _validate_gui_records(
         lanes, version=shared.version,
         commit=shared.binding["sourceRevision"], epoch=epoch,
         account_digest=account_digest)
-    tools_lock = agent_inputs._control_tool_lock(control, workflow_sha)
-    package_inputs_record = {}
-    for lane, env_name in (("msi", INPUTS_MSI_PINS_ENV),
-                           ("dmg", INPUTS_DMG_PINS_ENV)):
-        pins_raw, pins = _load_input_pins(
-            env.get(env_name), context, tools_lock, lane, lanes[lane])
-        package_inputs_record[lane] = {
-            "pinsSha256": intake._sha(pins_raw),
-            "upload": {
-                "artifactName": pins["upload"]["artifactName"],
-                "artifactId": pins["upload"]["artifactId"],
-                "digest": pins["upload"]["digest"],
-            },
-        }
     record = {
         "schemaVersion": 1,
         "kind": KIND,
@@ -832,6 +888,7 @@ def _validate_record(record):
              "invalid payload record lanes")
     identifiers = [provenance["admissionArtifact"]["artifactId"]]
     names = [provenance["admissionArtifact"]["name"]]
+    digests = [provenance["admissionArtifact"]["digest"]]
     accounts = set()
     for lane in LANES:
         row = lanes[lane]
@@ -853,6 +910,7 @@ def _validate_record(record):
             name=receipt_name)
         identifiers += [payload_pin["artifactId"], receipt_pin["artifactId"]]
         names += [payload_pin["name"], receipt_pin["name"]]
+        digests += [payload_pin["digest"], receipt_pin["digest"]]
         facts = row["facts"]
         expected_fact_keys = (
             {"binaries", "archiveSha256", "archiveBytes",
@@ -914,9 +972,6 @@ def _validate_record(record):
             accounts.add(fields["account"])
         _require(len(slices) == len(build_info),
                  f"payload record {lane} GUI build-info repeats a slice")
-    _require(len(identifiers) == len(set(identifiers))
-             and len(names) == len(set(names)),
-             "payload record artifact pins are not distinct")
     _require(len(accounts) == 1,
              "payload record GUI build-info accounts differ across lanes")
 
@@ -924,7 +979,6 @@ def _validate_record(record):
     _require(type(package_inputs_record) is dict
              and set(package_inputs_record) == {"msi", "dmg"},
              "invalid payload record input pins fields")
-    input_ids = []
     for lane in ("msi", "dmg"):
         row = package_inputs_record[lane]
         _require(type(row) is dict
@@ -942,10 +996,13 @@ def _validate_record(record):
                  and 0 < upload["artifactId"] < 10**20
                  and intake._matches(_SHA, upload["digest"]),
                  f"invalid payload record {lane} input upload identity")
-        input_ids.append(upload["artifactId"])
-    _require(len(set(input_ids)) == len(input_ids)
-             and not (set(input_ids) & set(identifiers)),
-             "payload record input upload IDs are not distinct")
+        identifiers.append(upload["artifactId"])
+        names.append(upload["artifactName"])
+        digests.append(upload["digest"])
+    _require(len(identifiers) == len(set(identifiers))
+             and len(names) == len(set(names))
+             and len(digests) == len(set(digests)),
+             "payload record artifact pins are not distinct")
     return record
 
 
