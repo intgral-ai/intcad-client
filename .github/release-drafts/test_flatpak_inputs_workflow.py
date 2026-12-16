@@ -344,6 +344,12 @@ class PositiveWorkflowTests(FlatpakWorkflowFixture):
         self.assertEqual(toolchain["source"]["tree"], pins["source"]["tree"])
 
         pins_text_out, output_pins, pin_env = self.emit_pins(ctl_env, ctl_out)
+        parsed, parsed_raw, parsed_sha = inputs_workflow.parse_input_pins(
+            pins_text_out, "flatpak",
+            inputs_workflow._trusted_context(ctl_env), self.tools_lock)
+        self.assertEqual(parsed, output_pins)
+        self.assertEqual(parsed_raw, pins_text_out.encode("utf-8"))
+        self.assertEqual(parsed_sha, sha(parsed_raw))
         self.assertEqual(output_pins["lane"], "flatpak")
         self.assertEqual(output_pins["upload"], {
             "artifactName": module.ARTIFACT_NAME,

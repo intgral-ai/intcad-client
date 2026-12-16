@@ -156,9 +156,25 @@ def _zip_path(artifact_id):
     return f"{_PREFIX}artifacts/{artifact_id}/zip"
 
 
+def _validate_zip_limit(allow_run_artifacts, max_zip_bytes):
+    _require(type(allow_run_artifacts) is bool
+             and _positive_int(max_zip_bytes))
+    if allow_run_artifacts:
+        import package_inputs_workflow as inputs_workflow
+        _require(max_zip_bytes in {
+            inputs_workflow.upload_limit(lane)
+            for lane in inputs_workflow.PINS_LANES
+        })
+    else:
+        _require(max_zip_bytes <= MAX_PAYLOAD_BYTES)
+
+
 def _check_route(path, limit, *, allow_run_artifacts=False,
-                 max_zip_bytes=MAX_PAYLOAD_BYTES):
+                 max_zip_bytes=None):
     _require(type(path) is str and type(limit) is int)
+    if max_zip_bytes is None:
+        max_zip_bytes = MAX_PAYLOAD_BYTES
+    _validate_zip_limit(allow_run_artifacts, max_zip_bytes)
     if _METADATA_ROUTE.fullmatch(path) is not None:
         _require(limit == MAX_METADATA_BYTES)
         return
@@ -445,7 +461,7 @@ def _download_receipt(reader, artifact_id, receipt_raw, directory,
 
 
 def make_reader(*, gh_path, token, allow_run_artifacts=False,
-                max_zip_bytes=MAX_PAYLOAD_BYTES):
+                max_zip_bytes=None):
     """Return a reader for fixed Client by-ID artifact routes and limits."""
     try:
         executable = Path(gh_path)
@@ -455,8 +471,9 @@ def make_reader(*, gh_path, token, allow_run_artifacts=False,
         raise RuntimeError(_FAILURE) from None
     _require(type(token) is str
              and re.fullmatch(r"[!-~]+", token) is not None)
-    _require(type(allow_run_artifacts) is bool
-             and _positive_int(max_zip_bytes))
+    if max_zip_bytes is None:
+        max_zip_bytes = MAX_PAYLOAD_BYTES
+    _validate_zip_limit(allow_run_artifacts, max_zip_bytes)
     return _Reader(str(executable), token, allow_run_artifacts,
                    max_zip_bytes)
 

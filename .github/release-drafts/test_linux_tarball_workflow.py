@@ -216,6 +216,8 @@ class ConsumerFixture(unittest.TestCase):
         self.approval_raw = encode(self.approval)
         self.approval_zip = zip_bytes({"approval.json": self.approval_raw})
         self.auxiliary_zip = zip_bytes(self.auxiliary)
+        self.predicted_tarball_sha = sha(b"predicted tarball")
+        self.arch_tool_raw = b"fixture arch zstd\n"
         self.format_approvals = {}
         self.format_approval_raws = {}
         self.format_approval_zips = {}
@@ -223,7 +225,13 @@ class ConsumerFixture(unittest.TestCase):
             if kind == "tar":
                 document = self.approval
             elif kind == "arch":
-                document = {"fixture": "arch-approval"}
+                document = {
+                    "format": "arch",
+                    "bindingSha256": sha(self.binding_raw),
+                    "tarballSha256": self.predicted_tarball_sha,
+                    "tools": {"zstd": sha(self.arch_tool_raw)},
+                    "dependencies": ["glibc"],
+                }
             else:
                 document = deepcopy(self.approval)
                 document["kind"] = f"intcad-client-linux-{kind}-approval"
@@ -237,7 +245,9 @@ class ConsumerFixture(unittest.TestCase):
             self.format_approvals[kind] = document
             self.format_approval_raws[kind] = raw
             members = {"approval.json": raw}
-            if kind in producer.FORMAT_TOOLS:
+            if kind == "arch":
+                members["zstd"] = self.arch_tool_raw
+            elif kind in producer.FORMAT_TOOLS:
                 for name in producer.FORMAT_TOOLS[kind]:
                     content = f"fixture tool {kind} {name}".encode()
                     members[name] = content
@@ -391,7 +401,7 @@ class ConsumerFixture(unittest.TestCase):
                 "auxiliarySha256": members[inputs_workflow.AUXILIARY_MEMBER],
                 "predictedTarball": {
                     "name": f"intcad-{version}-linux-x86_64.tar.gz",
-                    "sha256": sha(b"predicted tarball"),
+                    "sha256": self.predicted_tarball_sha,
                     "bytes": 100,
                 },
             },

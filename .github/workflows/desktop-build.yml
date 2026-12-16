@@ -2786,10 +2786,10 @@ jobs:
     name: Verify the installed tarball independently
     # Independent readiness edge: only the verified same-run tar input and its
     # separate protected binding. No DEB/RPM/AppImage, native lane, sibling
-    # consumer or final exact-eight aggregate is a dependency. The shared
-    # anchor keeps the three consumer gates line-for-line identical.
+    # consumer or final exact-eight aggregate is a dependency. Arch and
+    # Flatpak add their own inputs pins gate; all existing conditions stay.
     needs: [linux_tar_input, release_admission]
-    if: &fanout_gate >-
+    if: >-
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
       github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
       github.repository == 'intgral-ai/intcad-client' &&
@@ -2925,13 +2925,40 @@ jobs:
 
   linux_arch:
     name: Produce and verify private Arch
-    needs: [linux_tar_input, release_admission]
-    if: *fanout_gate
+    needs: [linux_tar_input, release_admission, inputs_linux]
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      needs.linux_tar_input.result == 'success' &&
+      needs.release_admission.result == 'success' &&
+      needs.linux_tar_input.outputs.verified == 'true' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.linux_tar_input.outputs.run_id == github.run_id &&
+      needs.linux_tar_input.outputs.run_attempt == github.run_attempt &&
+      needs.linux_tar_input.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.linux_tar_input.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
+      needs.linux_tar_input.outputs.artifact_id != '' &&
+      needs.linux_tar_input.outputs.archive_sha256 != '' &&
+      needs.linux_tar_input.outputs.archive_bytes != '' &&
+      needs.linux_tar_input.outputs.tarball_name != '' &&
+      needs.linux_tar_input.outputs.tarball_sha256 != '' &&
+      needs.linux_tar_input.outputs.tarball_bytes != '' &&
+      needs.linux_tar_input.outputs.handoff_sha256 != '' &&
+      needs.linux_tar_input.outputs.handoff_bytes != '' &&
+      needs.release_admission.outputs.artifact_id != '' &&
+      needs.release_admission.outputs.artifact_digest != '' &&
+      needs.inputs_linux.result == 'success' &&
+      needs.inputs_linux.outputs.pins != ''
     runs-on: ubuntu-22.04
     env: *fanout_inputs
     timeout-minutes: 35
-    environment:
-      name: intcad-linux-tarball-approval
     permissions:
       actions: read
       contents: read
@@ -2963,8 +2990,8 @@ jobs:
         id: kit
         env:
           INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
-          FORMAT_PIN_NAME: INTCAD_LINUX_ARCH_ENVIRONMENT_PIN
-          FORMAT_RUNTIME_PIN: ${{ secrets[env.FORMAT_PIN_NAME] }}
+          FORMAT_INPUT_PINS: ${{ needs.inputs_linux.outputs.pins }}
+          INTCAD_LINUX_TAR_GH_PATH: ${{ steps.provision_gh.outputs.path }}
           FORMAT_ARTIFACT_TOKEN: ${{ github.token }}
         run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/linux_tar_formats.py arch prepare
 
@@ -3001,16 +3028,43 @@ jobs:
 
   linux_flatpak:
     name: Produce and verify private Flatpak
-    needs: [linux_tar_input, release_admission]
-    if: *fanout_gate
+    needs: [linux_tar_input, release_admission, inputs_flatpak]
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      needs.linux_tar_input.result == 'success' &&
+      needs.release_admission.result == 'success' &&
+      needs.linux_tar_input.outputs.verified == 'true' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.linux_tar_input.outputs.run_id == github.run_id &&
+      needs.linux_tar_input.outputs.run_attempt == github.run_attempt &&
+      needs.linux_tar_input.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.linux_tar_input.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
+      needs.linux_tar_input.outputs.artifact_id != '' &&
+      needs.linux_tar_input.outputs.archive_sha256 != '' &&
+      needs.linux_tar_input.outputs.archive_bytes != '' &&
+      needs.linux_tar_input.outputs.tarball_name != '' &&
+      needs.linux_tar_input.outputs.tarball_sha256 != '' &&
+      needs.linux_tar_input.outputs.tarball_bytes != '' &&
+      needs.linux_tar_input.outputs.handoff_sha256 != '' &&
+      needs.linux_tar_input.outputs.handoff_bytes != '' &&
+      needs.release_admission.outputs.artifact_id != '' &&
+      needs.release_admission.outputs.artifact_digest != '' &&
+      needs.inputs_flatpak.result == 'success' &&
+      needs.inputs_flatpak.outputs.pins != ''
     runs-on: ubuntu-22.04
     env: *fanout_inputs
     # produce_flatpak's command limits add up to 33 minutes (build-bundle 900 s,
     # six others 180 s each; linux_tar_formats.py), plus the downloads, the
     # tarball install, the upload and its readback.
     timeout-minutes: 60
-    environment:
-      name: intcad-linux-tarball-approval
     permissions:
       actions: read
       contents: read
@@ -3042,8 +3096,8 @@ jobs:
         id: kit
         env:
           INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
-          FORMAT_PIN_NAME: INTCAD_LINUX_FLATPAK_ENVIRONMENT_PIN
-          FORMAT_RUNTIME_PIN: ${{ secrets[env.FORMAT_PIN_NAME] }}
+          FORMAT_INPUT_PINS: ${{ needs.inputs_flatpak.outputs.pins }}
+          INTCAD_LINUX_TAR_GH_PATH: ${{ steps.provision_gh.outputs.path }}
           FORMAT_ARTIFACT_TOKEN: ${{ github.token }}
         run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/linux_tar_formats.py flatpak prepare
 

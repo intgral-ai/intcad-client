@@ -21,6 +21,7 @@ from zipfile import ZipInfo
 
 import linux_build_payload as payload
 import linux_build_payload_github as bridge
+import package_inputs_workflow as inputs_workflow
 import test_linux_build_payload as fixture
 
 
@@ -747,14 +748,16 @@ class TransportRouteTests(GitHubPayloadTests):
             spawn.assert_not_called()
 
     def test_optional_reader_allows_only_exact_listing_route_and_scoped_zip_limit(self):
+        limit = inputs_workflow.upload_limit("linux")
+        self.assertGreater(limit, bridge.MAX_PAYLOAD_BYTES)
         reader = bridge.make_reader(
             gh_path=self.cli, token=TOKEN, allow_run_artifacts=True,
-            max_zip_bytes=123456)
+            max_zip_bytes=limit)
         listing = f"{PREFIX}runs/1/artifacts?per_page=100&page=1"
         with patch.object(bridge, "_read_cli", return_value=b"{}") as read:
             self.assertEqual(reader.fetch(listing, 4 * 1024 * 1024), b"{}")
             self.assertEqual(read.call_count, 1)
-            for path, limit in (
+            for path, request_limit in (
                 (f"{PREFIX}runs/1/artifacts?per_page=100&page=6",
                  4 * 1024 * 1024),
                 (f"{PREFIX}runs/0/artifacts?per_page=100&page=1",
@@ -762,15 +765,44 @@ class TransportRouteTests(GitHubPayloadTests):
                 (listing, 4 * 1024 * 1024 + 1),
                 (listing, 4 * 1024 * 1024 - 1),
             ):
-                with self.subTest(path=path, limit=limit):
+                with self.subTest(path=path, limit=request_limit):
                     with self.assertRaises(RuntimeError):
-                        reader.fetch(path, limit)
-            reader.download(PREFIX + "artifacts/1/zip", 123456,
+                        reader.fetch(path, request_limit)
+            reader.download(PREFIX + "artifacts/1/zip", limit,
                             io.BytesIO())
             self.assertEqual(read.call_count, 2)
             with self.assertRaises(RuntimeError):
-                reader.download(PREFIX + "artifacts/1/zip", 123457,
+                reader.download(PREFIX + "artifacts/1/zip", limit + 1,
                                 io.BytesIO())
+
+    def test_zip_limit_cannot_rise_without_listing_opt_in_or_outside_shared_limits(self):
+        linux_limit = inputs_workflow.upload_limit("linux")
+        self.assertGreater(linux_limit, bridge.MAX_PAYLOAD_BYTES)
+        with patch.object(bridge.subprocess, "Popen") as spawn:
+            reader = bridge.make_reader(gh_path=self.cli, token=TOKEN)
+            self.assertEqual(reader._max_zip_bytes, bridge.MAX_PAYLOAD_BYTES)
+            bridge.make_reader(
+                gh_path=self.cli, token=TOKEN,
+                max_zip_bytes=bridge.MAX_PAYLOAD_BYTES)
+            for kwargs in (
+                {"max_zip_bytes": bridge.MAX_PAYLOAD_BYTES + 1},
+                {"max_zip_bytes": linux_limit},
+                {"allow_run_artifacts": True,
+                 "max_zip_bytes": bridge.MAX_PAYLOAD_BYTES + 1},
+                {"allow_run_artifacts": True, "max_zip_bytes": linux_limit - 1},
+                {"allow_run_artifacts": True, "max_zip_bytes": 123456},
+                {"allow_run_artifacts": True, "max_zip_bytes": True},
+                {"allow_run_artifacts": "yes", "max_zip_bytes": linux_limit},
+            ):
+                with self.subTest(kwargs=kwargs), self.assertRaisesRegex(
+                        RuntimeError, r"^" + re.escape(bridge._FAILURE) + r"$"):
+                    bridge.make_reader(
+                        gh_path=self.cli, token=TOKEN, **kwargs)
+            for lane in ("linux", "msi", "dmg", "flatpak"):
+                bridge.make_reader(
+                    gh_path=self.cli, token=TOKEN, allow_run_artifacts=True,
+                    max_zip_bytes=inputs_workflow.upload_limit(lane))
+            spawn.assert_not_called()
 
     def test_requires_explicit_existing_executable_and_plain_token(self):
         with patch.object(bridge.subprocess, "Popen") as spawn:
