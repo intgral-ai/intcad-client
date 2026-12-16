@@ -976,6 +976,246 @@ jobs:
           INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
           python3 -B control/.github/release-drafts/linux_tarball_workflow.py policy
 
+  # The built-in agent (design W, sections 2, 3 and 5). These five jobs run
+  # candidate code: the candidate's agent-package.mjs, the npm packages it
+  # installs and its agent-smoke.mjs. Each holds a read of this repository
+  # and nothing else: no secret, no environment, no OIDC identity, no cache
+  # and no artifact read beyond this run's own. What they report is
+  # self-attested. A later control-only job measures every tree again with
+  # agent_tree.load_tree before a package may use it; no packaging lane reads
+  # these jobs yet. They start only in a release run whose versioned
+  # packaging switch is on, so a release run with packaging off spends no
+  # minutes on them.
+  agent_linux:
+    name: Build, check and smoke the Linux agent
+    needs: [admit, release_admission, linux_tar_policy]
+    if: &agent_gate >-
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      needs.admit.result == 'success' &&
+      needs.admit.outputs.source_commit != '' &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
+      needs.linux_tar_policy.result == 'success' &&
+      needs.linux_tar_policy.outputs.enabled == 'true'
+    runs-on: ubuntu-22.04
+    # A local reference run took 269 s for build, check and the 28-case
+    # smoke (the cross-builds 67 to 70 s); a runner is slower, and the
+    # limits inside build_agent add up to 70 minutes.
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    # The identities only locate bytes. The consumer downloads by ID, checks
+    # the digest and measures the tree itself.
+    outputs: &agent_outputs
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+      tree_sha256: ${{ steps.agent.outputs.tree_sha256 }}
+      record_sha256: ${{ steps.agent.outputs.record_sha256 }}
+    env:
+      INTCAD_AGENT_PLATFORM: linux-x64
+    steps:
+      - *control
+      - &agent-source
+        name: Check out the admitted candidate commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.admit.outputs.source_commit }}
+          path: candidate
+          persist-credentials: false
+      # The pinned Node and npm come from the tool lock by digest. The build
+      # runs with a private home, cache and npm configuration, npm lifecycle
+      # scripts off, and no variable of this job.
+      - &agent-build
+        name: Build, check and pack the agent tree
+        id: agent
+        env:
+          INTCAD_AGENT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
+        run: python3 -B control/.github/release-drafts/agent_tree.py build --platform "$INTCAD_AGENT_PLATFORM"
+      # The ZIP is already deflated; the artifact stores it as it is.
+      - &agent-upload
+        name: Upload only the agent tree and its record
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-agent-tree-${{ env.INTCAD_AGENT_PLATFORM }}
+          path: |
+            ${{ runner.temp }}/intcad-agent-tree/agent-tree.zip
+            ${{ runner.temp }}/intcad-agent-tree/agent-record.json
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
+
+  agent_windows:
+    name: Cross-build the Windows agent
+    # Built on Jammy with the pinned Windows Node. VCRUNTIME140.dll is the
+    # tool lock's measured file from Microsoft's package server; no Windows
+    # job exports it.
+    needs: [admit, release_admission, linux_tar_policy]
+    if: *agent_gate
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs: *agent_outputs
+    env:
+      INTCAD_AGENT_PLATFORM: windows-x64
+    steps:
+      - *control
+      - *agent-source
+      - *agent-build
+      - *agent-upload
+
+  agent_macos:
+    name: Cross-build the macOS agent
+    # Built on Jammy with the pinned macOS Node, as the Windows agent is
+    # (owner decision 2026-12-15): macOS minutes go only to the smoke.
+    needs: [admit, release_admission, linux_tar_policy]
+    if: *agent_gate
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs: *agent_outputs
+    env:
+      INTCAD_AGENT_PLATFORM: macos-arm64
+    steps:
+      - *control
+      - *agent-source
+      - *agent-build
+      - *agent-upload
+
+  agent_windows_smoke:
+    name: Smoke the Windows agent and probe its Visual C++ runtime
+    # The exact cross-built tree, with its own node.exe: the candidate's
+    # smoke, then a probe that loads both native modules and passes only if
+    # every Visual C++ runtime library was loaded from the agent folder.
+    needs: [admit, release_admission, agent_windows]
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      needs.admit.result == 'success' &&
+      needs.admit.outputs.source_commit != '' &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
+      needs.agent_windows.result == 'success' &&
+      needs.agent_windows.outputs.artifact_id != '' &&
+      needs.agent_windows.outputs.tree_sha256 != '' &&
+      needs.agent_windows.outputs.record_sha256 != ''
+    runs-on: windows-2025
+    timeout-minutes: 30
+    # The workflow's own read token, for the one artifact route of this run
+    # (the packaging lanes' pattern). No secret and no write scope; rule R's
+    # residual read risk covers it.
+    permissions:
+      actions: read
+      contents: read
+    outputs: &agent_smoke_outputs
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+      tree_sha256: ${{ steps.smoke.outputs.tree_sha256 }}
+      smoke_sha256: ${{ steps.smoke.outputs.smoke_sha256 }}
+    env:
+      INTCAD_AGENT_PLATFORM: windows-x64
+    steps:
+      - *control
+      - *native-source
+      # The upload's own digest is required before the ZIP is opened, and
+      # only the two expected members are written. This step runs the
+      # repository's control code; the download action would extract first
+      # and only warn on a mismatch.
+      - name: Fetch the agent tree by ID and digest
+        env:
+          INTCAD_AGENT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
+          INTCAD_AGENT_ARTIFACT_ID: ${{ needs.agent_windows.outputs.artifact_id }}
+          INTCAD_AGENT_ARTIFACT_SHA256: ${{ needs.agent_windows.outputs.artifact_digest }}
+          INTCAD_AGENT_ARTIFACT_TOKEN: ${{ github.token }}
+        run: python -B control/.github/release-drafts/agent_tree.py fetch --platform "$INTCAD_AGENT_PLATFORM"
+        shell: bash
+      - name: Verify the tree, then smoke it and probe the runtime
+        id: smoke
+        env:
+          INTCAD_AGENT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
+          INTCAD_AGENT_TREE_SHA256: ${{ needs.agent_windows.outputs.tree_sha256 }}
+          INTCAD_AGENT_RECORD_SHA256: ${{ needs.agent_windows.outputs.record_sha256 }}
+        run: python -B control/.github/release-drafts/agent_tree.py smoke --platform "$INTCAD_AGENT_PLATFORM"
+        shell: bash
+      - &agent-smoke-upload
+        name: Upload only the self-attested smoke record
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-agent-smoke-${{ env.INTCAD_AGENT_PLATFORM }}
+          path: ${{ runner.temp }}/intcad-agent-smoke/agent-smoke.json
+          retention-days: 90
+          if-no-files-found: error
+
+  agent_macos_smoke:
+    name: Smoke the macOS agent
+    # The exact cross-built tree, with its own pinned Node, on Apple silicon.
+    needs: [admit, release_admission, agent_macos]
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      needs.admit.result == 'success' &&
+      needs.admit.outputs.source_commit != '' &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
+      needs.agent_macos.result == 'success' &&
+      needs.agent_macos.outputs.artifact_id != '' &&
+      needs.agent_macos.outputs.tree_sha256 != '' &&
+      needs.agent_macos.outputs.record_sha256 != ''
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    outputs: *agent_smoke_outputs
+    env:
+      INTCAD_AGENT_PLATFORM: macos-arm64
+    steps:
+      - *control
+      - *native-source
+      # The upload's own digest is required before the ZIP is opened, and
+      # only the two expected members are written. This step runs the
+      # repository's control code; the download action would extract first
+      # and only warn on a mismatch.
+      - name: Fetch the agent tree by ID and digest
+        env:
+          INTCAD_AGENT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
+          INTCAD_AGENT_ARTIFACT_ID: ${{ needs.agent_macos.outputs.artifact_id }}
+          INTCAD_AGENT_ARTIFACT_SHA256: ${{ needs.agent_macos.outputs.artifact_digest }}
+          INTCAD_AGENT_ARTIFACT_TOKEN: ${{ github.token }}
+        run: python3 -B control/.github/release-drafts/agent_tree.py fetch --platform "$INTCAD_AGENT_PLATFORM"
+      - name: Verify the tree, then smoke it
+        id: smoke
+        env:
+          INTCAD_AGENT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
+          INTCAD_AGENT_TREE_SHA256: ${{ needs.agent_macos.outputs.tree_sha256 }}
+          INTCAD_AGENT_RECORD_SHA256: ${{ needs.agent_macos.outputs.record_sha256 }}
+        run: python3 -B control/.github/release-drafts/agent_tree.py smoke --platform "$INTCAD_AGENT_PLATFORM"
+      - *agent-smoke-upload
+
   linux_tar_input:
     name: Produce and verify the private Linux tarball
     # The tarball is a release format, not part of an ordinary direct dispatch.

@@ -1551,6 +1551,11 @@ class WindowsSmokeTests(Case):
         windows.mkdir(parents=True)
         self.receipt = json.dumps(RECEIPT, indent=2).encode() + b"\n"
         (windows / "vc-runtime-files.json").write_bytes(self.receipt)
+        (windows / "VC-RUNTIME-NOTICE.txt").write_bytes(b"notice")
+        (windows / "VC-RUNTIME-TERMS.txt").write_bytes(b"terms")
+        lock = self.root / "lock.json"
+        lock.write_bytes(lock_bytes([runtime_row()[0]]))
+        self.lock = tools.load_tool_lock(lock)
         self.agent_root = self.root / "agent/mastra-agent"
         for name, raw in {**WINDOWS_AGENT, "vc-runtime-receipt.json": self.receipt}.items():
             path = self.agent_root / name
@@ -1586,7 +1591,7 @@ class WindowsSmokeTests(Case):
 
     def smoke(self, name="work", host=WINDOWS, agent=None):
         return tools.windows_smoke(agent or self.agent, self.source, self.root / name,
-                                   runner=self.runner, host=host)
+                                   tools=self.lock, runner=self.runner, host=host)
 
     def test_smoke_passes_when_the_runtime_loads_from_the_agent_folder(self):
         smoked = self.smoke()
