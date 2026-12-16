@@ -2067,6 +2067,8 @@ mod tests {
     #[derive(Clone, Default)]
     struct BoundedStore {
         entries: Arc<Mutex<BTreeMap<String, String>>>,
+        fail_get: Arc<Mutex<BTreeSet<String>>>,
+        fail_delete: Arc<Mutex<BTreeSet<String>>>,
     }
 
     impl BoundedStore {
@@ -2076,6 +2078,18 @@ mod tests {
 
         fn remove_raw(&self, key: &str) {
             self.entries.lock().unwrap().remove(key);
+        }
+
+        fn fail_get(&self, key: &str) {
+            self.fail_get.lock().unwrap().insert(key.to_owned());
+        }
+
+        fn fail_delete(&self, key: &str) {
+            self.fail_delete.lock().unwrap().insert(key.to_owned());
+        }
+
+        fn allow_delete(&self, key: &str) {
+            self.fail_delete.lock().unwrap().remove(key);
         }
 
         fn keys(&self) -> Vec<String> {
@@ -2107,6 +2121,9 @@ mod tests {
 
     impl CredentialStore for BoundedStore {
         fn get(&self, key: &str) -> Result<Option<String>, CredentialError> {
+            if self.fail_get.lock().map_err(|_| unavailable())?.contains(key) {
+                return Err(unavailable());
+            }
             Ok(self.entries.lock().map_err(|_| unavailable())?.get(key).cloned())
         }
 
@@ -2119,6 +2136,9 @@ mod tests {
         }
 
         fn delete(&mut self, key: &str) -> Result<(), CredentialError> {
+            if self.fail_delete.lock().map_err(|_| unavailable())?.contains(key) {
+                return Err(unavailable());
+            }
             self.entries.lock().map_err(|_| unavailable())?.remove(key);
             Ok(())
         }
@@ -2213,7 +2233,7 @@ mod tests {
         keys.into_iter().map(|(_, key)| key).collect()
     }
 
-    fn still_nameable_keys(store: &BoundedStore) -> BTreeSet<String> {
+    fn still_nameable_keys_excluding(store: &BoundedStore, excluded: &[String]) -> BTreeSet<String> {
         let mut keys = BTreeSet::new();
         if let Some(raw) = store.value(INDEX_KEY) {
             for line in raw.split('\n').filter(|line| !line.is_empty()) {
@@ -2222,7 +2242,7 @@ mod tests {
                 }
             }
         }
-        for key in store.keys().into_iter().filter(|key| key.starts_with(INDEX_CHUNK_PREFIX)) {
+        for key in store.keys().into_iter().filter(|key| key.starts_with(INDEX_CHUNK_PREFIX) && !excluded.contains(key)) {
             let Some(raw) = store.value(&key) else { continue };
             if raw.is_empty() || raw.len() > MAX_INDEX_CHUNK_BYTES || has_control(&raw) || !raw.is_ascii() {
                 continue;
@@ -2234,6 +2254,10 @@ mod tests {
             }
         }
         keys
+    }
+
+    fn still_nameable_keys(store: &BoundedStore) -> BTreeSet<String> {
+        still_nameable_keys_excluding(store, &[])
     }
 
     fn assert_use_fails_closed(store: &BoundedStore) {
@@ -2614,5 +2638,115 @@ mod tests {
         assert!(CredentialHandoff::installation_credential(&mut session, "installation_oversized", Secret::new(too_long)).is_err());
         assert!(store.index_snapshot() == before, "an oversized value must be refused before touching the index");
         assert!(session.authenticated_scope().is_some());
+    }
+
+    #[test]
+    fn middle_unreadable_chunk_still_deletes_later_chunks_and_credentials() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let chunks = chunk_keys(&store);
+        assert!(chunks.len() > 3);
+        let unreadable = chunks[chunks.len() / 2].clone();
+        let readable_named = still_nameable_keys_excluding(&store, std::slice::from_ref(&unreadable));
+        store.fail_get(&unreadable);
+
+        let mut restarted = CredentialSession::new(Box::new(store.clone()));
+        restarted.sign_out().unwrap();
+        assert_fixed_cleared(&store);
+        assert!(store.index_keys().is_empty(), "every index entry must be removed");
+        assert!(store.value(&unreadable).is_none(), "the unreadable chunk must be deleted");
+        for key in &readable_named {
+            assert!(store.value(key).is_none(), "a credential named by a later readable chunk remains");
+        }
+    }
+
+    #[test]
+    fn unreadable_head_with_gap_deletes_all_chunks_and_credentials() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let chunks = chunk_keys(&store);
+        assert!(chunks.len() > 3);
+        for key in chunks.iter().skip(4) {
+            store.remove_raw(key);
+        }
+        store.remove_raw(&chunks[1]);
+        let remaining = chunk_keys(&store);
+        assert!(remaining.len() == 3, "chunk 0, 2 and 3 must remain");
+        let named = still_nameable_keys(&store);
+        assert!(!named.is_empty());
+        store.fail_get(INDEX_HEAD_KEY);
+
+        let mut restarted = CredentialSession::new(Box::new(store.clone()));
+        restarted.sign_out().unwrap();
+        assert_fixed_cleared(&store);
+        assert!(store.index_keys().is_empty(), "all chunks and the head must be removed");
+        for key in &remaining {
+            assert!(store.value(key).is_none());
+        }
+        for key in &named {
+            assert!(store.value(key).is_none(), "a credential named after a gap remains");
+        }
+    }
+
+    #[test]
+    fn delete_error_continues_wipe_and_retry_finishes_clean() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let named = still_nameable_keys(&store);
+        let failed_key = named.iter().find(|key| key.starts_with("scope/")).cloned().unwrap();
+        store.fail_delete(&failed_key);
+
+        let mut first = CredentialSession::new(Box::new(store.clone()));
+        assert!(first.sign_out().is_err(), "the wipe must report the failed removal");
+        assert!(store.value(&failed_key).is_some(), "the failed credential remains");
+        for key in &named {
+            if key != &failed_key {
+                assert!(store.value(key).is_none(), "the rest of the credentials must still be removed");
+            }
+        }
+
+        store.allow_delete(&failed_key);
+        let mut second = CredentialSession::new(Box::new(store.clone()));
+        second.sign_out().unwrap();
+        assert_fixed_cleared(&store);
+        assert!(store.value(&failed_key).is_none(), "the retry must remove the failed credential");
+        assert!(store.index_keys().is_empty(), "the retry must remove every index entry");
+        for key in &named {
+            assert!(store.value(key).is_none());
+        }
+    }
+
+    #[test]
+    fn lenient_cleanup_rejects_keys_outside_the_credential_index_namespace() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let chunks = chunk_keys(&store);
+        let last = chunks.last().unwrap().clone();
+        let raw = store.value(&last).unwrap();
+        let valid_key = raw.split(INDEX_SEPARATOR).next().unwrap().to_owned();
+        let planted = format!("{valid_key},identity/session/1/access,mastra/plugin/key,auth/../escape,scope/{:064x}/operation/op_ok_00000001/proof", 77u8);
+        store.insert_raw(&last, &planted);
+        store.insert_raw("identity/session/1/access", "identity_value");
+        store.insert_raw("mastra/plugin/key", "mastra_value");
+        store.insert_raw("auth/../escape", "escape_value");
+        let legacy_valid = format!("scope/{:064x}/operation/op_legacy_ns_0001/proof", 88u8);
+        store.insert_raw(&legacy_valid, "legacy_ns_value");
+        store.insert_raw(INDEX_KEY, &format!("{legacy_valid}\nidentity/session/1/access\nmastra/plugin/key\nauth/../escape"));
+        let new_valid = format!("scope/{:064x}/operation/op_ok_00000001/proof", 77u8);
+        store.insert_raw(&new_valid, "valid_chunk_value");
+
+        let mut restarted = CredentialSession::new(Box::new(store.clone()));
+        restarted.sign_out().unwrap();
+        assert!(store.value(&valid_key).is_none(), "a valid key in the chunk must be removed");
+        assert!(store.value(&new_valid).is_none(), "a valid key in the chunk must be removed");
+        assert!(store.value(&legacy_valid).is_none(), "a valid key in the legacy value must be removed");
+        assert!(store.value("identity/session/1/access").is_some(), "an identity key must not be deleted");
+        assert!(store.value("mastra/plugin/key").is_some(), "a mastra key must not be deleted");
+        assert!(store.value("auth/../escape").is_some(), "a key outside the alphabet must not be deleted");
+        assert!(store.index_keys().is_empty());
     }
 }
