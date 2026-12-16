@@ -10859,3 +10859,177 @@ fn a_long_assistant_label_is_cut_to_a_valid_one() {
     assert!(!label.contains(':') && !label.chars().any(char::is_control), "{label:?}");
     assert!(!label.trim().is_empty());
 }
+
+/// Wait for the prompt at `index` in the record, and return the cadTurn it carries.
+#[cfg(unix)]
+fn plan_turn(usable: &mut Goal, record: &std::path::Path, index: usize) -> String {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        let lines = chat_lines(record);
+        if let Some(turn) = lines.iter().filter(|line| line["method"] == "session/prompt").nth(index)
+            .and_then(|prompt| prompt["params"]["_meta"]["intcad"]["cadTurn"].as_str())
+        {
+            return turn.to_owned();
+        }
+        assert!(Instant::now() < deadline, "the prompt never appeared in the record");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Drive the packaged turn until the callback `id` of `turn` (the prompt's cadTurn) answered.
+#[cfg(unix)]
+fn settle_plan_call(usable: &mut Goal, record: &std::path::Path, id: u64, turn: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        if let Some(handle) = ui::agent_chat::test_pump_in_app_tools(&mut usable.app) {
+            ui::agent_chat::approve(&mut usable.app, handle, true);
+        }
+        let lines = chat_lines(record);
+        if let Some(callback) = lines.iter().find(|line| {
+            line["method"] == "_intcad/cad/tool" && line["id"] == id && line["params"]["turn"] == turn
+        })
+            && let Some(reply) = packaged_reply_for(&lines, callback)
+        {
+            return reply;
+        }
+        assert!(Instant::now() < deadline, "the planned call {id} never answered");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_person_edit_then_a_read_only_inspection_does_not_move_the_pin() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
+        (600, "execute", json!({"command":"inspect.measure","params":{}})),
+        (400, "work_item_save", json!({})),
+    ]);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    bind_window_goal_on_copy(&mut usable);
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Look, then save".into());
+    // The person edits before the agent's read-only inspection arrives.
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+    let turn = plan_turn(&mut usable, &record, 0);
+    let refused = settle_plan_call(&mut usable, &record, 902, &turn);
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_CHANGED",
+        "a read-only inspection never adopts the person's revision: {refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the refused save wrote nothing");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_refused_save_stays_refused_after_a_ui_poll_and_a_retry() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
+        (500, "work_item_save", json!({})),
+        (1500, "work_item_save", json!({})),
+    ]);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    bind_window_goal_on_copy(&mut usable);
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Save it twice".into());
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+    let turn = plan_turn(&mut usable, &record, 0);
+    let first = settle_plan_call(&mut usable, &record, 901, &turn);
+    assert_eq!(first["result"]["structuredContent"]["errorDetails"]["code"], "WORK_CHANGED", "{first}");
+    // The window polls its design and its inbox between the two saves.
+    for _ in 0..30 {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let retry = settle_plan_call(&mut usable, &record, 902, &turn);
+    assert_eq!(retry["result"]["structuredContent"]["errorDetails"]["code"], "WORK_CHANGED",
+        "a same-turn retry after a refusal still refuses: {retry}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "neither save wrote anything");
+}
+
+#[test]
+#[cfg(unix)]
+fn the_assistants_own_edits_with_one_failure_then_save_are_recorded() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
+        (200, "execute", json!({"command":"solid.sphere","params":{"diameter":2}})),
+        (100, "execute", json!({"command":"solid.nonexistent","params":{}})),
+        (100, "execute", json!({"command":"solid.box","params":{"length":3,"width":4,"height":5}})),
+        (300, "work_item_save", json!({})),
+    ]);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    bind_window_goal_on_copy(&mut usable);
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let before = usable.git.resolve("refs/heads/task/goal").unwrap();
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Build two shapes, then save".into());
+    let turn = plan_turn(&mut usable, &record, 0);
+    let saved = settle_plan_call(&mut usable, &record, 904, &turn);
+    assert_ne!(saved["result"]["isError"], true, "the agent's own edits then a save are admitted: {saved}");
+    assert_eq!(saved["result"]["structuredContent"]["result"]["status"], "recorded", "{saved}");
+    assert_ne!(usable.git.resolve("refs/heads/task/goal").unwrap(), before, "the save recorded the agent's design");
+    let tip = usable.git.resolve("refs/heads/task/goal").unwrap();
+    let message = usable.git.text(&["show", "-s", "--format=%B", &tip]).unwrap();
+    let actor = intcad_project::work_items::actor::actor_of_commit(&message).unwrap();
+    assert_eq!(actor.agent.as_deref(), Some("fixture-agent"), "{message}");
+}
+
+#[test]
+#[cfg(unix)]
+fn the_next_turn_re_pins_after_a_persons_edit() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
+        (700, "work_item_save", json!({})),
+    ]);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    bind_window_goal_on_copy(&mut usable);
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Save where it is".into());
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+    let turn_one = plan_turn(&mut usable, &record, 0);
+    let refused = settle_plan_call(&mut usable, &record, 901, &turn_one);
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_CHANGED", "{refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the first turn's save wrote nothing");
+    // A new turn starts on the design as it is now, so its save records the agent's own design.
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Now save it".into());
+    let turn_two = plan_turn(&mut usable, &record, 1);
+    let saved = settle_plan_call(&mut usable, &record, 1001, &turn_two);
+    assert_ne!(saved["result"]["isError"], true, "the next turn's save is admitted: {saved}");
+    assert_eq!(saved["result"]["structuredContent"]["result"]["status"], "recorded", "{saved}");
+    assert_ne!(usable.git.text(&["show-ref"]).unwrap(), before, "the next turn recorded");
+}

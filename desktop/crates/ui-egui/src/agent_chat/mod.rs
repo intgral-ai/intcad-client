@@ -3823,6 +3823,18 @@ pub fn test_install_packaged_chat_pair(
     record
 }
 
+/// Install a packaged Assistant that follows a scripted plan of tool calls in one turn.
+#[cfg(all(unix, feature = "test-support"))]
+#[doc(hidden)]
+pub fn test_install_packaged_chat_plan(
+    app: &mut SolveApp, ctx: &egui::Context, calls: &[(u64, &str, Value)],
+) -> std::path::PathBuf {
+    let (record, tools, wake) = packaged_chat_parts(app, ctx);
+    let backend = acp_client::test_packaged_chat_plan(&record, tools, wake, calls);
+    install_test_backend(app, Box::new(backend));
+    record
+}
+
 /// Install a packaged Assistant whose agent asks to save the Work Items design after a pause.
 #[cfg(all(unix, feature = "test-support"))]
 #[doc(hidden)]

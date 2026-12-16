@@ -1882,6 +1882,84 @@ awk -v rec="$rec" '
     backend
 }
 
+/// A packaged Assistant that follows a scripted plan in one turn: each entry waits its delay,
+/// then sends one `_intcad/cad/tool` callback, in order. Every line either side sends is recorded.
+#[cfg(all(unix, feature = "test-support"))]
+pub(super) fn test_packaged_chat_plan(
+    record: &std::path::Path, tools: Sender<crate::ControlRequest>, wake: Arc<dyn Fn() + Send + Sync>,
+    calls: &[(u64, &str, Value)],
+) -> AcpBackend {
+    let mut script = String::from(
+        r#"
+rec="$1"
+: > "$rec"
+awk -v rec="$rec" '
+{ print $0 >> rec; fflush(rec)
+  if (waiting > 0 && index($0, "\"id\":" waiting) > 0 && ($0 ~ /"result"/ || $0 ~ /"error"/)) {
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"stopReason\":\"end_turn\"}}", promptid)
+    print out; print out >> rec; fflush(); fflush(rec)
+    waiting = 0
+    next
+  }
+  if ($0 ~ /"method":"initialize"/) {
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"agentInfo\":{\"name\":\"fake\"}}}", id)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/new"/) {
+    sessions++
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"s%d\"}}", id, sessions)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/prompt"/) {
+    match($0, /"sessionId":"[^"]*"/); session = substr($0, RSTART + 13, RLENGTH - 14)
+    match($0, /"cadTurn":"[^"]*"/); turn = substr($0, RSTART + 11, RLENGTH - 12)
+    match($0, /"id":[0-9]+/); promptid = substr($0, RSTART + 5, RLENGTH - 5)
+    base = prompts++ * 100
+"#,
+    );
+    for (index, (delay, name, arguments)) in calls.iter().enumerate() {
+        let id = 900 + index + 1;
+        let args = arguments.to_string().replace('"', "\\\"");
+        script.push_str(&format!(
+            "    system(\"sleep {}\")\n    out = \"{{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":\" (base + {id}) \",\\\"method\\\":\\\"_intcad/cad/tool\\\",\\\"params\\\":{{\\\"sessionId\\\":\\\"\" session \"\\\",\\\"turn\\\":\\\"\" turn \"\\\",\\\"name\\\":\\\"{name}\\\",\\\"arguments\\\":{args}}}}}\"\n    print out; print out >> rec; fflush(); fflush(rec)\n",
+            f64::from(*delay as u32) / 1000.0
+        ));
+    }
+    script.push_str(&format!("    waiting = base + {}\n", 900 + calls.len()));
+    script.push_str("    next\n  }\n}'\n");
+    let argv = [
+        "sh".to_string(), "-c".to_string(), script, "sh".to_string(),
+        record.to_string_lossy().into_owned(),
+    ];
+    let ctx = StartContext { cwd: std::env::temp_dir(), bridge: None, tools: None, wake: Box::new(|| {}) };
+    let mut backend = AcpBackend::spawn(&argv, ctx, &[], ENV_REMOVE, true).expect("the scripted agent starts");
+    backend.cad = Some(PackagedCad {
+        tools,
+        wake,
+        document: None,
+        turn_pin: Arc::new(std::sync::Mutex::new(None)),
+        ours_pending: false,
+        next_active: None,
+        next_check: None,
+        next_ready: None,
+        next_expected: None,
+        next_account: None,
+        next_expected_account: None,
+        turn: None,
+        reply: None,
+        waiting: Default::default(),
+        stale: Vec::new(),
+        last_effect: false,
+        work_tools_offered: None,
+        pending_work_tools: HashMap::new(),
+    });
+    backend
+}
+
 /// Test connection: start the agent, say hello, open a session without tools, end it. What it
 /// answered (its name and version), or what went wrong (it isn't signed in, it didn't answer).
 pub fn test_agent(argv: &[String], cwd: &std::path::Path) -> Result<String, TestError> {
