@@ -19,6 +19,7 @@ from pathlib import Path
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -28,6 +29,12 @@ import linux_build_payload as payload
 import package_inputs
 import release_admission
 import test_linux_build_payload as linux_fixture
+
+SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
+if SCRIPTS not in sys.path:
+    sys.path.append(SCRIPTS)
+import build_info_fixture as info  # noqa: E402
+import build_info_record as build_info_reader  # noqa: E402
 
 
 REPOSITORY_ID = payload.REPOSITORY_ID
@@ -193,6 +200,8 @@ class ReleaseFixture(unittest.TestCase):
         self.control.mkdir()
         self.good_qualification = b'{"fixture":"desktop build qualification"}\n'
         self.good_contract = b'{"fixture":"client release formats"}\n'
+        self.good_account = Path(__file__).with_name(
+            "production_account_config.json").read_bytes()
         self.good_policy = self.policy_text().encode()
         self.good_approvals = {
             "schemaVersion": 1,
@@ -213,6 +222,8 @@ class ReleaseFixture(unittest.TestCase):
             package_inputs.CONTROL_QUALIFICATION: self.good_qualification,
             package_inputs.CONTROL_APPROVALS: encode(self.good_approvals),
             package_inputs.CONTROL_CONTRACT: self.good_contract,
+            Path(".github/release-drafts/production_account_config.json"):
+                self.good_account,
         }
         files.update(self.control_writes)
         for relative in self.control_removed:
@@ -1273,6 +1284,647 @@ class ReadCandidateTests(ReleaseFixture):
         (destination / "desktop/deep").symlink_to(moved)
         with self.assertRaisesRegex(package_inputs.Refused, "outside"):
             package_inputs.read_candidate_file(candidate, "desktop/deep/er/file", 64)
+
+
+
+class SameRunFixture(ReleaseFixture):
+    """One in-progress protected release run whose payloads carry real build-info."""
+
+    def setUp(self):
+        self._counter = 0
+        super().setUp()
+
+    def build(self):
+        super().build()
+        self.epoch = int(git(self.source, "show", "-s", "--format=%ct", "HEAD"))
+        self.epoch_text = str(self.epoch)
+        self.record_bytes = info.record(
+            version=payload.PRODUCT_VERSION, commit=self.source_revision,
+            date=build_info_reader.utc_date(self.epoch),
+            account=info.PRODUCTION_ACCOUNT_DIGEST,
+        )
+        self.binaries = {
+            "intcad": info.elf(self.record_bytes,
+                               filler=b"synthetic intcad desktop bytes\n"),
+            "intcad-cli": b"synthetic intcad cli bytes\n",
+        }
+        self.inventory_document = linux_fixture.base_inventory(
+            run_id=RUN_ID, run_attempt=1, workflow_sha=self.head_sha,
+            engine=ENGINE_REVISION, source=self.source_revision,
+        )
+        self.inventory_document["candidate"] = {
+            "ref": SOURCE_REF, "commit": self.source_revision,
+            "tree": self.source_tree, "lock_sha256": self.lock_sha256,
+        }
+        self.inventory_document["build"]["release"] = (
+            linux_fixture.release_evidence(self.source_revision, self.epoch))
+        self._refresh_linux()
+        self.native_members = {
+            "msi": {
+                "intcad.exe": info.pe(self.record_bytes),
+                "intcad-cli.exe": info.pe(),
+            },
+            "dmg": {
+                "intcad": info.macho(self.record_bytes),
+                "intcad-cli": b"\xcf\xfa\xed\xfe synthetic macOS cli bytes\n",
+            },
+        }
+        self._refresh_native()
+        self.run["status"] = "in_progress"
+        self.locators = self.make_locators()
+
+    def _refresh_linux(self):
+        for name, content in self.binaries.items():
+            row = self.inventory_document["binaries"][name]
+            row["sha256"] = hashlib.sha256(content).hexdigest()
+            row["bytes"] = len(content)
+        self.inventory_raw = linux_fixture.encode(self.inventory_document)
+        self.linux_archive = self.linux_zip()
+        if hasattr(self, "records"):
+            receipt_archive = archive({"receipt.json": encode(self.linux_receipt())})
+            self.replace(LINUX_NAME, LINUX_ARTIFACT, self.linux_archive)
+            self.replace(LINUX_RECEIPT_NAME, LINUX_RECEIPT_ARTIFACT,
+                         receipt_archive)
+
+    def _refresh_native(self):
+        self.native_pins = {
+            kind: {
+                name: {"sha256": sha(content), "bytes": len(content)}
+                for name, content in members.items()
+            }
+            for kind, members in self.native_members.items()
+        }
+        self.native_archives = {
+            kind: archive(members)
+            for kind, members in self.native_members.items()
+        }
+        self.native_receipts = {}
+        self.native_receipt_archives = {}
+        for kind in self.native_members:
+            receipt = self.native_receipt(kind)
+            receipt["release"] = linux_fixture.release_evidence(
+                self.source_revision, self.epoch)
+            raw = encode(receipt)
+            self.native_receipts[kind] = raw
+            self.native_receipt_archives[kind] = archive({"receipt.json": raw})
+        if hasattr(self, "records"):
+            names = {
+                "msi": (MSI_PAYLOAD_NAME, MSI_PAYLOAD_ARTIFACT,
+                        MSI_RECEIPT_NAME, MSI_RECEIPT_ARTIFACT),
+                "dmg": (DMG_PAYLOAD_NAME, DMG_PAYLOAD_ARTIFACT,
+                        DMG_RECEIPT_NAME, DMG_RECEIPT_ARTIFACT),
+            }
+            for kind, (payload_name, payload_id, receipt_name, receipt_id) in names.items():
+                self.replace(payload_name, payload_id, self.native_archives[kind])
+                self.replace(receipt_name, receipt_id,
+                             self.native_receipt_archives[kind])
+
+    def make_locators(self):
+        common = {
+            "engine_revision": self.admission["engineRevision"],
+            "source_revision": self.admission["source"]["revision"],
+            "source_tree": self.admission["source"]["tree"],
+            "lock_sha256": self.admission["source"]["lockSha256"],
+            "workflow_sha": self.head_sha,
+            "run_id": str(RUN_ID),
+            "run_attempt": "1",
+        }
+        admission = {
+            "approved": "true",
+            "artifact_id": str(ADMISSION_ARTIFACT),
+            "artifact_digest": self.records[ADMISSION_NAME]["digest"].removeprefix(
+                "sha256:"),
+            "binding_sha256": self.admission["bindingSha256"],
+            "qualification_sha256": self.admission["qualificationSha256"],
+            "version": self.binding["version"],
+            "source_date_epoch": self.epoch_text,
+            **common,
+        }
+        linux = {
+            "verified": "true",
+            "artifact_id": str(LINUX_ARTIFACT),
+            "archive_sha256": sha(self.linux_archive),
+            "archive_bytes": str(len(self.linux_archive)),
+            "inventory_sha256": sha(self.inventory_raw),
+            "inventory_bytes": str(len(self.inventory_raw)),
+            "intcad_sha256": sha(self.binaries["intcad"]),
+            "intcad_bytes": str(len(self.binaries["intcad"])),
+            "intcad_cli_sha256": sha(self.binaries["intcad-cli"]),
+            "intcad_cli_bytes": str(len(self.binaries["intcad-cli"])),
+            "binding_sha256": self.admission["bindingSha256"],
+            "qualification_sha256": self.admission["qualificationSha256"],
+            **common,
+        }
+        return {
+            "admission": admission,
+            "linux": linux,
+            "msi": self._native_locators("msi", MSI_PAYLOAD_ARTIFACT),
+            "dmg": self._native_locators("dmg", DMG_PAYLOAD_ARTIFACT),
+        }
+
+    def _native_locators(self, kind, payload_id):
+        return {
+            "package_payload_id": str(payload_id),
+            "package_payload_sha256": sha(self.native_archives[kind]),
+            "package_binary_pins": json.dumps(
+                self.native_pins[kind], sort_keys=True, separators=(",", ":")),
+            "cache_handoff": "",
+        }
+
+    def locators_for(self, lane):
+        return {
+            "admission": deepcopy(self.locators["admission"]),
+            lane: deepcopy(self.locators[lane]),
+        }
+
+    def load_inputs(self, lane, *, locators=None, routes=None, now=NOW,
+                    trusted_control_sha=None, work=None, **kwargs):
+        if work is None:
+            self._counter += 1
+            work = self.directory / f"inputs-{lane}-{self._counter}"
+        self.reader = FakeReader(self.routes() if routes is None else routes)
+        return package_inputs.load_inputs(
+            RUN_ID, self.reader, work, control=self.control,
+            trusted_control_sha=self.head_sha if trusted_control_sha is None
+            else trusted_control_sha,
+            lane=lane,
+            locators=self.locators_for(lane) if locators is None else locators,
+            now=now, **kwargs,
+        )
+
+    def replace_linux_program(self, content):
+        self.binaries = self.binaries | {"intcad": content}
+        self._refresh_linux()
+        self.locators = self.make_locators()
+
+    def replace_native_member(self, kind, name, content):
+        self.native_members[kind] = self.native_members[kind] | {name: content}
+        self._refresh_native()
+        self.locators = self.make_locators()
+
+    def replace_native_program(self, kind, content):
+        program = "intcad.exe" if kind == "msi" else "intcad"
+        self.replace_native_member(kind, program, content)
+
+    def replace_native_receipt(self, kind, receipt):
+        raw = encode(receipt)
+        self.native_receipts[kind] = raw
+        archive_bytes = archive({"receipt.json": raw})
+        self.native_receipt_archives[kind] = archive_bytes
+        names = {
+            "msi": (MSI_RECEIPT_NAME, MSI_RECEIPT_ARTIFACT),
+            "dmg": (DMG_RECEIPT_NAME, DMG_RECEIPT_ARTIFACT),
+        }
+        name, artifact_id = names[kind]
+        self.replace(name, artifact_id, archive_bytes)
+
+    def mutate_receipt(self, kind):
+        if kind == "linux":
+            receipt = self.linux_receipt()
+        else:
+            receipt = self.native_receipt(kind)
+            receipt["release"] = linux_fixture.release_evidence(
+                self.source_revision, self.epoch)
+        return receipt
+
+
+class LoadInputsTests(SameRunFixture):
+    def test_linux_inputs_load_independently_without_other_lanes_or_gate(self):
+        for job in self.jobs:
+            if job["name"] in (CALLER + "windows", CALLER + "macos"):
+                job["status"] = "in_progress"
+                job["conclusion"] = None
+        routes = self.routes()
+        del routes[f"{self.prefix()}/runs/{RUN_ID}/pending_deployments"]
+        result = self.load_inputs("linux", routes=routes, work=self.work)
+        self.assertIsInstance(result, package_inputs.LinuxInputs)
+        shared = result.shared
+        self.assertEqual(shared.run_id, RUN_ID)
+        self.assertEqual(shared.run_attempt, 1)
+        self.assertEqual(shared.workflow_sha, self.head_sha)
+        self.assertEqual(shared.created_at, "2026-12-14T09:00:00Z")
+        self.assertEqual(shared.binding, self.binding)
+        self.assertEqual(shared.binding_sha256, sha(self.binding_raw))
+        self.assertEqual(shared.admission, self.admission)
+        self.assertEqual(shared.version, payload.PRODUCT_VERSION)
+        self.assertEqual(shared.source_date_epoch, self.epoch_text)
+        self.assertEqual(shared.admission_artifact.name, ADMISSION_NAME)
+        self.assertEqual(shared.admission_artifact.artifact_id, ADMISSION_ARTIFACT)
+        self.assertEqual(shared.admission_artifact.digest,
+                         self.records[ADMISSION_NAME]["digest"])
+        self.assertEqual(result.payload, self.work / "linux-payload.zip")
+        self.assertEqual(result.payload.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(result.payload.read_bytes(), self.linux_archive)
+        self.assertEqual(result.facts, {
+            "schemaVersion": 1, "kind": payload.PAYLOAD_KIND,
+            "repositoryId": REPOSITORY_ID, "runId": RUN_ID, "runAttempt": 1,
+            "workflowSha": self.head_sha, "engineRevision": ENGINE_REVISION,
+            "artifactId": LINUX_ARTIFACT, "artifactName": payload.ARTIFACT_NAME,
+            "archiveSha256": sha(self.linux_archive),
+            "archiveBytes": len(self.linux_archive),
+            "inventorySha256": sha(self.inventory_raw),
+            "inventoryBytes": len(self.inventory_raw),
+            "sourceRevision": self.source_revision,
+            "sourceTree": self.source_tree,
+            "lockSha256": "sha256:" + self.lock_sha256,
+            "target": payload.TARGET,
+            "binaries": {
+                name: {"sha256": sha(content), "bytes": len(content)}
+                for name, content in self.binaries.items()
+            },
+        })
+        self.assertEqual([row["slice"] for row in result.build_info], ["elf"])
+        self.assertEqual(result.receipt.name, LINUX_RECEIPT_NAME)
+        self.assertEqual(result.receipt.artifact_id, LINUX_RECEIPT_ARTIFACT)
+        self.assertEqual(result.receipt.digest,
+                         self.records[LINUX_RECEIPT_NAME]["digest"])
+
+    def test_msi_inputs_load_independently(self):
+        for job in self.jobs:
+            if job["name"] in (CALLER + "build",
+                               CALLER + "Verify the one Linux build payload",
+                               CALLER + "macos"):
+                job["status"] = "in_progress"
+                job["conclusion"] = None
+        result = self.load_inputs("msi", work=self.work)
+        self.assertIsInstance(result, package_inputs.NativeInputs)
+        self.assertEqual(result.kind, "msi")
+        self.assertEqual(result.shared.binding, self.binding)
+        self.assertEqual(result.payload.read_bytes(), self.native_archives["msi"])
+        self.assertEqual(result.payload.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(result.facts, self.native_pins["msi"])
+        self.assertEqual([row["slice"] for row in result.build_info], ["pe"])
+        self.assertEqual(result.receipt.name, MSI_RECEIPT_NAME)
+        self.assertEqual(result.receipt.artifact_id, MSI_RECEIPT_ARTIFACT)
+        self.assertEqual(result.receipt.digest,
+                         self.records[MSI_RECEIPT_NAME]["digest"])
+
+    def test_dmg_inputs_load_independently(self):
+        for job in self.jobs:
+            if job["name"] in (CALLER + "build",
+                               CALLER + "Verify the one Linux build payload",
+                               CALLER + "windows"):
+                job["status"] = "in_progress"
+                job["conclusion"] = None
+        result = self.load_inputs("dmg", work=self.work)
+        self.assertIsInstance(result, package_inputs.NativeInputs)
+        self.assertEqual(result.kind, "dmg")
+        self.assertEqual(result.shared.admission, self.admission)
+        self.assertEqual(result.payload.read_bytes(), self.native_archives["dmg"])
+        self.assertEqual(result.facts, self.native_pins["dmg"])
+        self.assertEqual([row["slice"] for row in result.build_info], ["macho"])
+        self.assertEqual(result.receipt.name, DMG_RECEIPT_NAME)
+        self.assertEqual(result.receipt.artifact_id, DMG_RECEIPT_ARTIFACT)
+        self.assertEqual(result.receipt.digest,
+                         self.records[DMG_RECEIPT_NAME]["digest"])
+
+    def test_dmg_universal_program_checks_every_architecture_slice(self):
+        slices = info.fat(
+            (info.CPU_X86_64, info.macho(self.record_bytes,
+                                          cputype=info.CPU_X86_64)),
+            (info.CPU_ARM64, info.macho(self.record_bytes)),
+        )
+        self.replace_native_program("dmg", slices)
+        result = self.load_inputs("dmg")
+        self.assertEqual([row["slice"] for row in result.build_info],
+                         ["x86_64", "arm64"])
+
+    def test_wrong_run_and_attempt_are_refused(self):
+        cases = (
+            ("run id", lambda: self.run.update(id=RUN_ID + 1)),
+            ("second attempt", lambda: self.run.update(run_attempt=2)),
+            ("release path", lambda: self.run.update(
+                path=".github/workflows/desktop-build.yml")),
+            ("branch", lambda: self.run.update(head_branch="release/other")),
+            ("actor", lambda: self.run["actor"].update(id=1)),
+            ("completed run", lambda: self.run.update(
+                status="completed", conclusion="success")),
+            ("failed run", lambda: self.run.update(
+                status="completed", conclusion="failure")),
+        )
+        for label, mutate in cases:
+            with self.subTest(label=label):
+                self.setUp()
+                mutate()
+                with self.refusal():
+                    self.load_inputs("linux")
+
+    def test_admission_output_run_and_attempt_must_match(self):
+        for field, value in (("run_id", str(RUN_ID + 1)),
+                             ("run_attempt", "2"),
+                             ("approved", "false")):
+            with self.subTest(field=field):
+                self.setUp()
+                locators = self.locators_for("linux")
+                locators["admission"][field] = value
+                with self.refusal():
+                    self.load_inputs("linux", locators=locators)
+
+    def test_changed_or_failed_run_at_the_end_is_refused(self):
+        run_route = f"{self.prefix()}/runs/{RUN_ID}"
+        for label, changed in (
+            ("completed", self.run | {"status": "completed",
+                                       "conclusion": "success"}),
+            ("failed", self.run | {"status": "completed",
+                                    "conclusion": "failure"}),
+            ("attempt", self.run | {"run_attempt": 2}),
+            ("head", self.run | {"head_sha": "f" * 40}),
+        ):
+            with self.subTest(label=label):
+                self.setUp()
+                routes = self.routes()
+                routes[run_route] = [encode(self.run), encode(changed)]
+                with self.refusal():
+                    self.load_inputs("linux", routes=routes)
+
+    def test_upstream_artifact_id_and_digest_must_match_github_metadata(self):
+        cases = (
+            ("linux", "admission", "artifact_id", str(ADMISSION_ARTIFACT + 1)),
+            ("linux", "admission", "artifact_digest", "0" * 64),
+            ("linux", "linux", "artifact_id", str(LINUX_ARTIFACT + 1)),
+            ("linux", "linux", "archive_sha256", sha(b"wrong archive")),
+            ("msi", "msi", "package_payload_id", str(MSI_PAYLOAD_ARTIFACT + 1)),
+            ("msi", "msi", "package_payload_sha256", sha(b"wrong archive")),
+            ("dmg", "dmg", "package_payload_id", str(DMG_PAYLOAD_ARTIFACT + 1)),
+            ("dmg", "dmg", "package_payload_sha256", sha(b"wrong archive")),
+        )
+        for lane, section, field, value in cases:
+            with self.subTest(lane=lane, field=field):
+                self.setUp()
+                locators = self.locators_for(lane)
+                locators[section][field] = value
+                with self.refusal():
+                    self.load_inputs(lane, locators=locators)
+
+    def test_by_id_metadata_and_downloaded_bytes_are_checked(self):
+        self.metadata_overrides[LINUX_NAME] = deepcopy(
+            self.records[LINUX_NAME]) | {"id": LINUX_ARTIFACT + 1}
+        with self.refusal():
+            self.load_inputs("linux")
+        self.setUp()
+        self.metadata_overrides[MSI_PAYLOAD_NAME] = deepcopy(
+            self.records[MSI_PAYLOAD_NAME]) | {"digest": sha(b"other")}
+        with self.refusal():
+            self.load_inputs("msi")
+        self.setUp()
+        self.blobs[DMG_PAYLOAD_NAME] = archive({
+            "intcad": b"other bytes", "intcad-cli": b"other cli",
+        })
+        with self.assertRaisesRegex(package_inputs.Refused, "mismatch"):
+            self.load_inputs("dmg")
+
+    def test_duplicate_or_missing_or_expired_artifact_is_refused(self):
+        duplicate = self.record(MSI_RECEIPT_ARTIFACT + 1, MSI_RECEIPT_NAME,
+                                self.native_receipt_archives["msi"])
+        self.records["duplicate"] = duplicate
+        self.blobs["duplicate"] = self.native_receipt_archives["msi"]
+        with self.assertRaisesRegex(package_inputs.Refused, "duplicated"):
+            self.load_inputs("msi")
+        self.setUp()
+        del self.records[DMG_RECEIPT_NAME]
+        del self.blobs[DMG_RECEIPT_NAME]
+        with self.assertRaisesRegex(package_inputs.Refused, "missing"):
+            self.load_inputs("dmg")
+        self.setUp()
+        self.records[LINUX_RECEIPT_NAME]["expired"] = True
+        with self.assertRaisesRegex(package_inputs.Refused, "expired"):
+            self.load_inputs("linux")
+
+    def test_stale_or_changed_binding_is_refused(self):
+        for field, value in (
+            ("binding_sha256", sha(b"stale binding")),
+            ("qualification_sha256", sha(b"stale qualification")),
+            ("source_revision", "9" * 40),
+            ("workflow_sha", "f" * 40),
+            ("version", "9.9.9"),
+        ):
+            with self.subTest(field=field):
+                self.setUp()
+                locators = self.locators_for("linux")
+                locators["admission"][field] = value
+                with self.refusal():
+                    self.load_inputs("linux", locators=locators)
+        self.setUp()
+        self.binding = deepcopy(self.binding)
+        self.binding["sourceRevision"] = "9" * 40
+        self.binding_raw = encode(self.binding)
+        self.replace(ADMISSION_NAME, ADMISSION_ARTIFACT, self.admission_zip())
+        self.locators = self.make_locators()
+        with self.assertRaisesRegex(package_inputs.Refused, "approved release"):
+            self.load_inputs("linux")
+
+    def test_linux_locator_must_match_verified_payload_facts(self):
+        for field in (
+            "archive_bytes", "inventory_sha256", "inventory_bytes",
+            "intcad_sha256", "intcad_bytes", "intcad_cli_sha256",
+            "intcad_cli_bytes", "engine_revision", "source_revision",
+            "source_tree", "lock_sha256", "workflow_sha", "run_id",
+            "run_attempt", "binding_sha256", "qualification_sha256",
+        ):
+            with self.subTest(field=field):
+                self.setUp()
+                locators = self.locators_for("linux")
+                locators["linux"][field] = "1" if field.endswith("_bytes") else (
+                    "f" * 40 if field in ("engine_revision", "source_revision",
+                                          "source_tree", "workflow_sha")
+                    else "2" if field in ("run_id", "run_attempt")
+                    else sha(b"other"))
+                with self.refusal():
+                    self.load_inputs("linux", locators=locators)
+        self.setUp()
+        locators = self.locators_for("linux")
+        locators["linux"]["verified"] = "false"
+        with self.refusal():
+            self.load_inputs("linux", locators=locators)
+
+    def test_output_names_must_be_the_current_workflow_outputs(self):
+        cases = (
+            ("linux", "admission",
+             lambda value: value["admission"].pop("artifact_id")),
+            ("linux", "linux",
+             lambda value: value["linux"].update(archive_sha="wrong-name")),
+            ("msi", "msi",
+             lambda value: value["msi"].update(package_payload_id="wrong-name")),
+        )
+        for lane, section, mutate in cases:
+            with self.subTest(lane=lane, section=section):
+                self.setUp()
+                locators = self.locators_for(lane)
+                mutate(locators)
+                with self.refusal():
+                    self.load_inputs(lane, locators=locators)
+
+    def test_unknown_lane_or_locator_sections_are_refused(self):
+        with self.refusal():
+            self.load_inputs("flatpak", locators=self.locators_for("linux"))
+        with self.refusal():
+            self.load_inputs("linux", locators={
+                "admission": self.locators["admission"],
+                "linux": self.locators["linux"],
+                "msi": self.locators["msi"],
+            })
+
+    def test_native_pins_must_match_payload_bytes(self):
+        for lane in ("msi", "dmg"):
+            with self.subTest(lane=lane):
+                self.setUp()
+                locators = self.locators_for(lane)
+                pins = json.loads(locators[lane]["package_binary_pins"])
+                key = next(iter(pins))
+                pins[key]["sha256"] = sha(b"other")
+                locators[lane]["package_binary_pins"] = json.dumps(pins)
+                with self.refusal():
+                    self.load_inputs(lane, locators=locators)
+            with self.subTest(lane=lane, size=True):
+                self.setUp()
+                locators = self.locators_for(lane)
+                pins = json.loads(locators[lane]["package_binary_pins"])
+                key = next(iter(pins))
+                pins[key]["bytes"] += 1
+                locators[lane]["package_binary_pins"] = json.dumps(pins)
+                with self.refusal():
+                    self.load_inputs(lane, locators=locators)
+        for lane, payload_name, payload_id in (
+            ("msi", MSI_PAYLOAD_NAME, MSI_PAYLOAD_ARTIFACT),
+            ("dmg", DMG_PAYLOAD_NAME, DMG_PAYLOAD_ARTIFACT),
+        ):
+            with self.subTest(lane=lane, swapped=True):
+                self.setUp()
+                program = "intcad.exe" if lane == "msi" else "intcad"
+                changed = self.native_members[lane][program] + b"tampered"
+                archive_bytes = archive(self.native_members[lane] | {program: changed})
+                self.replace(payload_name, payload_id, archive_bytes)
+                self.native_archives[lane] = archive_bytes
+                self.locators = self.make_locators()
+                with self.assertRaisesRegex(package_inputs.Refused, "payload|digest"):
+                    self.load_inputs(lane)
+
+    def test_msi_payload_keeps_the_windows_static_crt_check(self):
+        dynamic = info.pe_image(
+            imports=("KERNEL32.dll", "VCRUNTIME140.dll"),
+            marker=self.record_bytes,
+        )
+        self.replace_native_program("msi", dynamic)
+        with self.assertRaisesRegex(package_inputs.Refused, "VCRUNTIME140.dll"):
+            self.load_inputs("msi")
+
+    def test_missing_or_mismatched_linux_build_info_is_refused(self):
+        for label, reason in (
+            ("missing", "no build-info record"),
+            ("release flag", "field release"),
+            ("version", "field version"),
+            ("commit", "field commit"),
+            ("date", "field date"),
+            ("account", "field account"),
+        ):
+            with self.subTest(label=label):
+                self.setUp()
+                fields = {
+                    "version": payload.PRODUCT_VERSION,
+                    "commit": self.source_revision,
+                    "date": build_info_reader.utc_date(self.epoch),
+                    "account": info.PRODUCTION_ACCOUNT_DIGEST,
+                }
+                if label == "missing":
+                    content = info.elf(filler=b"no build-info record\n")
+                else:
+                    fields[{
+                        "release flag": "release",
+                    }.get(label, label)] = {
+                        "release flag": "0", "version": "9.9.9",
+                        "commit": "9" * 40, "date": "2020-01-01",
+                        "account": "sha256:" + "0" * 64,
+                    }[label]
+                    content = info.elf(info.record(**fields))
+                self.replace_linux_program(content)
+                with self.assertRaisesRegex(package_inputs.Refused, reason):
+                    self.load_inputs("linux")
+
+    def test_missing_or_mismatched_native_build_info_is_refused(self):
+        cases = (
+            ("msi missing", "msi", None, "no build-info record"),
+            ("msi release flag", "msi", "release", "field release"),
+            ("msi version", "msi", "version", "field version"),
+            ("dmg missing", "dmg", None, "no build-info record"),
+            ("dmg commit", "dmg", "commit", "field commit"),
+            ("dmg date", "dmg", "date", "field date"),
+            ("dmg account", "dmg", "account", "field account"),
+            ("dmg one slice", "dmg", "one slice", "arm64"),
+        )
+        for label, lane, kind, reason in cases:
+            with self.subTest(label=label):
+                self.setUp()
+                fields = {
+                    "version": payload.PRODUCT_VERSION,
+                    "commit": self.source_revision,
+                    "date": build_info_reader.utc_date(self.epoch),
+                    "account": info.PRODUCTION_ACCOUNT_DIGEST,
+                }
+                if kind is None:
+                    content = info.pe() if lane == "msi" else info.macho()
+                elif kind == "one slice":
+                    content = info.fat(
+                        (info.CPU_X86_64, info.macho(
+                            self.record_bytes, cputype=info.CPU_X86_64)),
+                        (info.CPU_ARM64, info.macho()),
+                    )
+                else:
+                    fields[kind] = {
+                        "release": "0", "version": "9.9.9", "commit": "9" * 40,
+                        "date": "2020-01-01", "account": "sha256:" + "0" * 64,
+                    }[kind]
+                    record = info.record(**fields)
+                    content = info.pe(record) if lane == "msi" else info.macho(record)
+                self.replace_native_program(lane, content)
+                with self.assertRaisesRegex(package_inputs.Refused, reason):
+                    self.load_inputs(lane)
+
+    def test_source_date_epoch_locator_changes_the_build_info_expectation(self):
+        locators = self.locators_for("linux")
+        locators["admission"]["source_date_epoch"] = str(self.epoch - 86400)
+        with self.assertRaisesRegex(package_inputs.Refused, "field date"):
+            self.load_inputs("linux", locators=locators)
+        self.setUp()
+        locators = self.locators_for("msi")
+        locators["admission"]["source_date_epoch"] = "0"
+        with self.refusal():
+            self.load_inputs("msi", locators=locators)
+
+    def test_warm_cache_is_refused(self):
+        for change in ("sccache", "restored", None):
+            with self.subTest(label=change):
+                self.setUp()
+                receipt = self.mutate_receipt("msi")
+                if change is None:
+                    receipt["build"].pop("cache")
+                else:
+                    receipt["build"]["cache"] = change
+                self.replace_native_receipt("msi", receipt)
+                with self.assertRaisesRegex(package_inputs.Refused,
+                                            "compiler cache"):
+                    self.load_inputs("msi")
+        self.setUp()
+        self.inventory_document["build"]["cache"] = "sccache"
+        self._refresh_linux()
+        self.locators = self.make_locators()
+        with self.assertRaisesRegex(package_inputs.Refused, "compiler cache"):
+            self.load_inputs("linux")
+        self.setUp()
+        locators = self.locators_for("dmg")
+        locators["dmg"]["cache_handoff"] = "12345"
+        with self.refusal():
+            self.load_inputs("dmg", locators=locators)
+
+    def test_completed_selected_job_is_required_but_unrelated_jobs_are_not(self):
+        index = next(index for index, job in enumerate(self.jobs)
+                     if job["name"] == CALLER + "Verify the one Linux build payload")
+        self.jobs[index]["conclusion"] = "failure"
+        with self.refusal():
+            self.load_inputs("linux")
+
+    def test_loading_refuses_a_windows_runner(self):
+        with patch.object(package_inputs.sys, "platform", "win32"), self.refusal():
+            self.load_inputs("linux")
 
 
 if __name__ == "__main__":
