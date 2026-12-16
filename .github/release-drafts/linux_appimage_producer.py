@@ -3,9 +3,13 @@
 import os
 from pathlib import Path, PurePosixPath
 import shutil
+import struct
 import subprocess
 import tempfile
 
+from linux_build_payload import (
+    LinuxBuildPayloadError, _require_elf_x86_64_executable,
+)
 from linux_deb_producer import _run
 from linux_format_readback import (
     APP_METAINFO, copy_pinned_tool, release_epoch, set_tree_times, verify_tree_times,
@@ -17,6 +21,75 @@ from make_linux_tarball import (
 
 APP_ID = "ai.intgral.intcad"
 UPDATE_INFO = "gh-releases-zsync|intgral-ai|intcad-releases|latest|intcad-*-linux-x86_64.AppImage.zsync"
+# The AppImage runtime reserves a fixed 1024-byte update-information section.
+MAX_UPDATE_INFO_BYTES = 1024
+MAX_SHSTRTAB_BYTES = 1024 * 1024
+SHT_STRTAB = 3
+
+
+def _section_name(table, index, label):
+    if index >= len(table):
+        raise Refused(f"{label} has an invalid ELF section name")
+    end = table.find(b"\0", index)
+    if end < 0:
+        raise Refused(f"{label} has an invalid ELF section name")
+    return table[index:end]
+
+
+def read_update_info(raw):
+    """Return the verified ELF ``.upd_info`` value without executing the file.
+
+    The image must pass the shared x86_64 ELF executable structure checks.
+    Its ELF64 section header table is parsed with strict bounds checks; the
+    ``.upd_info`` section must occur exactly once, be no larger than the
+    runtime's fixed 1024-byte slot, and contain ``UPDATE_INFO`` followed only
+    by NUL padding. Any malformed, missing, duplicated, truncated or oversized
+    section is refused.
+    """
+    label = "AppImage"
+    try:
+        _require_elf_x86_64_executable(raw, label)
+    except LinuxBuildPayloadError as error:
+        raise Refused(str(error)) from error
+    (_e_type, _e_machine, _e_version, _e_entry, _e_phoff, e_shoff,
+     _e_flags, _e_ehsize, _e_phentsize, _e_phnum, e_shentsize, e_shnum,
+     e_shstrndx) = struct.unpack_from("<HHIQQQIHHHHHH", raw, 16)
+    _require(e_shentsize == 64 and e_shnum > 0 and e_shstrndx != 0xffff
+             and 0 < e_shstrndx < e_shnum,
+             f"{label} has invalid ELF section headers")
+    _require(e_shoff >= 64 and e_shoff <= len(raw)
+             and e_shnum <= (len(raw) - e_shoff) // e_shentsize,
+             f"{label} has truncated ELF section headers")
+
+    def header(index):
+        return struct.unpack_from("<IIQQQQIIQQ", raw, e_shoff + index * e_shentsize)
+
+    string_header = header(e_shstrndx)
+    _require(string_header[1] == SHT_STRTAB
+             and 0 < string_header[5] <= MAX_SHSTRTAB_BYTES
+             and string_header[4] <= len(raw)
+             and string_header[5] <= len(raw) - string_header[4],
+             f"{label} has an invalid ELF section string table")
+    names = raw[string_header[4]:string_header[4] + string_header[5]]
+    found = []
+    for index in range(e_shnum):
+        row = header(index)
+        if _section_name(names, row[0], label) == b".upd_info":
+            found.append(row)
+    _require(len(found) == 1, "AppImage has duplicate .upd_info sections"
+             if found else "AppImage has no .upd_info section")
+    row = found[0]
+    _require(row[4] <= len(raw) and row[5] <= len(raw) - row[4],
+             "AppImage .upd_info section is truncated")
+    _require(row[5] <= MAX_UPDATE_INFO_BYTES,
+             "AppImage .upd_info section is oversized")
+    expected = UPDATE_INFO.encode("ascii")
+    _require(row[5] >= len(expected) + 1,
+             "AppImage .upd_info section is truncated")
+    data = raw[row[4]:row[4] + row[5]]
+    _require(data[:len(expected)] == expected and not any(data[len(expected):]),
+             "AppImage .upd_info content differs from UPDATE_INFO")
+    return UPDATE_INFO
 
 
 def check_image(path, runtime_size, epoch=None):
