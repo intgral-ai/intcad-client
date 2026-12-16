@@ -1637,6 +1637,41 @@ class MeasureZipEntriesTests(unittest.TestCase):
             self.measure(raw, label="ZIP64 zip")
 
 
+class HashPathTests(unittest.TestCase):
+    def test_hash_path_reuses_the_regular_single_link_guard(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "bytes.bin"
+            raw = b"synthetic tarball bytes\n"
+            path.write_bytes(raw)
+            self.assertEqual(consumer._hash_path(path), (len(raw), sha(raw)))
+            link = root / "link.bin"
+            link.symlink_to(path)
+            with self.assertRaisesRegex(
+                    consumer.Refused, "regular single-link file"):
+                consumer._hash_path(link)
+            hard = root / "hard.bin"
+            os.link(path, hard)
+            with self.assertRaisesRegex(
+                    consumer.Refused, "regular single-link file"):
+                consumer._hash_path(path)
+            hard.unlink()
+            before = os.lstat(path)
+
+            class ReparseStat:
+                st_mode = stat.S_IFREG | 0o644
+                st_ino = before.st_ino
+                st_dev = before.st_dev
+                st_file_attributes = getattr(
+                    stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+            with patch.object(producer.os, "lstat",
+                              return_value=ReparseStat()):
+                with self.assertRaisesRegex(
+                        consumer.Refused, "regular single-link file"):
+                    consumer._hash_path(path)
+
+
 class RegisteredWorkflowContractTests(unittest.TestCase):
     AUTHORIZE_STEP = (
         "Select the same-run Linux inputs pins for this protected attempt")

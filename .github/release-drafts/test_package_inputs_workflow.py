@@ -1436,7 +1436,9 @@ class MsiNativePrepareTests(PackageInputsWorkflowFixture):
 
     def setUp(self):
         super().setUp()
-        self.policy_path = self.make_policy(enabled=True)
+        self.policy_path = (
+            self.control / ".github/release-drafts/linux_tarball_policy.json")
+        self.write_policy(enabled=True)
         (self.native_pins_text, self.native_pins, self.native_context,
          self.native_wrapped, self.native_artifact_id) = self._msi_upload()
         with ZipFile(io.BytesIO(self.native_wrapped)) as archive:
@@ -1448,18 +1450,13 @@ class MsiNativePrepareTests(PackageInputsWorkflowFixture):
                 self.native_outer_members["approval-msi.zip"])) as archive:
             self.native_approval_raw = archive.read("approval.json")
 
-    def make_policy(self, *, enabled, lock_raw=None):
-        directory = self.next_serial("native-policy")
-        directory.mkdir()
-        policy = directory / "linux_tarball_policy.json"
-        policy.write_bytes(json.dumps({
+    def write_policy(self, *, enabled):
+        self.policy_path.write_bytes(json.dumps({
             "schemaVersion": intake.POLICY_SCHEMA_VERSION,
             "kind": intake.POLICY_KIND,
             "enabled": enabled,
         }, sort_keys=True).encode("utf-8"))
-        (directory / intake.TOOL_LOCK_NAME).write_bytes(
-            self.lock_raw if lock_raw is None else lock_raw)
-        return policy
+        return self.policy_path
 
     def prepare_environment(self, pins_text=None, *, policy=None, **changes):
         pins = self.native_pins
@@ -1476,6 +1473,7 @@ class MsiNativePrepareTests(PackageInputsWorkflowFixture):
             "PAYLOAD_ID": str(payload["artifactId"]),
             "PAYLOAD_SHA256": payload["digest"],
             "NATIVE_ARTIFACT_TOKEN": "synthetic-native-read-token",
+            "PATH": os.environ.get("PATH", ""),
             "INTCAD_LINUX_TAR_OUTPUT": str(
                 self.next_serial("native-output")),
         })
@@ -1508,8 +1506,15 @@ class MsiNativePrepareTests(PackageInputsWorkflowFixture):
         context = self.native_context if context is None else context
         work = self.next_serial("native-msi")
         reader = FakeReader(self.routes())
-        with patch.object(native_workflow, "Reader", return_value=reader):
+        calls = []
+
+        def make_reader(*args, **kwargs):
+            calls.append((args, kwargs))
+            return reader
+
+        with patch.object(native_workflow, "Reader", side_effect=make_reader):
             native_workflow.prepare("msi", env, work, context, now=now)
+        self.reader_calls = calls
         return work, env, reader
 
     def refuse_without_reader(self, env, context=None):
@@ -1562,6 +1567,36 @@ class MsiNativePrepareTests(PackageInputsWorkflowFixture):
                          self.blobs[ADMISSION_NAME])
         self.assertEqual((work / "payload.zip").read_bytes(),
                          self.blobs[MSI_PAYLOAD_NAME])
+        self.assertEqual(self.reader_calls, [(
+            ("synthetic-native-read-token",),
+            {"listing_run_id": RUN_ID})])
+
+    def test_msi_prepare_rejects_crlf_tool_lock_worktree_bytes(self):
+        lock_path = self.control / ".github/release-drafts" / intake.TOOL_LOCK_NAME
+        original = lock_path.read_bytes()
+        converted = original.replace(b", ", b",\r\n")
+        self.assertNotEqual(original, converted)
+        lock_path.write_bytes(converted)
+        try:
+            env = self.prepare_environment()
+            work = self.next_serial("native-msi-refused")
+            with patch.object(native_workflow, "Reader",
+                              side_effect=AssertionError(
+                                  "artifact reader created for bad control lock")):
+                with self.assertRaisesRegex(
+                        intake.Refused,
+                        "differs from the trusted workflow Git blob"):
+                    native_workflow.prepare(
+                        "msi", env, work, self.native_context, now=NOW)
+            self.assertEqual(self.read_output(env), {})
+        finally:
+            lock_path.write_bytes(original)
+        # The unchanged LF worktree passes and reads the lock normally.
+        env = self.prepare_environment()
+        work, env, reader = self.run_prepare(env)
+        self.assertEqual(self.read_output(env)["approval_sha256"],
+                         self.native_pins["formats"]["msi"]["approvalSha256"])
+        self.assertEqual(reader.requests, list(self.target_requests()))
 
     def test_msi_prepare_main_reads_explicit_pins_and_writes_output(self):
         env = self.prepare_environment()
@@ -1727,7 +1762,7 @@ class MsiNativePrepareTests(PackageInputsWorkflowFixture):
                          self.native_artifact_id, self.native_wrapped)
 
     def test_msi_prepare_refuses_a_disabled_policy(self):
-        disabled = self.make_policy(enabled=False)
+        disabled = self.write_policy(enabled=False)
         env = self.prepare_environment(policy=disabled)
         with patch.object(sys, "argv",
                           ["native_package_workflow.py", "msi", "prepare"]), \

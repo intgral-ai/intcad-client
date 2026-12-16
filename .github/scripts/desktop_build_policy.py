@@ -20,6 +20,11 @@ import sys
 import tempfile
 from pathlib import Path, PurePosixPath
 
+_SCRIPTS = Path(__file__).resolve().parent
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+import control_git
+
 REPOSITORY = "intgral-ai/intcad-client"
 REPOSITORY_ID = 1472230509
 ACTOR_ID = 61653609
@@ -255,9 +260,40 @@ def parse_account_config(raw):
     return validate_account_config(values)
 
 
-def account_config(path=None):
-    """Return the validated production account values and the file's ``sha256:`` digest."""
-    path = ACCOUNT_CONFIG_PATH if path is None else Path(path)
+def _windows():
+    return os.name == "nt"
+
+
+def account_config(path=None, *, control=None, workflow_sha=None):
+    """Return the validated production account values and the file's ``sha256:`` digest.
+
+    On Windows (or when the verification context is given explicitly), the
+    default control file must equal the trusted workflow commit's exact Git
+    blob; a CRLF conversion, tampered file or missing context is refused.
+    """
+    if path is None:
+        path = ACCOUNT_CONFIG_PATH
+        verify = control is not None or workflow_sha is not None or _windows()
+        if verify:
+            if workflow_sha is None:
+                workflow_sha = os.environ.get("GITHUB_WORKFLOW_SHA")
+            if control is None:
+                control = path.parents[2]
+            require(control is not None and workflow_sha is not None,
+                    "incomplete production account config verification context")
+            require(path.parts[-3:] == (
+                ".github", "release-drafts", "production_account_config.json"),
+                "invalid production account config control path")
+            try:
+                raw = control_git.verified_control_file(
+                    path, control=Path(control), workflow_sha=workflow_sha,
+                    relative=".github/release-drafts/production_account_config.json",
+                    limit=MAX_ACCOUNT_CONFIG_BYTES)
+            except control_git.ControlFileError as error:
+                raise PolicyError(str(error)) from None
+            return parse_account_config(raw), "sha256:" + hashlib.sha256(raw).hexdigest()
+    else:
+        path = Path(path)
     try:
         info = os.lstat(path)
         require(stat.S_ISREG(info.st_mode), "production account config is not a regular file")

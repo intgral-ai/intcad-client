@@ -418,6 +418,35 @@ class ProtectedBuildGateTests(unittest.TestCase):
         self.assertEqual(job.count("github.token"), 2)
         self.assertIn("inputs_windows", needs(job))
 
+    def test_every_windows_job_control_checkout_disables_line_end_conversion(self):
+        import release_workflow_rules as rules
+
+        doc = rules.load({
+            "workflows/desktop-build.yml": BUILD.read_text(encoding="utf-8"),
+        })["workflows/desktop-build.yml"]
+        windows = []
+        for job in rules.job_names(doc):
+            runs_on = doc.get(("jobs", job, "runs-on"))
+            if runs_on is None or not runs_on.text.startswith("windows-"):
+                continue
+            windows.append(job)
+            control = [
+                step for step in rules.steps(doc, job)
+                if (doc.get(step + ("with", "path")) is not None
+                    and doc.get(step + ("with", "path")).text == "control")
+            ]
+            self.assertEqual(len(control), 1, job)
+            env = control[0] + ("env",)
+            values = {key: doc.get(env + (key,)).text
+                      for key in doc.children(env)}
+            self.assertEqual(values, {
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "core.autocrlf",
+                "GIT_CONFIG_VALUE_0": "false",
+            }, job)
+        self.assertEqual(set(windows),
+                         {"windows", "agent_windows_smoke", "windows_msi"})
+
     def test_native_installer_jobs_only_wait_for_their_own_build(self):
         for name, build, kind, dependencies in (
                 ("windows_msi", "windows", "msi",

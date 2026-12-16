@@ -901,8 +901,15 @@ def _job_paths(environ):
     revision = environ.get("INTCAD_AGENT_SOURCE_COMMIT")
     intake._require(intake._matches(intake.COMMIT, revision),
                     "invalid INTCAD_AGENT_SOURCE_COMMIT")
-    lock = package_tools.load_tool_lock(Path(environ.get("INTCAD_AGENT_TOOL_LOCK")
-                                             or TOOL_LOCK))
+    lock_path = Path(environ.get("INTCAD_AGENT_TOOL_LOCK") or TOOL_LOCK).resolve()
+    relative = ".github/release-drafts/package_tools.lock.json"
+    intake._require(
+        lock_path.parts[-3:] == (".github", "release-drafts", "package_tools.lock.json"),
+        "invalid agent tool lock control path")
+    control = lock_path.parents[2]
+    lock = package_tools.load_tool_lock(
+        lock_path, control=control,
+        workflow_sha=environ.get("GITHUB_WORKFLOW_SHA"), relative=relative)
     return Path(temp), Path(workspace) / "candidate", revision, lock
 
 

@@ -330,6 +330,42 @@ class AccountConfigTests(unittest.TestCase):
             with self.assertRaises(policy.PolicyError):
                 policy.account_config(path)
 
+    def test_control_blob_check_refuses_crlf_worktree_and_accepts_lf(self):
+        raw = policy.ACCOUNT_CONFIG_PATH.read_bytes()
+        self.assertIn(b"\n", raw)
+        self.assertNotEqual(raw, raw.replace(b"\n", b"\r\n"))
+        with tempfile.TemporaryDirectory() as temp:
+            control = Path(temp) / "control"
+            path = control / ".github/release-drafts/production_account_config.json"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(raw)
+            git(control, "init", "-q")
+            git(control, "config", "user.name", "Test")
+            git(control, "config", "user.email", "test@example.com")
+            git(control, "add", "-A")
+            git(control, "commit", "-qm", "fixture")
+            sha = git(control, "rev-parse", "HEAD")
+            digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+            with patch.object(policy, "ACCOUNT_CONFIG_PATH", path), \
+                    patch.object(policy, "_windows", return_value=True), \
+                    patch.dict(os.environ, {"GITHUB_WORKFLOW_SHA": sha}):
+                self.assertEqual(policy.account_config(), (PRODUCTION, digest))
+                path.write_bytes(raw.replace(b"\n", b"\r\n"))
+                with self.assertRaisesRegex(
+                        policy.PolicyError,
+                        "differs from the trusted workflow Git blob"):
+                    policy.account_config()
+                path.write_bytes(raw)
+                self.assertEqual(policy.account_config(), (PRODUCTION, digest))
+                for bad in ("b" * 40, "", "not-a-commit"):
+                    with self.subTest(workflow_sha=bad), \
+                            patch.dict(os.environ, {"GITHUB_WORKFLOW_SHA": bad}):
+                        with self.assertRaises(policy.PolicyError):
+                            policy.account_config()
+                with patch.dict(os.environ, {}, clear=True):
+                    with self.assertRaises(policy.PolicyError):
+                        policy.account_config()
+
 
 class SourceDateEpochTests(unittest.TestCase):
     def test_committer_time_comes_from_the_verified_commit_object(self):

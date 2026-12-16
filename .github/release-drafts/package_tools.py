@@ -344,12 +344,31 @@ def tool_opener():
     return build_opener(ProxyHandler({}), ToolRedirect())
 
 
-def load_tool_lock(path: Path) -> ToolLock:
-    """Load the reviewed tool lock, refusing anything outside its schema."""
-    try:
-        raw = intake._read_regular(path, MAX_LOCK_BYTES, "tool lock")
-    except FileNotFoundError:
-        raise Refused("tool lock is missing") from None
+def load_tool_lock(path: Path, *, control=None, workflow_sha=None,
+                   relative=None) -> ToolLock:
+    """Load the reviewed tool lock, refusing anything outside its schema.
+
+    When ``control``, ``workflow_sha`` and ``relative`` are given, the
+    worktree bytes must equal the exact Git blob of the trusted workflow
+    revision; this fails closed on line-ending conversion or tampering.
+    """
+    if control is not None or workflow_sha is not None or relative is not None:
+        import control_git
+        intake._require(isinstance(control, Path) and control.is_absolute()
+                        and type(workflow_sha) is str
+                        and type(relative) is str and bool(relative),
+                        "invalid control tool lock verification context")
+        try:
+            raw = control_git.verified_control_file(
+                path, control=control, workflow_sha=workflow_sha,
+                relative=relative, limit=MAX_LOCK_BYTES)
+        except control_git.ControlFileError as error:
+            raise Refused(str(error)) from None
+    else:
+        try:
+            raw = intake._read_regular(path, MAX_LOCK_BYTES, "tool lock")
+        except FileNotFoundError:
+            raise Refused("tool lock is missing") from None
     document = intake._json(raw, "tool lock")
     intake._require(
         type(document) is dict

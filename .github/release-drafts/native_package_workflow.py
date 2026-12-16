@@ -32,7 +32,7 @@ INPUT_PINS_ENV = "NATIVE_INPUT_PINS"
 # package_inputs.MAX_ARTIFACT_PAGE_BYTES; not imported here to avoid a cycle.
 _LISTING_BYTES = 4 * 1024 * 1024
 _LISTING_ROUTE = re.compile(
-    r"repos/intgral-ai/intcad-client/actions/runs/[1-9][0-9]{0,19}/"
+    r"repos/intgral-ai/intcad-client/actions/runs/([1-9][0-9]{0,19})/"
     r"artifacts\?per_page=100&page=[1-5]"
 )
 
@@ -52,19 +52,26 @@ class ClientArtifactRedirect(HTTPRedirectHandler):
 
 
 class Reader:
-    def __init__(self, token):
+    def __init__(self, token, *, listing_run_id=None):
         intake._require(token and re.fullmatch(r"[!-~]+", token), "missing native artifact token")
+        if listing_run_id is not None:
+            intake._require(type(listing_run_id) is int
+                            and 0 < listing_run_id < 10**20,
+                            "invalid native artifact listing run")
         self.token = token
+        self.listing_run_id = listing_run_id
         self.opener = build_opener(ProxyHandler({}), ClientArtifactRedirect())
 
     def _read(self, path, limit, sink):
-        intake._require(
-            re.fullmatch(
-                r"repos/intgral-ai/intcad-client/actions/artifacts/"
-                r"[1-9][0-9]*(?:/zip)?", path) is not None
-            or (_LISTING_ROUTE.fullmatch(path) is not None
-                and limit == _LISTING_BYTES),
-            "invalid native artifact route")
+        allowed = re.fullmatch(
+            r"repos/intgral-ai/intcad-client/actions/artifacts/"
+            r"[1-9][0-9]*(?:/zip)?", path) is not None
+        if not allowed and self.listing_run_id is not None:
+            listing = _LISTING_ROUTE.fullmatch(path)
+            allowed = (listing is not None
+                       and int(listing.group(1)) == self.listing_run_id
+                       and limit == _LISTING_BYTES)
+        intake._require(allowed, "invalid native artifact route")
         request = Request("https://api.github.com/" + path, headers={
             "Authorization": "Bearer " + self.token, "User-Agent": "IntCAD-private-packaging",
         })
@@ -183,8 +190,19 @@ def extract_materials(path, approval_digest, binding, kind, stage, kit):
 def _prepare_msi(env, work, context, *, now=None):
     import package_inputs
     import package_inputs_workflow as inputs_workflow
+    import package_tools
 
-    tools_lock = intake._load_tool_lock(env)
+    policy_path = Path(intake._environment_text(
+        env, "INTCAD_LINUX_TAR_POLICY")).resolve()
+    intake._require(
+        policy_path.parts[-3:] == (
+            ".github", "release-drafts", "linux_tarball_policy.json"),
+        "invalid tarball policy control path")
+    control = policy_path.parents[2]
+    relative = ".github/release-drafts/package_tools.lock.json"
+    tools_lock = package_tools.load_tool_lock(
+        control / relative, control=control,
+        workflow_sha=context["workflow_sha"], relative=relative)
     pins, pins_raw, pins_sha = inputs_workflow.parse_input_pins(
         env.get(INPUT_PINS_ENV), "msi", context, tools_lock)
     binding_sha256 = intake._environment_text(
@@ -211,7 +229,8 @@ def _prepare_msi(env, work, context, *, now=None):
         and payload["name"] == payload_name,
         "MSI inputs pins payload differs from the windows job outputs")
     work.mkdir(mode=0o700)
-    reader = Reader(env["NATIVE_ARTIFACT_TOKEN"])
+    reader = Reader(env["NATIVE_ARTIFACT_TOKEN"],
+                    listing_run_id=context["run_id"])
     sampled, min_lifetime = package_inputs._sampled_time(
         now, package_inputs.MIN_LIFETIME)
     outer = work / "inputs-upload.zip"

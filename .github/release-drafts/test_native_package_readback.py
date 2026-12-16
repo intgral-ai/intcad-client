@@ -130,7 +130,7 @@ class NativeInstallerReadbackTests(unittest.TestCase):
             redirects.redirect_request(request, None, 302, "", {},
                                        "https://productionresultssa30.blob.core.windows.net.example/signed")
 
-    def test_native_reader_accepts_run_listing_and_rejects_other_routes(self):
+    def test_native_reader_enables_only_the_authorized_run_listing(self):
         class Response:
             def __enter__(self):
                 return self
@@ -149,14 +149,30 @@ class NativeInstallerReadbackTests(unittest.TestCase):
                 self.urls.append(request.full_url)
                 return Response()
 
-        opener = Opener()
-        reader = workflow.Reader("fixture-token")
-        reader.opener = opener
         listing = ("repos/intgral-ai/intcad-client/actions/runs/17/artifacts"
                    "?per_page=100&page=1")
+        other_run = listing.replace("/runs/17/", "/runs/18/")
+        for factory in (
+                lambda: workflow.Reader("fixture-token"),
+                lambda: workflow.Reader("fixture-token", listing_run_id=18),
+        ):
+            reader = factory()
+            reader.opener = Opener()
+            with self.assertRaises(workflow.intake.Refused):
+                reader.fetch(listing, 4 * 1024 * 1024)
+            self.assertEqual(reader.opener.urls, [])
+        for bad in (0, True, "17"):
+            with self.subTest(listing_run_id=bad):
+                with self.assertRaises(workflow.intake.Refused):
+                    workflow.Reader("fixture-token", listing_run_id=bad)
+
+        opener = Opener()
+        reader = workflow.Reader("fixture-token", listing_run_id=17)
+        reader.opener = opener
         self.assertEqual(reader.fetch(listing, 4 * 1024 * 1024), b"")
         self.assertEqual(opener.urls, ["https://api.github.com/" + listing])
         for path, limit in (
+                (other_run, 4 * 1024 * 1024),
                 (listing, 1024),
                 ("repos/intgral-ai/intcad-client/actions/runs/17/artifacts"
                  "?per_page=100&page=6", 4 * 1024 * 1024),
@@ -165,6 +181,8 @@ class NativeInstallerReadbackTests(unittest.TestCase):
             with self.subTest(path=path, limit=limit):
                 with self.assertRaises(workflow.intake.Refused):
                     reader.fetch(path, limit)
+        self.assertEqual(reader.fetch(
+            "repos/intgral-ai/intcad-client/actions/artifacts/17", 1024), b"")
 
     def test_frozen_msi_recipe_has_required_inputs_and_retains_upgrade_identity(self):
         kit, stage = Path("/kit"), Path("/stage")
