@@ -51,6 +51,9 @@ def tree_files(target):
     runtime = {} if target != WINDOWS else {
         **{path: (DLL, 0o644) for path in RUNTIMES},
         "node_modules/@libsql/win32-x64-msvc/index.node": (b"MZ libsql", 0o644),
+        # The runtime goes beside both native modules that import it.
+        "node_modules/@ast-grep/napi-win32-x64-msvc/"
+        "ast-grep-napi.win32-x64-msvc.node": (b"MZ ast-grep", 0o644),
         "vc-runtime-receipt.json": (RECEIPT_BYTES, 0o644),
         "VC-RUNTIME-TERMS.txt": (b"terms", 0o644),
         "licenses/VC-RUNTIME-NOTICE.txt": (b"notice", 0o644),

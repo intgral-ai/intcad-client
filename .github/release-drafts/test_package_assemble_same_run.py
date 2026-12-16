@@ -1008,6 +1008,28 @@ class RehearsalSameRunAssemblyTests(SameRunAssemblyFixture):
         document = json.loads(record.read_bytes())
         self.assertEqual((document["kind"], document["purpose"]),
                          ("intcad-client-rehearsal-msi-record", "rehearsal"))
+        # The executables' static-CRT check is named for what it checks, and
+        # the agent's runtime comes from the trusted tool lock and is
+        # measured where the MSI installs it.
+        self.assertNotIn("staticCrt", document)
+        self.assertEqual(document["desktopStaticCrt"], {
+            "status": "PASS", "executables": ["intcad-cli.exe", "intcad.exe"]})
+        tool = self.tools_lock.tool("vcruntime140.dll")
+        runtime = document["vcRuntime"]["files"]
+        self.assertEqual(len(runtime), 1)
+        self.assertEqual(
+            (runtime[0]["version"], runtime[0]["sha256"], runtime[0]["bytes"],
+             runtime[0]["source"]["url"], runtime[0]["source"]["member"]),
+            (tool.version, tool.executable_sha256, tool.executable_bytes,
+             tool.url, tool.executable_path))
+        deployments = runtime[0]["deployments"]
+        self.assertTrue(deployments)
+        for row in deployments:
+            self.assertTrue(row["path"].startswith("mastra-agent/node_modules/"))
+            self.assertEqual(row["measured"], {"sha256": tool.executable_sha256,
+                                               "bytes": tool.executable_bytes})
+            self.assertEqual(row["result"], "MATCH")
+            self.assertTrue(row["besideNativeModules"])
 
     def stage_context(self, lane_name):
         return {"run_id": RUN_ID, "attempt": 1, "workflow_sha": self.head_sha,
@@ -1035,6 +1057,7 @@ class RehearsalSameRunAssemblyTests(SameRunAssemblyFixture):
             "PAYLOAD_BINARY_PINS": json.dumps(lane.facts),
             "RELEASE_SOURCE_DATE_EPOCH": lane.shared.source_date_epoch,
             "INTCAD_LINUX_TAR_OUTPUT": str(output),
+            "INTCAD_NATIVE_CONTROL": str(self.control),
         }
         approval = json.loads(artifacts.approval.read_bytes())
         tables, directories = msi_tables(

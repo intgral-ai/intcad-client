@@ -31,6 +31,9 @@ WORKFLOW_SHA = "a" * 40
 TOKEN = "synthetic-rehearsal-evidence-token"
 NOW = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
 CALLER = "Qualify the pinned Client with the protected desktop build / "
+RUNTIME_SHA256 = "sha256:" + "6" * 64
+LIBSQL = "node_modules/@libsql/win32-x64-msvc/"
+AST_GREP = "node_modules/@ast-grep/napi-win32-x64-msvc/"
 
 
 def digest(raw):
@@ -138,35 +141,55 @@ class EvidenceFixture(unittest.TestCase):
                          "gitArchiveSha256": digest(self.git_archive)},
         }
         self.add_flatpak_inputs_artifact()
-        self.add_artifact(
-            "intcad-wix-readback",
-            zip_archive({"msi-readback.json": encode({
-                "schemaVersion": 1,
-                "kind": "intcad-client-rehearsal-msi-record",
-                "purpose": "rehearsal", "version": "0.1.4",
-                "buildInfo": "PASS", "staticCrt": "PASS",
-                "wix": {"fileCount": 10741, "fileIdCount": 10749,
-                        "decompileBytes": 1234567,
-                        "decompileCapBytes": 16 * 1024 * 1024},
-                "readback": {"tables": "PASS", "cabinet": "PASS",
-                             "packageSha256": "sha256:" + "5" * 64,
-                             "packageBytes": 42},
-            })}),
-        )
-        self.add_artifact(
-            "intcad-agent-smoke-windows-x64",
-            zip_archive({"agent-smoke.json": encode({
-                "smoke": {
-                    "status": "PASS",
-                    "vcRuntime": {
-                        "status": "PASS",
-                        "loaded": ["mastra-agent/node_modules/x/vcruntime140.dll"],
-                        "sha256": "sha256:" + "6" * 64,
-                        "logSha256": "sha256:" + "7" * 64,
+        self.msi_record = {
+            "schemaVersion": 1,
+            "kind": "intcad-client-rehearsal-msi-record",
+            "purpose": "rehearsal", "version": "0.1.4",
+            "buildInfo": "PASS",
+            "desktopStaticCrt": {"status": "PASS",
+                                 "executables": ["intcad-cli.exe", "intcad.exe"]},
+            "vcRuntime": {
+                "receiptSha256": "sha256:" + "c" * 64,
+                "files": [{
+                    "name": "VCRUNTIME140.dll", "version": "14.52.37029.0",
+                    "productVersion": "14.52.37029.0",
+                    "sha256": RUNTIME_SHA256, "bytes": 176488,
+                    "source": {
+                        "package": "Microsoft.VC.14.52.CRT.Redist.X64.base.vsix",
+                        "url": ("https://download.visualstudio.microsoft.com/"
+                                "download/pr/fixture/"
+                                "Microsoft.VC.14.52.CRT.Redist.X64.base.vsix"),
+                        "packageSha256": "sha256:" + "d" * 64,
+                        "packageBytes": 3380682,
+                        "member": ("Contents/VC/Redist/MSVC/14.52.37025/x64/"
+                                   "Microsoft.VC145.CRT/vcruntime140.dll"),
                     },
-                },
-            })}),
-        )
+                    "deployments": [
+                        {"path": "mastra-agent/" + module + "VCRUNTIME140.dll",
+                         "fileId": file_id,
+                         "besideNativeModules": ["mastra-agent/" + module + node],
+                         "measured": {"sha256": RUNTIME_SHA256, "bytes": 176488},
+                         "result": "MATCH"}
+                        for module, node, file_id in (
+                            (AST_GREP, "ast-grep-napi.win32-x64-msvc.node", "fid2"),
+                            (LIBSQL, "index.node", "fid1"))],
+                }],
+            },
+            "wix": {"fileCount": 10741, "fileIdCount": 10749,
+                    "decompileBytes": 1234567,
+                    "decompileCapBytes": 16 * 1024 * 1024},
+            "readback": {"tables": "PASS", "cabinet": "PASS",
+                         "packageSha256": "sha256:" + "5" * 64,
+                         "packageBytes": 42},
+        }
+        self.add_msi_record()
+        self.vc_runtime_smoke = {
+            "status": "PASS",
+            "loaded": [LIBSQL + "VCRUNTIME140.dll"],
+            "sha256": RUNTIME_SHA256,
+            "logSha256": "sha256:" + "7" * 64,
+        }
+        self.add_windows_smoke()
         self.add_artifact(
             "intcad-dmg-readback",
             zip_archive({"dmg-readback.json": encode({
@@ -268,6 +291,20 @@ class EvidenceFixture(unittest.TestCase):
         self.next_runner = getattr(self, "next_runner", 0) + 1
         self.runner_temp = self.root / f"runner-{self.next_runner}"
         self.runner_temp.mkdir()
+
+    def add_msi_record(self):
+        """The control MSI stage's rehearsal readback record."""
+        self.add_artifact(
+            "intcad-wix-readback",
+            zip_archive({"msi-readback.json": encode(self.msi_record)}))
+
+    def add_windows_smoke(self):
+        """The candidate Windows agent smoke's self-attested runtime probe."""
+        self.add_artifact(
+            "intcad-agent-smoke-windows-x64",
+            zip_archive({"agent-smoke.json": encode({
+                "smoke": {"status": "PASS", "vcRuntime": self.vc_runtime_smoke},
+            })}))
 
     def replace_artifact(self, logical_name, add):
         name = rehearsal.artifact_name(logical_name, "rehearsal")
@@ -397,15 +434,26 @@ class EvidenceCollectionTests(EvidenceFixture):
         self.assertEqual(result["msi"]["wix"]["decompileBytes"], 1234567)
         self.assertEqual(result["msi"]["wix"]["decompileCapBytes"],
                          16 * 1024 * 1024)
-        self.assertEqual(result["msi"]["dll"]["imports"]["status"], "PASS")
-        self.assertEqual(result["msi"]["dll"]["imports"]["selfAttested"], False)
-        loaded = result["msi"]["dll"]["loaded"]
+        dll = result["msi"]["dll"]
+        self.assertNotIn("imports", dll)
+        # The desktop executables' static-CRT import check, named as such.
+        self.assertEqual(dll["desktopStaticCrt"]["status"], "PASS")
+        self.assertEqual(dll["desktopStaticCrt"]["executables"],
+                         ["intcad-cli.exe", "intcad.exe"])
+        self.assertIs(dll["desktopStaticCrt"]["selfAttested"], False)
+        # The runtime's lock identity, source package and measured placement.
+        runtime = dll["runtime"]
+        self.assertIs(runtime["selfAttested"], False)
+        self.assertEqual(runtime["files"], self.msi_record["vcRuntime"]["files"])
+        self.assertEqual(runtime["receiptSha256"], "sha256:" + "c" * 64)
+        self.assertEqual(runtime["artifact"]["name"],
+                         "rehearsal-intcad-wix-readback")
+        loaded = dll["loaded"]
         self.assertEqual(loaded["status"], "PASS")
-        self.assertEqual(
-            loaded["libraries"],
-            ["mastra-agent/node_modules/x/vcruntime140.dll"])
+        self.assertEqual(loaded["libraries"], [LIBSQL + "VCRUNTIME140.dll"])
         self.assertTrue(loaded["selfAttested"])
         self.assertEqual(loaded["source"], "self-attested smoke record")
+        self.assertEqual(loaded["matchesControlDeployments"], "MATCH")
         self.assertNotIn("linux", result)
 
     def test_dmg_evidence_collects_tool_identities_and_readback(self):
@@ -555,6 +603,43 @@ class EvidenceRefusalTests(EvidenceFixture):
         with self.assertRaisesRegex(rehearsal_evidence.Refused,
                                     "package-inputs-flatpak"):
             self.collect("linux")
+
+    def test_refuses_msi_runtime_evidence_without_lock_identity_or_placement(self):
+        import copy
+        record, smoke = (copy.deepcopy(self.msi_record),
+                         copy.deepcopy(self.vc_runtime_smoke))
+        files = lambda: self.msi_record["vcRuntime"]["files"]
+        cases = {
+            "old static-CRT label": lambda: self.msi_record.update(
+                staticCrt="PASS"),
+            "no runtime record": lambda: self.msi_record.pop("vcRuntime"),
+            "no source package": lambda: files()[0].pop("source"),
+            "not a VSIX": lambda: files()[0]["source"].update(
+                package="vcruntime140.dll"),
+            "no deployment": lambda: files()[0].update(deployments=[]),
+            "measured differs": lambda: files()[0]["deployments"][0].update(
+                measured={"sha256": "sha256:" + "0" * 64, "bytes": 176488}),
+            "outside the agent": lambda: files()[0]["deployments"][0].update(
+                path="VCRUNTIME140.dll"),
+            "no native module": lambda: files()[0]["deployments"][0].update(
+                besideNativeModules=[]),
+            "loaded elsewhere": lambda: self.vc_runtime_smoke.update(
+                loaded=["node_modules/other/VCRUNTIME140.dll"]),
+            "loaded other bytes": lambda: self.vc_runtime_smoke.update(
+                sha256="sha256:" + "0" * 64),
+        }
+        for label, mutate in cases.items():
+            with self.subTest(label=label):
+                self.msi_record = copy.deepcopy(record)
+                self.vc_runtime_smoke = copy.deepcopy(smoke)
+                mutate()
+                self.replace_artifact("intcad-wix-readback", self.add_msi_record)
+                self.replace_artifact("intcad-agent-smoke-windows-x64",
+                                      self.add_windows_smoke)
+                self.fresh_runner()
+                with self.assertRaisesRegex(rehearsal_evidence.Refused,
+                                            "MSI|Windows"):
+                    self.collect("msi")
 
     def test_cli_uses_fixed_error_categories_without_echoing_input(self):
         import contextlib

@@ -30,6 +30,9 @@ EMPTY_SHA256 = intake._sha(b"")
 # approved bundle ad hoc before it (native_package_readback.seal_app_bundle).
 DMG_KIT = {"hdiutil", "codesign"}
 INPUT_PINS_ENV = "NATIVE_INPUT_PINS"
+# Where package_tools._vc_place puts the candidate's runtime receipt in the
+# agent folder.
+VC_RUNTIME_RECEIPT = "vc-runtime-receipt.json"
 TOKEN_ENV = "NATIVE_ARTIFACT_TOKEN"
 # package_inputs MAX_RUN_BYTES/MAX_JOBS_BYTES/MAX_ARTIFACT_PAGE_BYTES.
 _RUN_BYTES = 1024 * 1024
@@ -636,6 +639,113 @@ def _rehearsal_binding(binding):
         raise Refused(str(error)) from None
 
 
+def _msi_runtime_evidence(root, approval, tools_lock):
+    """Measure the agent's Visual C++ runtime in the staged MSI tree.
+
+    No Windows job exports the runtime (design W, section 5): ``build_agent``
+    takes ``VCRUNTIME140.dll`` from the Visual Studio package the tool lock
+    pins and places it beside the native modules its receipt names. This
+    reads that approved receipt from the staged tree, resolves every file in
+    the trusted tool lock (version, length, digest and source package) and
+    measures each placement in the tree the MSI is built from. The result
+    names the MSI File ID of each placement; ``produce_msi`` reads the
+    cabinet back against the same approval.
+    """
+    import package_tools
+
+    prefix = AGENT_PREFIXES["msi"]
+    files = approval["files"]
+    receipt_name = prefix + VC_RUNTIME_RECEIPT
+    pinned = files.get(receipt_name)
+    intake._require(type(pinned) is dict,
+                    "the staged agent carries no Visual C++ runtime receipt")
+    raw = intake._read_regular(
+        root.joinpath(*receipt_name.split("/")), 1024 * 1024,
+        "staged Visual C++ runtime receipt")
+    intake._require(intake._sha(raw) == pinned["sha256"]
+                    and len(raw) == pinned["size"],
+                    "staged Visual C++ runtime receipt differs from its approval")
+    receipt = intake._json(raw, "staged Visual C++ runtime receipt")
+    intake._require(type(receipt) is dict and type(receipt.get("files")) is list
+                    and bool(receipt["files"]),
+                    "invalid staged Visual C++ runtime receipt")
+    file_ids = {path: identity for identity, path in approval["fileIds"].items()}
+    rows = []
+    for file in receipt["files"]:
+        intake._require(
+            type(file) is dict
+            and all(type(file.get(key)) is str and bool(file[key])
+                    for key in ("name", "version", "productVersion", "sha256"))
+            and type(file.get("targets")) is list and bool(file["targets"]),
+            "invalid staged Visual C++ runtime receipt")
+        tool = tools_lock.tool(file["name"].lower())
+        digest, size = package_tools._runtime_pin(tool)
+        intake._require(
+            digest == "sha256:" + file["sha256"] and tool.version == file["version"]
+            and type(size) is int and size > 0,
+            "the trusted tool lock and the staged runtime receipt name "
+            "different runtime bytes or versions")
+        url = tool.url
+        intake._require(
+            type(url) is str and urlsplit(url).scheme == "https"
+            and PurePosixPath(urlsplit(url).path).suffix == ".vsix"
+            and type(tool.executable_path) is str
+            and intake._matches(intake.SHA, tool.sha256)
+            and type(tool.bytes) is int and tool.bytes > 0,
+            "the trusted tool lock names no Visual Studio package for the runtime")
+        deployments = []
+        for target in file["targets"]:
+            intake._require(
+                type(target) is str and target.startswith(prefix)
+                and target in files and target in file_ids,
+                "a runtime placement is not an approved MSI member")
+            intake._require(
+                files[target]["sha256"] == digest and files[target]["size"] == size,
+                "an approved runtime placement differs from the tool lock")
+            try:
+                measured_size, measured = package_tools._file_digest(
+                    root.joinpath(*target.split("/")), package_tools.MAX_TOOL_BYTES)
+            except (OSError, intake.Refused):
+                raise Refused("a staged runtime placement cannot be measured") from None
+            intake._require((measured, measured_size) == (digest, size),
+                            "a staged runtime placement differs from the tool lock")
+            directory = target.rsplit("/", 1)[0] + "/"
+            modules = sorted(
+                name for name in files
+                if name.startswith(directory) and name.endswith(".node")
+                and "/" not in name[len(directory):])
+            intake._require(bool(modules),
+                            "a runtime placement is not beside a native module")
+            deployments.append({
+                "path": target, "fileId": file_ids[target],
+                "besideNativeModules": modules,
+                "measured": {"sha256": measured, "bytes": measured_size},
+                "result": "MATCH",
+            })
+        rows.append({
+            "name": file["name"], "version": tool.version,
+            "productVersion": file["productVersion"],
+            "sha256": digest, "bytes": size,
+            "source": {
+                "package": PurePosixPath(urlsplit(url).path).name, "url": url,
+                "packageSha256": tool.sha256, "packageBytes": tool.bytes,
+                "member": tool.executable_path,
+            },
+            "deployments": sorted(deployments, key=lambda row: row["path"]),
+        })
+    return {"receiptSha256": intake._sha(raw), "files": rows}
+
+
+def _trusted_tool_lock(env, context):
+    import package_tools
+
+    control = _control_directory(env)
+    relative = ".github/release-drafts/package_tools.lock.json"
+    return package_tools.load_tool_lock(
+        control / relative, control=control,
+        workflow_sha=context["workflow_sha"], relative=relative)
+
+
 def _write_record(path, document):
     raw = (json.dumps(document, sort_keys=True, separators=(",", ":"))
            + "\n").encode("utf-8")
@@ -674,6 +784,10 @@ def stage(kind, env, work, context):
     # The staged desktop program must carry this release's build-info record.
     native.check_build_info(kind, root, native.release_build_info(
         binding, env.get("RELEASE_SOURCE_DATE_EPOCH")))
+    runtime = None
+    if _rehearsal_binding(binding):
+        runtime = _msi_runtime_evidence(
+            root, approval, _trusted_tool_lock(env, context))
     name = f"intcad-{binding['version']}-{LANES[kind][1]}.{kind}"
     package = work / name
     stats = {}
@@ -684,7 +798,7 @@ def stage(kind, env, work, context):
         size, digest = _measure(disk, byte_limit=ZIP_LIMIT)
     outputs = {"package": str(package), "name": name, "bytes": size,
                "sha256": digest}
-    if _rehearsal_binding(binding):
+    if runtime is not None:
         outputs["readback_record"] = str(_write_record(
             work / "msi-readback.json", {
                 "schemaVersion": 1,
@@ -692,7 +806,13 @@ def stage(kind, env, work, context):
                 "purpose": "rehearsal",
                 "version": binding["version"],
                 "buildInfo": "PASS",
-                "staticCrt": "PASS",
+                # stage_native_payload refused any desktop executable that
+                # imports or delay-loads a Visual C++ runtime DLL.
+                "desktopStaticCrt": {
+                    "status": "PASS",
+                    "executables": sorted(native.BINARY_LAYOUTS["msi"].values()),
+                },
+                "vcRuntime": runtime,
                 "wix": {
                     "fileCount": len(approval["files"]),
                     "fileIdCount": len(approval["fileIds"]),

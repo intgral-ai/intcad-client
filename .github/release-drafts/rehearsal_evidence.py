@@ -26,6 +26,8 @@ import agent_tree
 import flatpak_inputs_workflow as flatpak_flow
 import linux_appimage_zsync as appimage_zsync
 import linux_tarball_workflow as intake
+import native_package_readback as native_readback
+import native_package_workflow as native_flow
 import package_inputs
 import package_inputs_workflow as inputs_flow
 import release_rehearsal as rehearsal
@@ -490,6 +492,60 @@ def _collect_flatpak_git(reader, records, work, *, run_id, workflow_sha,
     }
 
 
+def _msi_runtime(value):
+    """Validate the MSI stage's record of the agent's Visual C++ runtime."""
+    problem = "MSI Visual C++ runtime control record is invalid"
+    _require(type(value) is dict and set(value) == {"receiptSha256", "files"}
+             and intake._matches(intake.SHA, value["receiptSha256"])
+             and type(value["files"]) is list and bool(value["files"]),
+             problem)
+    prefix = native_flow.AGENT_PREFIXES["msi"]
+    for row in value["files"]:
+        _require(type(row) is dict and set(row) == {
+                     "name", "version", "productVersion", "sha256", "bytes",
+                     "source", "deployments"}
+                 and all(type(row[key]) is str and bool(row[key])
+                         for key in ("name", "version", "productVersion"))
+                 and intake._matches(intake.SHA, row["sha256"])
+                 and type(row["bytes"]) is int and row["bytes"] > 0,
+                 problem)
+        source = row["source"]
+        _require(type(source) is dict and set(source) == {
+                     "package", "url", "packageSha256", "packageBytes", "member"}
+                 and type(source["package"]) is str
+                 and source["package"].endswith(".vsix")
+                 and type(source["url"]) is str
+                 and source["url"].startswith("https://")
+                 and source["url"].endswith("/" + source["package"])
+                 and intake._matches(intake.SHA, source["packageSha256"])
+                 and type(source["packageBytes"]) is int
+                 and source["packageBytes"] > 0
+                 and type(source["member"]) is str and bool(source["member"]),
+                 problem)
+        deployments = row["deployments"]
+        _require(type(deployments) is list and bool(deployments), problem)
+        for deployment in deployments:
+            _require(
+                type(deployment) is dict and set(deployment) == {
+                    "path", "fileId", "besideNativeModules", "measured", "result"}
+                and type(deployment["path"]) is str
+                and deployment["path"].startswith(prefix)
+                and deployment["path"].rsplit("/", 1)[-1].casefold()
+                == row["name"].casefold()
+                and type(deployment["fileId"]) is str and bool(deployment["fileId"])
+                and deployment["measured"] == {"sha256": row["sha256"],
+                                               "bytes": row["bytes"]}
+                and deployment["result"] == "MATCH"
+                and type(deployment["besideNativeModules"]) is list
+                and bool(deployment["besideNativeModules"])
+                and all(type(module) is str and module.endswith(".node")
+                        and module.rsplit("/", 1)[0]
+                        == deployment["path"].rsplit("/", 1)[0]
+                        for module in deployment["besideNativeModules"]),
+                problem)
+    return value
+
+
 def _collect_msi(reader, records, work, *, run_id, workflow_sha):
     record = _locate(records, "intcad-wix-readback", run_id=run_id,
                      workflow_sha=workflow_sha)
@@ -501,8 +557,13 @@ def _collect_msi(reader, records, work, *, run_id, workflow_sha):
              and document.get("kind") == "intcad-client-rehearsal-msi-record"
              and document.get("purpose") == "rehearsal"
              and document.get("buildInfo") == "PASS"
-             and document.get("staticCrt") == "PASS",
+             and "staticCrt" not in document
+             and document.get("desktopStaticCrt") == {
+                 "status": "PASS",
+                 "executables": sorted(
+                     native_readback.BINARY_LAYOUTS["msi"].values())},
              "MSI readback control record is invalid")
+    runtime_record = _msi_runtime(document.get("vcRuntime"))
     wix = document.get("wix")
     readback = document.get("readback")
     _require(type(wix) is dict
@@ -533,6 +594,14 @@ def _collect_msi(reader, records, work, *, run_id, workflow_sha):
                      for item in runtime["loaded"])
              and type(runtime.get("sha256")) is str,
              "Windows agent smoke runtime load record is invalid")
+    # The smoke's report stays self-attested; it must still name only the
+    # placements and bytes the control MSI stage measured.
+    placements = {row["path"]: entry["sha256"]
+                  for entry in runtime_record["files"]
+                  for row in entry["deployments"]}
+    _require(all(placements.get(native_flow.AGENT_PREFIXES["msi"] + path)
+                 == runtime["sha256"] for path in runtime["loaded"]),
+             "Windows agent smoke loaded a runtime the MSI stage did not place")
     return {
         "buildInfo": {
             "status": "PASS", "selfAttested": False,
@@ -549,9 +618,19 @@ def _collect_msi(reader, records, work, *, run_id, workflow_sha):
             "artifact": _ref(record),
         },
         "dll": {
-            "imports": {
-                "status": "PASS", "selfAttested": False,
-                "source": "control-job record (MSI stage static import check)",
+            # The desktop executables import no Visual C++ runtime DLL.
+            "desktopStaticCrt": {
+                **document["desktopStaticCrt"], "selfAttested": False,
+                "source": ("control-job record (MSI stage import check of the "
+                           "desktop executables)"),
+                "artifact": _ref(record),
+            },
+            # The agent's runtime: identity and source package from the
+            # trusted tool lock, placement measured in the staged MSI tree.
+            "runtime": {
+                **runtime_record, "selfAttested": False,
+                "source": ("control-job record (MSI stage: trusted tool lock "
+                           "and staged tree)"),
                 "artifact": _ref(record),
             },
             "loaded": {
@@ -559,6 +638,7 @@ def _collect_msi(reader, records, work, *, run_id, workflow_sha):
                 "libraries": sorted(set(runtime["loaded"])),
                 "sha256": runtime["sha256"],
                 "logSha256": runtime.get("logSha256"),
+                "matchesControlDeployments": "MATCH",
                 "selfAttested": True,
                 "source": "self-attested smoke record",
                 "artifact": _ref(smoke_record),

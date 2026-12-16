@@ -1006,6 +1006,65 @@ class NativeRecordPortabilityTests(NativeCase):
                     self.lane_stage(artifacts, context=context)
 
 
+class MsiRuntimeEvidenceTests(NativeCase):
+    """The MSI rehearsal record of the locked VC++ runtime and its placement."""
+
+    def staged(self):
+        artifacts = self.native("msi")
+        approval, stage, _ = self.extract(artifacts)
+        return approval, stage
+
+    def test_runtime_comes_from_the_lock_and_is_measured_beside_both_modules(self):
+        approval, stage = self.staged()
+        record = workflow._msi_runtime_evidence(stage, approval, self.native_lock)
+        tool = self.native_lock.tool("vcruntime140.dll")
+        self.assertEqual(record["receiptSha256"], sha(RECEIPT_RAW))
+        self.assertEqual(len(record["files"]), 1)
+        row = record["files"][0]
+        self.assertEqual(
+            (row["name"], row["version"], row["sha256"], row["bytes"]),
+            ("VCRUNTIME140.dll", tool.version, tool.executable_sha256,
+             tool.executable_bytes))
+        self.assertEqual(row["source"], {
+            "package": tool.url.rsplit("/", 1)[1], "url": tool.url,
+            "packageSha256": tool.sha256, "packageBytes": tool.bytes,
+            "member": tool.executable_path})
+        ids = {path: identity for identity, path in approval["fileIds"].items()}
+        self.assertEqual(row["deployments"], [
+            {"path": "mastra-agent/" + AST_GREP + "VCRUNTIME140.dll",
+             "fileId": ids["mastra-agent/" + AST_GREP + "VCRUNTIME140.dll"],
+             "besideNativeModules": [
+                 "mastra-agent/" + AST_GREP + "ast-grep-napi.win32-x64-msvc.node"],
+             "measured": {"sha256": sha(DLL), "bytes": len(DLL)},
+             "result": "MATCH"},
+            {"path": "mastra-agent/" + LIBSQL + "VCRUNTIME140.dll",
+             "fileId": ids["mastra-agent/" + LIBSQL + "VCRUNTIME140.dll"],
+             "besideNativeModules": ["mastra-agent/" + LIBSQL + "index.node"],
+             "measured": {"sha256": sha(DLL), "bytes": len(DLL)},
+             "result": "MATCH"},
+        ])
+
+    def test_runtime_measurement_refuses_drift_from_the_lock_or_placement(self):
+        approval, stage = self.staged()
+        dll = stage / "mastra-agent" / LIBSQL / "VCRUNTIME140.dll"
+        original = dll.read_bytes()
+        dll.write_bytes(original + b"!")
+        with self.assertRaisesRegex(intake.Refused, "staged"):
+            workflow._msi_runtime_evidence(stage, approval, self.native_lock)
+        dll.write_bytes(original)
+        module = stage / "mastra-agent" / AST_GREP / "ast-grep-napi.win32-x64-msvc.node"
+        moved = {name: row for name, row in approval["files"].items()
+                 if not name.endswith("ast-grep-napi.win32-x64-msvc.node")}
+        with self.assertRaisesRegex(intake.Refused, "native module"):
+            workflow._msi_runtime_evidence(
+                stage, approval | {"files": moved}, self.native_lock)
+        self.assertTrue(module.is_file())
+        other = self.lock_with(**{"vcruntime140.dll": runtime_row(
+            version="9.9.9.9")[0]})
+        with self.assertRaisesRegex(intake.Refused, "lock"):
+            workflow._msi_runtime_evidence(stage, approval, other)
+
+
 class NativeDeterminismTests(NativeCase):
     def test_output_is_byte_identical_across_runs(self):
         for kind in ("msi", "dmg"):
