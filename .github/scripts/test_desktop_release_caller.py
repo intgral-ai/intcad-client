@@ -115,18 +115,48 @@ def translate(expression):
     return "".join(translated)
 
 
+_STATUS_FUNCTION = re.compile(r"\b(?:success|failure|always|cancelled)\s*\(")
+
+
 def evaluate(condition, github, contexts=None, *, cancelled=False, variables=None,
-             inputs=None):
+             inputs=None, needs_names=None):
+    facts = contexts or {}
+    names = tuple(facts) if needs_names is None else tuple(needs_names)
+
+    def success():
+        if cancelled:
+            return False
+        return all(getattr(facts.get(name), "result", None) == "success"
+                   for name in names)
+
+    def failure():
+        return any(getattr(facts.get(name), "result", None) == "failure"
+                   for name in names)
+
+    def always():
+        return True
+
+    def cancelled_fn():
+        return cancelled
+
     namespace = {
         "github": SimpleNamespace(**github),
-        "needs": SimpleNamespace(**(contexts or {})),
-        "cancelled": lambda: cancelled,
+        "needs": SimpleNamespace(**facts),
+        "success": success,
+        "failure": failure,
+        "always": always,
+        "cancelled": cancelled_fn,
         "vars": SimpleNamespace(**(variables or {})),
         "inputs": SimpleNamespace(**({"reuse_run_id": ""} | (inputs or {}))),
         "format": gh_format,
         "__builtins__": {},
     }
-    return bool(eval(translate(condition), namespace))
+    expression = translate(condition)
+    if _STATUS_FUNCTION.search(condition) is None:
+        # GitHub applies success() implicitly when the if expression contains
+        # no status check function; every needed job must have succeeded.
+        expression = f"success() and ({expression})"
+    return bool(eval(expression, namespace))
 
 
 def gh_format(template, *args):
@@ -395,6 +425,7 @@ class ProtectedBuildGateTests(unittest.TestCase):
         self.text, self.top, self.jobs = split_workflow(BUILD)
 
     MSI_GATE = (
+        "!cancelled()",
         "needs.linux_tar_policy.result == 'success'",
         "needs.linux_tar_policy.outputs.enabled == 'true'",
         "needs.release_admission.result == 'success'",
@@ -403,7 +434,7 @@ class ProtectedBuildGateTests(unittest.TestCase):
         "needs.release_admission.outputs.run_attempt == github.run_attempt",
         "needs.release_admission.outputs.workflow_sha == github.workflow_sha",
         "needs.release_admission.outputs.source_date_epoch != ''",
-        "(needs.windows.result == 'success' || needs.reuse_payloads.result == 'success')",
+        "((needs.windows.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.windows.result == 'skipped'))",
         "(needs.windows.outputs.package_payload_id || needs.reuse_payloads.outputs.windows_package_payload_id) != ''",
         "(needs.windows.outputs.package_binary_pins || needs.reuse_payloads.outputs.windows_package_binary_pins) != ''",
         "needs.inputs_windows.result == 'success'",
@@ -483,6 +514,8 @@ class ProtectedBuildGateTests(unittest.TestCase):
                          {"windows", "agent_windows_smoke", "windows_msi"})
 
     DMG_GATE = (
+        "!cancelled()",
+        "needs.admit.result == 'success'",
         "needs.linux_tar_policy.result == 'success'",
         "needs.linux_tar_policy.outputs.enabled == 'true'",
         "needs.release_admission.result == 'success'",
@@ -491,7 +524,7 @@ class ProtectedBuildGateTests(unittest.TestCase):
         "needs.release_admission.outputs.run_attempt == github.run_attempt",
         "needs.release_admission.outputs.workflow_sha == github.workflow_sha",
         "needs.release_admission.outputs.source_date_epoch != ''",
-        "(needs.macos.result == 'success' || needs.reuse_payloads.result == 'success')",
+        "((needs.macos.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.macos.result == 'skipped'))",
         "(needs.macos.outputs.package_payload_id || needs.reuse_payloads.outputs.macos_package_payload_id) != ''",
         "(needs.macos.outputs.package_binary_pins || needs.reuse_payloads.outputs.macos_package_binary_pins) != ''",
         "needs.inputs_macos.result == 'success'",

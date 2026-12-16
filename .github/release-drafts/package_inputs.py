@@ -804,7 +804,9 @@ def _validate_same_run(run, run_id):
 
 def _validate_run_identity(run, run_id):
     intake._require(type(run) is dict, "invalid release run record")
-    intake._require(type(run.get("id")) is int and run.get("id") == run_id,
+    intake._require(type(run_id) is int
+                    and type(run.get("id")) is int
+                    and run["id"] == run_id,
                     "release run identity mismatch")
     intake._require(run.get("path") == RELEASE_WORKFLOW_PATH,
                     "run is not the protected desktop release workflow")
@@ -817,14 +819,18 @@ def _validate_run_identity(run, run_id):
                     "release run is not the first attempt")
     repository = run.get("repository")
     intake._require(type(repository) is dict
-                    and repository.get("id") == payload.REPOSITORY_ID,
+                    and type(repository.get("id")) is int
+                    and repository["id"] == payload.REPOSITORY_ID,
                     "wrong release repository")
     head_repository = run.get("head_repository")
     intake._require(type(head_repository) is dict
-                    and head_repository.get("id") == payload.REPOSITORY_ID,
+                    and type(head_repository.get("id")) is int
+                    and head_repository["id"] == payload.REPOSITORY_ID,
                     "wrong release head repository")
     actor = run.get("actor")
-    intake._require(type(actor) is dict and actor.get("id") == payload.ACTOR_ID,
+    intake._require(type(actor) is dict
+                    and type(actor.get("id")) is int
+                    and actor["id"] == payload.ACTOR_ID,
                     "wrong release actor")
     workflow_sha = run.get("head_sha")
     intake._require(intake._matches(intake.COMMIT, workflow_sha),
@@ -884,7 +890,9 @@ def _require_job(rows, counts, name, *, run_id, workflow_sha):
     intake._require(row.get("status") == "completed"
                     and row.get("conclusion") == "success",
                     f"release job {name!r} did not succeed")
-    intake._require(row.get("run_id") == run_id
+    intake._require(type(run_id) is int
+                    and type(row.get("run_id")) is int
+                    and row["run_id"] == run_id
                     and ("run_attempt" not in row
                          or (type(row["run_attempt"]) is int
                              and row["run_attempt"] == 1)),
@@ -947,9 +955,12 @@ def _single_artifact(records, name, *, run_id, workflow_sha):
                     f"release artifact {name!r} identity is invalid")
     run = record.get("workflow_run")
     intake._require(type(run) is dict
-                    and run.get("id") == run_id
-                    and run.get("repository_id") == payload.REPOSITORY_ID
-                    and run.get("head_repository_id") == payload.REPOSITORY_ID
+                    and type(run.get("id")) is int
+                    and run["id"] == run_id
+                    and type(run.get("repository_id")) is int
+                    and run["repository_id"] == payload.REPOSITORY_ID
+                    and type(run.get("head_repository_id")) is int
+                    and run["head_repository_id"] == payload.REPOSITORY_ID
                     and run.get("head_branch") == RELEASE_BRANCH
                     and run.get("head_sha") == workflow_sha,
                     f"release artifact {name!r} is not from this protected run")
@@ -1361,7 +1372,9 @@ def _release_documents(path, context, approved):
         producer._validate_binding(binding)
     except producer.Refused as error:
         raise Refused(str(error)) from None
-    intake._require(binding["runId"] == context["run_id"]
+    intake._require(type(binding["runId"]) is int
+                    and binding["runId"] == context["run_id"]
+                    and type(binding["runAttempt"]) is int
                     and binding["runAttempt"] == 1
                     and binding["workflowSha"] == context["workflow_sha"],
                     "release binding is not for this protected attempt")
@@ -1479,7 +1492,9 @@ def _located_artifact(records, name, *, artifact_id, digest=None, run_id,
                       workflow_sha):
     record = _single_artifact(records, name, run_id=run_id,
                               workflow_sha=workflow_sha)
-    intake._require(record["id"] == artifact_id,
+    intake._require(type(artifact_id) is int
+                    and type(record["id"]) is int
+                    and record["id"] == artifact_id,
                     f"release artifact {name!r} ID differs from its upstream locator")
     if digest is not None:
         intake._require(record["digest"] == digest,
@@ -2078,7 +2093,9 @@ def _validate_admission_locators(locators, *, binding, binding_sha256,
                     and source["tree"] == locators["source_tree"]
                     and source["lockSha256"] == locators["lock_sha256"],
                     "release admission source differs from the admission outputs")
-    intake._require(admission["runId"] == locators["run_id"]
+    intake._require(type(admission["runId"]) is int
+                    and admission["runId"] == locators["run_id"]
+                    and type(admission["runAttempt"]) is int
                     and admission["runAttempt"] == locators["run_attempt"]
                     and admission["workflowSha"] == locators["workflow_sha"],
                     "release admission run differs from the admission outputs")
@@ -2120,11 +2137,14 @@ def _validate_native_receipt(receipt, kind, binding, *, run_id, workflow_sha):
                     "invalid native build receipt scope")
     run = receipt.get("run")
     intake._require(type(run) is dict
-                    and run.get("repository_id") == payload.REPOSITORY_ID
-                    and run.get("actor_id") == payload.ACTOR_ID
-                    and run.get("run_id") == run_id
+                    and type(run.get("repository_id")) is int
+                    and run["repository_id"] == payload.REPOSITORY_ID
+                    and type(run.get("actor_id")) is int
+                    and run["actor_id"] == payload.ACTOR_ID
+                    and type(run.get("run_id")) is int
+                    and run["run_id"] == run_id
                     and type(run.get("run_attempt")) is int
-                    and run.get("run_attempt") == 1
+                    and run["run_attempt"] == 1
                     and run.get("workflow_sha") == workflow_sha,
                     "native build receipt is not from this protected run")
     intake._require(run.get("workflow_ref") == payload.WORKFLOW_REF,

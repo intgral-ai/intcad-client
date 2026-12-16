@@ -1678,6 +1678,7 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
     FOUR_JOBS = ("linux_tar_input", "linux_deb", "linux_rpm",
                  "linux_appimage")
     LINUX_CONSUMER_GATE = (
+        '!cancelled()',
         "needs.linux_tar_policy.result == 'success'",
         "needs.linux_tar_policy.outputs.enabled == 'true'",
         "(github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call')",
@@ -1687,7 +1688,7 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         "github.ref == 'refs/heads/main' && github.ref_protected",
         "github.actor_id == '61653609'",
         "github.run_attempt == '1'",
-        "(needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success')",
+        "((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped'))",
         "needs.release_admission.result == 'success'",
         "(needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true'",
         "needs.release_admission.outputs.approved == 'true'",

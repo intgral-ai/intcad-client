@@ -23,8 +23,8 @@ import payload_record_workflow  # noqa: E402
 import release_workflow_rules as rules  # noqa: E402
 from test_desktop_release_caller import (  # noqa: E402
     ACTOR_ID, BUILD_REF, CALLER, CALLER_REF, REPOSITORY, REPOSITORY_ID,
-    RUN_ID, SOURCE, WORKFLOW_SHA, evaluate, github_context, needs,
-    split_workflow,
+    RUN_ID, SOURCE, WORKFLOW_SHA, evaluate, gate_value, github_context,
+    needs, split_workflow,
 )
 
 NAME = "workflows/desktop-build.yml"
@@ -117,6 +117,147 @@ def base_contexts():
     }
 
 
+SELECTED_PAIR_JOBS = {
+    "inputs_linux": ["build", "linux_build_payload"],
+    "inputs_windows": ["windows"],
+    "inputs_macos": ["macos"],
+    "payload_record": ["build", "windows", "macos", "linux_build_payload"],
+    "flatpak_runtime_check": ["build", "linux_build_payload"],
+    "inputs_flatpak": ["build", "linux_build_payload"],
+    "linux_tar_input": ["linux_build_payload"],
+    "linux_deb": ["linux_build_payload"],
+    "linux_rpm": ["linux_build_payload"],
+    "linux_appimage": ["linux_build_payload"],
+    "windows_msi": ["windows"],
+    "macos_dmg": ["macos"],
+}
+
+AUDIT_JOBS = ("linux_tar", "linux_arch", "linux_flatpak", "release_stage")
+
+
+def job_outputs(*, result="success", **values):
+    return SimpleNamespace(result=result, outputs=Outputs(**values))
+
+
+def eval_job(jobs, name, contexts, *, cancelled=False, inputs_value=""):
+    needed = tuple(needs(jobs[name]))
+    return evaluate(
+        gate_value(jobs, name), github_context(), contexts,
+        cancelled=cancelled, inputs={"reuse_run_id": inputs_value},
+        needs_names=needed,
+    )
+
+
+def complete_contexts(*, fresh=True):
+    sha = "sha256:" + "a" * 64
+    binding = "sha256:" + "c" * 64
+    qualification = "sha256:" + "e" * 64
+    common = {
+        "engine_revision": "f" * 40,
+        "source_revision": SOURCE,
+        "source_tree": "1" * 40,
+        "lock_sha256": "sha256:" + "2" * 64,
+        "workflow_sha": WORKFLOW_SHA,
+        "run_id": RUN_ID,
+        "run_attempt": "1",
+    }
+    values = reuse_outputs_values()
+    contexts = {
+        "admit": job_outputs(source_commit=SOURCE),
+        "release_admission": job_outputs(
+            approved="true", artifact_id="11",
+            artifact_digest="d" * 64, binding_sha256=binding,
+            qualification_sha256=qualification,
+            engine_revision=common["engine_revision"],
+            source_revision=SOURCE, source_tree=common["source_tree"],
+            lock_sha256=common["lock_sha256"], workflow_sha=WORKFLOW_SHA,
+            run_id=RUN_ID, run_attempt="1", version="0.1.4",
+            source_date_epoch="1797316305"),
+        "linux_tar_policy": job_outputs(enabled="true"),
+        "agent_linux": job_outputs(
+            artifact_id="31", artifact_digest=sha, tree_sha256=sha,
+            record_sha256=sha),
+        "agent_windows": job_outputs(
+            artifact_id="32", artifact_digest=sha, tree_sha256=sha,
+            record_sha256=sha),
+        "agent_windows_smoke": job_outputs(
+            artifact_id="33", artifact_digest=sha, tree_sha256=sha,
+            smoke_sha256=sha),
+        "agent_macos": job_outputs(
+            artifact_id="34", artifact_digest=sha, tree_sha256=sha,
+            record_sha256=sha),
+        "agent_macos_smoke": job_outputs(
+            artifact_id="35", artifact_digest=sha, tree_sha256=sha,
+            smoke_sha256=sha),
+        "inputs_linux": job_outputs(pins='{"x":1}'),
+        "inputs_windows": job_outputs(pins='{"x":1}'),
+        "inputs_macos": job_outputs(pins='{"x":1}'),
+        "inputs_flatpak": job_outputs(pins='{"x":1}'),
+        "flatpak_runtime_check": job_outputs(
+            artifact_id="41", artifact_digest=sha),
+        "linux_tar_input": job_outputs(
+            verified="true", artifact_id="101", archive_sha256=sha,
+            archive_bytes="100",
+            tarball_name="intcad-0.1.4-linux-x86_64.tar.gz",
+            tarball_sha256=sha, tarball_bytes="1024",
+            handoff_sha256=sha, handoff_bytes="64",
+            binding_sha256=binding, **common),
+        "linux_tar": job_outputs(
+            smoke_verified="true", smoke_evidence_id="61",
+            smoke_evidence_archive_sha256=sha),
+    }
+    for lane in ("linux_deb", "linux_rpm", "linux_appimage", "linux_arch",
+                 "linux_flatpak", "windows_msi", "macos_dmg"):
+        lane_values = {
+            "verified": "true", "artifact_id": "201",
+            "archive_sha256": sha, "package_sha256": sha,
+            "package_bytes": "512", "binding_sha256": binding,
+        }
+        if lane == "linux_appimage":
+            lane_values.update({
+                "zsync_artifact_id": "301",
+                "zsync_archive_sha256": sha, "zsync_sha256": sha})
+        contexts[lane] = job_outputs(**lane_values)
+    if fresh:
+        contexts.update({
+            "build": job_outputs(
+                run_id=RUN_ID, run_attempt="1",
+                workflow_sha=WORKFLOW_SHA, artifact_id="11",
+                archive_sha256=sha, receipt_artifact_id="12",
+                receipt_artifact_digest=sha, inventory_sha256=sha,
+                inventory_bytes="20", intcad_sha256=sha, intcad_bytes="21",
+                intcad_cli_sha256=sha, intcad_cli_bytes="22",
+                cache_handoff=""),
+            "linux_build_payload": job_outputs(
+                verified="true", artifact_id="11", archive_sha256=sha,
+                archive_bytes="100", inventory_sha256=sha,
+                inventory_bytes="20", intcad_sha256=sha, intcad_bytes="21",
+                intcad_cli_sha256=sha, intcad_cli_bytes="22",
+                binding_sha256=binding, qualification_sha256=qualification,
+                **common),
+            "windows": job_outputs(
+                package_payload_id="51", package_payload_sha256=sha,
+                package_binary_pins='{"intcad.exe":{}}',
+                receipt_artifact_id="52", receipt_artifact_digest=sha,
+                cache_handoff=""),
+            "macos": job_outputs(
+                package_payload_id="53", package_payload_sha256=sha,
+                package_binary_pins='{"intcad":{}}',
+                receipt_artifact_id="54", receipt_artifact_digest=sha,
+                cache_handoff=""),
+            "reuse_payloads": job_outputs(result="skipped"),
+        })
+    else:
+        contexts.update({
+            "build": job_outputs(result="skipped"),
+            "linux_build_payload": job_outputs(result="skipped"),
+            "windows": job_outputs(result="skipped"),
+            "macos": job_outputs(result="skipped"),
+            "reuse_payloads": job_outputs(result="success", **values),
+        })
+    return contexts
+
+
 class ReuseWorkflowJobTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -177,14 +318,11 @@ class ReuseWorkflowJobTests(unittest.TestCase):
             "linux_build_payload": arm(verified="true"),
         }
         for job in ("build", "windows", "macos", "linux_build_payload"):
-            gate = " ".join(self.scalar(job, "if").split())
             with self.subTest(job=job):
-                self.assertTrue(evaluate(
-                    gate, github_context(), contexts,
-                    inputs={"reuse_run_id": ""}))
-                self.assertFalse(evaluate(
-                    gate, github_context(), contexts,
-                    inputs={"reuse_run_id": "17"}))
+                self.assertTrue(eval_job(
+                    self.jobs, job, contexts, inputs_value=""))
+                self.assertFalse(eval_job(
+                    self.jobs, job, contexts, inputs_value="17"))
 
     def test_reuse_job_is_isolated_control_only_with_exact_outputs(self):
         job = "reuse_payloads"
@@ -418,6 +556,103 @@ class ReuseWorkflowJobTests(unittest.TestCase):
         self.assertNotIn("secrets[", self.text)
         self.assertEqual(self.text.count("id-token:"), 6)
 
+    def test_skippable_path_jobs_need_status_and_selected_path_when_both_exist(self):
+        for job in SELECTED_PAIR_JOBS:
+            gate = gate_value(self.jobs, job)
+            with self.subTest(job=job):
+                self.assertIn("!cancelled()", gate)
+                self.assertIn("needs.reuse_payloads.result == 'skipped'", gate)
+        self.assertIn("needs.admit.result == 'success'",
+                      gate_value(self.jobs, "macos_dmg"))
+
+    def test_implicit_success_and_cancellation_for_fresh_and_reuse_paths(self):
+        fresh = complete_contexts(fresh=True)
+        reuse = complete_contexts(fresh=False)
+        for job in SELECTED_PAIR_JOBS:
+            with self.subTest(path="fresh", job=job):
+                self.assertTrue(eval_job(
+                    self.jobs, job, fresh, inputs_value=""))
+            with self.subTest(path="reuse", job=job):
+                self.assertTrue(eval_job(
+                    self.jobs, job, reuse, inputs_value="17"))
+            with self.subTest(path="cancelled-fresh", job=job):
+                self.assertFalse(eval_job(
+                    self.jobs, job, fresh, cancelled=True,
+                    inputs_value=""))
+            with self.subTest(path="cancelled-reuse", job=job):
+                self.assertFalse(eval_job(
+                    self.jobs, job, reuse, cancelled=True,
+                    inputs_value="17"))
+        for job in AUDIT_JOBS:
+            with self.subTest(path="audit-fresh", job=job):
+                self.assertTrue(eval_job(
+                    self.jobs, job, fresh, inputs_value=""))
+            with self.subTest(path="audit-reuse", job=job):
+                self.assertTrue(eval_job(
+                    self.jobs, job, reuse, inputs_value="17"))
+            with self.subTest(path="audit-cancelled", job=job):
+                self.assertFalse(eval_job(
+                    self.jobs, job, fresh, cancelled=True,
+                    inputs_value=""))
+
+    def test_upstream_failure_skipped_and_dual_success_are_refused(self):
+        fresh = complete_contexts(fresh=True)
+        reuse = complete_contexts(fresh=False)
+        for job, producers in SELECTED_PAIR_JOBS.items():
+            for producer in producers:
+                with self.subTest(path="fresh-producer-failure",
+                                  job=job, producer=producer):
+                    changed = dict(fresh)
+                    original = fresh[producer].outputs
+                    changed[producer] = job_outputs(
+                        result="failure", **original.__dict__)
+                    self.assertFalse(eval_job(
+                        self.jobs, job, changed, inputs_value=""))
+                with self.subTest(path="reuse-producer-not-skipped",
+                                  job=job, producer=producer):
+                    changed = dict(reuse)
+                    changed[producer] = fresh[producer]
+                    self.assertFalse(eval_job(
+                        self.jobs, job, changed, inputs_value="17"))
+                with self.subTest(path="fresh-reuse-not-skipped",
+                                  job=job, producer=producer):
+                    changed = dict(fresh)
+                    changed["reuse_payloads"] = reuse["reuse_payloads"]
+                    self.assertFalse(eval_job(
+                        self.jobs, job, changed, inputs_value=""))
+                with self.subTest(path="fresh-producer-skipped",
+                                  job=job, producer=producer):
+                    changed = dict(fresh)
+                    changed[producer] = job_outputs(result="skipped")
+                    self.assertFalse(eval_job(
+                        self.jobs, job, changed, inputs_value=""))
+            with self.subTest(path="reuse-failure", job=job):
+                changed = dict(reuse)
+                original = reuse["reuse_payloads"].outputs
+                changed["reuse_payloads"] = job_outputs(
+                    result="failure", **original.__dict__)
+                self.assertFalse(eval_job(
+                    self.jobs, job, changed, inputs_value="17"))
+            with self.subTest(path="reuse-skipped", job=job):
+                changed = dict(reuse)
+                changed["reuse_payloads"] = job_outputs(result="skipped")
+                self.assertFalse(eval_job(
+                    self.jobs, job, changed, inputs_value="17"))
+        # Audit consumers must be skipped when their direct upstream fails or
+        # is unexpectedly skipped, and cancelled runs never execute them.
+        for job, upstream in (
+            ("linux_tar", "linux_tar_input"),
+            ("linux_arch", "linux_tar_input"),
+            ("linux_flatpak", "linux_tar_input"),
+            ("release_stage", "linux_deb"),
+        ):
+            for result in ("failure", "skipped"):
+                with self.subTest(audit=job, result=result):
+                    changed = dict(fresh)
+                    changed[upstream] = job_outputs(result=result)
+                    self.assertFalse(eval_job(
+                        self.jobs, job, changed, inputs_value=""))
+
     def test_policy_admits_only_the_optional_strict_reuse_input(self):
         control = "a" * 40
         env = {
@@ -453,13 +688,22 @@ class ReuseWorkflowJobTests(unittest.TestCase):
             {"reuse_run_id": "0"}, {"reuse_run_id": "01"},
             {"reuse_run_id": " 1"}, {"reuse_run_id": "-1"},
             {"reuse_run_id": 123}, {"reuse_run_id": True},
-            {"reuse_run_id": "1" * 21},
+            {"reuse_run_id": "1" * 21}, {"reuse_run_id": "12345"},
             {"reuse_run_id": "1", "source": SOURCE},
             {"source": SOURCE},
         ):
             with self.subTest(inputs=inputs), self.assertRaises(
                     policy.PolicyError):
                 policy.admit_run(env, event | {"inputs": inputs})
+        direct_env = {key: value for key, value in env.items()
+                      if not key.startswith("CONTROL_")}
+        direct_env["GITHUB_WORKFLOW_REF"] = policy.WORKFLOW_REF
+        self.assertEqual(policy.admit_run(
+            direct_env, event | {"inputs": {"reuse_run_id": ""}})["run_id"],
+            12345)
+        with self.assertRaises(policy.PolicyError):
+            policy.admit_run(
+                direct_env, event | {"inputs": {"reuse_run_id": "1"}})
 
     def test_reuse_document_builder_matches_runtime_schema(self):
         self.assertEqual(payload_reuse.ARTIFACT_NAME, "intcad-payload-record")

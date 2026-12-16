@@ -21,7 +21,7 @@ original artifact pins.
 
 import argparse
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -43,6 +43,7 @@ LANES = ("linux", "msi", "dmg")
 MAX_RECORD_BYTES = 256 * 1024
 MAX_RECORD_ARCHIVE_BYTES = 2 * 1024 * 1024
 REQUEST_ENV = "INTCAD_REUSE_REQUESTED_RUN_ID"
+REUSE_CHAIN_REFUSED = "chained reuse payload record is not allowed"
 
 _DECIMAL = package_inputs._DECIMAL
 _SHA = intake.SHA
@@ -271,12 +272,30 @@ def build_reuse_document(record, record_pin):
     return document
 
 
-def _validate_prior_run(reader, reuse_run_id, *,
+def _strict_timestamp(value, label):
+    _require(type(value) is str
+             and package_inputs._TIMESTAMP.fullmatch(value) is not None,
+             f"invalid {label} creation time")
+    try:
+        return datetime.fromisoformat(value[:-1] + "+00:00")
+    except ValueError:
+        raise Refused(f"invalid {label} creation time") from None
+
+
+def _validate_prior_run(reader, reuse_run_id, *, current_created_at,
                         expected_workflow_sha=None):
     run = package_inputs._document(
         reader, package_inputs.RUN_ROUTE.format(run_id=reuse_run_id),
         package_inputs.MAX_RUN_BYTES, "prior release run record")
     state = package_inputs._validate_run_identity(run, reuse_run_id)
+    _require(state["status"] == "completed",
+             "prior release run is not completed")
+    prior_created = _strict_timestamp(
+        state["created_at"], "prior release run")
+    current_created = _strict_timestamp(
+        current_created_at, "current release run")
+    _require(prior_created < current_created,
+             "prior release run was not created before the current run")
     if expected_workflow_sha is not None:
         _require(state["workflow_sha"] == expected_workflow_sha,
                  "prior release run names another workflow SHA")
@@ -298,8 +317,10 @@ def _prior_metadata(reader, *, name, artifact_id, digest, size,
         reader,
         f"repos/{payload.REPOSITORY}/actions/artifacts/{artifact_id}",
         transport.MAX_METADATA_BYTES, f"{label} metadata")
-    _require(type(metadata) is dict and metadata.get("id") == artifact_id
+    _require(type(metadata) is dict
              and type(metadata.get("id")) is int
+             and type(artifact_id) is int
+             and metadata["id"] == artifact_id
              and metadata.get("name") == name
              and metadata.get("digest") == digest
              and metadata.get("expired") is False
@@ -309,9 +330,13 @@ def _prior_metadata(reader, *, name, artifact_id, digest, size,
              f"invalid prior {label} artifact metadata")
     run = metadata.get("workflow_run")
     _require(type(run) is dict
-             and run.get("id") == prior_run_id
-             and run.get("repository_id") == payload.REPOSITORY_ID
-             and run.get("head_repository_id") == payload.REPOSITORY_ID
+             and type(run.get("id")) is int
+             and type(prior_run_id) is int
+             and run["id"] == prior_run_id
+             and type(run.get("repository_id")) is int
+             and run["repository_id"] == payload.REPOSITORY_ID
+             and type(run.get("head_repository_id")) is int
+             and run["head_repository_id"] == payload.REPOSITORY_ID
              and run.get("head_branch") == "main"
              and run.get("head_sha") == prior_workflow_sha,
              f"prior {label} artifact is not from the source run")
@@ -332,11 +357,13 @@ def _download_prior(reader, metadata, destination, *, prior_run_id,
         reader, metadata, metadata["name"], limit, destination, context,
         now=now, min_lifetime=min_lifetime)
     _require(type(actual) is dict
-             and actual.get("id") == metadata["id"]
+             and type(actual.get("id")) is int
+             and actual["id"] == metadata["id"]
              and actual.get("name") == metadata["name"]
              and actual.get("digest") == metadata["digest"]
              and actual.get("expired") is False
-             and actual.get("size_in_bytes") == metadata["size_in_bytes"],
+             and type(actual.get("size_in_bytes")) is int
+             and actual["size_in_bytes"] == metadata["size_in_bytes"],
              f"prior {label} artifact changed while downloading")
     _remaining(actual, f"prior {label}", now, min_lifetime)
     return actual
@@ -371,6 +398,8 @@ def _read_record_archive(archive_path, record_pin=None):
                  + "\n").encode("utf-8")
     _require(raw == canonical,
              "payload record is not canonical deterministic JSON")
+    _require(not (type(record) is dict and "reuse" in record),
+             REUSE_CHAIN_REFUSED)
     import payload_record_workflow as record_workflow
     record_workflow._validate_record(record)
     return record, raw
@@ -469,7 +498,8 @@ def verify_reuse(reader, reuse, *, current_run_id, shared, control,
     prior_run_id = locator["sourceRunId"]
     prior_workflow_sha = locator["workflowSha"]
     _validate_prior_run(
-        reader, prior_run_id, expected_workflow_sha=prior_workflow_sha)
+        reader, prior_run_id, current_created_at=shared.created_at,
+        expected_workflow_sha=prior_workflow_sha)
     pin = locator["record"]
     metadata = _prior_metadata(
         reader, name=pin["artifactName"], artifact_id=pin["artifactId"],
@@ -512,7 +542,8 @@ def resolve_reuse(reader, *, current_run_id, shared, control,
     _require(reuse_run_id != current_run_id,
              "reuse source run must be an earlier run")
     now, min_lifetime = package_inputs._sampled_time(now, min_lifetime)
-    state = _validate_prior_run(reader, reuse_run_id)
+    state = _validate_prior_run(
+        reader, reuse_run_id, current_created_at=shared.created_at)
     prior_workflow_sha = state["workflow_sha"]
     records = package_inputs._artifact_listing(reader, reuse_run_id)
     found = [row for row in records if row.get("name") == ARTIFACT_NAME]
@@ -527,9 +558,12 @@ def resolve_reuse(reader, *, current_run_id, shared, control,
              "prior payload record identity is invalid")
     prior_run = row.get("workflow_run")
     _require(type(prior_run) is dict
-             and prior_run.get("id") == reuse_run_id
-             and prior_run.get("repository_id") == payload.REPOSITORY_ID
-             and prior_run.get("head_repository_id") == payload.REPOSITORY_ID
+             and type(prior_run.get("id")) is int
+             and prior_run["id"] == reuse_run_id
+             and type(prior_run.get("repository_id")) is int
+             and prior_run["repository_id"] == payload.REPOSITORY_ID
+             and type(prior_run.get("head_repository_id")) is int
+             and prior_run["head_repository_id"] == payload.REPOSITORY_ID
              and prior_run.get("head_branch") == "main"
              and prior_run.get("head_sha") == prior_workflow_sha,
              "prior payload record is not from the source run")

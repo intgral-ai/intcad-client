@@ -9,6 +9,7 @@ runner or upload is touched.
 
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+from datetime import timedelta
 import io
 import json
 from pathlib import Path
@@ -104,6 +105,7 @@ class ReuseFixture(PayloadRecordFixture):
         self.new_run = deepcopy(self.prior_run)
         self.new_run.update({
             "id": NEW_RUN_ID, "head_sha": self.head_sha,
+            "created_at": "2026-12-14T10:00:00Z",
             "status": "in_progress", "conclusion": None,
             "referenced_workflows": [{
                 "path": f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}",
@@ -256,7 +258,8 @@ class ReuseFixture(PayloadRecordFixture):
         publish = Path(outputs["publish"])
         wrapped = outer_zip(publish)
         artifact_name = inputs_workflow.ARTIFACT_NAMES[lane]
-        artifact_id = 1920001 if lane == "msi" else 1930001
+        artifact_id = {"linux": 1910001, "msi": 1920001,
+                       "dmg": 1930001}[lane]
         self.new_records[artifact_name] = self.record(
             artifact_id, artifact_name, wrapped, run_id=NEW_RUN_ID,
             head_sha=self.head_sha)
@@ -397,6 +400,37 @@ class ReuseFixture(PayloadRecordFixture):
             candidate=self.source if candidate is None else candidate,
         )
 
+    def fabricated_older_reuse(self):
+        original = deepcopy(payload_reuse.original_pins(self.prior_record_doc))
+        original["admission"]["artifactId"] += 500000
+        original["admission"]["digest"] = sha(b"older-admission")
+        original["admission"]["size"] = 101
+        for lane in ("linux", "msi", "dmg"):
+            for kind in ("payload", "receipt"):
+                pin = original["lanes"][lane][kind]
+                pin["artifactId"] += 500000
+                pin["digest"] = sha(
+                    f"older-{lane}-{kind}".encode())
+                pin["size"] = 102
+        for lane in ("msi", "dmg"):
+            row = original["packageInputs"][lane]
+            row["pinsSha256"] = sha(f"older-{lane}-pins".encode())
+            row["upload"]["artifactId"] += 500000
+            row["upload"]["digest"] = sha(
+                f"older-{lane}-upload".encode())
+        return {
+            "sourceRunId": 123456,
+            "workflowSha": "d" * 40,
+            "sourceToolLockSha256": "sha256:" + "c" * 64,
+            "record": {
+                "artifactName": payload_reuse.ARTIFACT_NAME,
+                "artifactId": 888888,
+                "digest": sha(b"older-record-outer"),
+                "recordSha256": sha(b"older-record-member"),
+            },
+            "originalPins": original,
+        }
+
     def install_prior_record(self, document, *, canonical=True):
         raw = (json.dumps(document, sort_keys=True, separators=(",", ":"))
                + "\n").encode()
@@ -420,6 +454,17 @@ class ReuseFixture(PayloadRecordFixture):
                 "recordSha256": sha(raw),
             })
         return raw, wrapped
+
+    def load_reuse_shared(self):
+        root = self.directory / f"shared-work-{getattr(self, '_shared', 0)}"
+        self._shared = getattr(self, "_shared", 0) + 1
+        root.mkdir(mode=0o700)
+        reader = FakeReader(self.routes())
+        return package_inputs.load_shared_inputs(
+            NEW_RUN_ID, reader, root, control=self.control,
+            trusted_control_sha=self.head_sha,
+            locators=self.locators_for("linux"), now=NOW,
+            require_lane_jobs=False)
 
     def refusal(self):
         return self.assertRaises(package_inputs.Refused)
@@ -473,16 +518,6 @@ class ReusePositiveTests(ReuseFixture):
             work=self.directory / "resolved", now=NOW)
         self.assertEqual(resolved["reuse"], self.reuse)
         self.assertEqual(resolved["record"], self.prior_record_doc)
-
-    def load_reuse_shared(self):
-        root = self.directory / "shared-work"
-        root.mkdir(mode=0o700, exist_ok=True)
-        reader = FakeReader(self.routes())
-        return package_inputs.load_shared_inputs(
-            NEW_RUN_ID, reader, root, control=self.control,
-            trusted_control_sha=self.head_sha,
-            locators=self.locators_for("linux"), now=NOW,
-            require_lane_jobs=False)
 
     def test_package_inputs_workflow_reuse_records_original_pins(self):
         for lane in ("msi", "dmg"):
@@ -673,6 +708,39 @@ class ReusePriorRunRefusalTests(ReuseFixture):
             row for row in self.prior_jobs
             if row["name"] != record_module.RECORD_JOB_NAME]
         with self.refusal():
+            self.load_reuse("linux")
+
+    def test_prior_run_must_be_earlier_and_completed(self):
+        for created_at in (
+            "2026-12-14T10:00:00Z",  # same second as the current run
+            "2026-12-14T11:00:00Z",  # later than the current run
+            "2026-02-30T09:00:00Z",  # malformed calendar timestamp
+            "2026-12-14T09:00:00+00:00",
+        ):
+            with self.subTest(created_at=created_at):
+                self.prior_run["created_at"] = created_at
+                with self.refusal():
+                    self.load_reuse("linux")
+        self.prior_run["created_at"] = "2026-12-14T09:00:00Z"
+        for status in ("in_progress", "queued", "waiting", "pending"):
+            with self.subTest(status=status):
+                self.prior_run["status"] = status
+                with self.refusal():
+                    self.load_reuse("linux")
+        self.prior_run["status"] = "completed"
+        for conclusion in ("success", "failure", "cancelled", "timed_out"):
+            with self.subTest(conclusion=conclusion):
+                self.prior_run["conclusion"] = conclusion
+                self.assertEqual(self.load_reuse("linux").shared.run_id,
+                                 NEW_RUN_ID)
+
+    def test_chained_reuse_record_is_refused(self):
+        document = deepcopy(self.prior_record_doc)
+        document["reuse"] = self.fabricated_older_reuse()
+        self.install_prior_record(document)
+        with self.assertRaisesRegex(
+                package_inputs.Refused,
+                payload_reuse.REUSE_CHAIN_REFUSED):
             self.load_reuse("linux")
 
     def test_wrong_prior_workflow_sha_is_refused(self):
@@ -924,6 +992,110 @@ class ReuseInputValidationTests(unittest.TestCase):
                     package_inputs.Refused):
                 payload_reuse.reader_allows_route(
                     stale, run_ids=(bad,))
+
+
+class StrictIntegerComparisonTests(ReuseFixture):
+    def test_current_run_identity_rejects_float_repository_and_actor_ids(self):
+        for section, field, value in (
+            ("repository", "id", float(REPOSITORY_ID)),
+            ("head_repository", "id", float(REPOSITORY_ID)),
+            ("actor", "id", float(package_inputs.payload.ACTOR_ID)),
+        ):
+            with self.subTest(section=section, field=field):
+                original = self.new_run[section][field]
+                self.new_run[section][field] = value
+                try:
+                    with self.refusal():
+                        self.load_reuse("linux")
+                finally:
+                    self.new_run[section][field] = original
+
+    def test_job_run_id_and_artifact_workflow_run_id_are_strict_ints(self):
+        sha_commit = "a" * 40
+        for value in (1.0, True):
+            with self.subTest(kind="job", value=value):
+                row = {
+                    "name": "x", "status": "completed",
+                    "conclusion": "success", "run_id": value,
+                    "head_sha": sha_commit,
+                }
+                with self.assertRaises(package_inputs.Refused):
+                    package_inputs._require_job(
+                        [row], {"x": 1}, "x", run_id=1,
+                        workflow_sha=sha_commit)
+            with self.subTest(kind="artifact", value=value):
+                record = self.record(
+                    999001, "x", b"data", run_id=1,
+                    head_sha=sha_commit)
+                record["workflow_run"]["id"] = value
+                with self.assertRaises(package_inputs.Refused):
+                    package_inputs._single_artifact(
+                        [record], "x", run_id=1,
+                        workflow_sha=sha_commit)
+
+    def test_native_receipt_run_id_is_a_strict_int(self):
+        receipt = self.native_receipt("msi")
+        receipt["run"]["run_id"] = NEW_RUN_ID
+        package_inputs._validate_native_receipt(
+            receipt, "msi", self.binding, run_id=NEW_RUN_ID,
+            workflow_sha=self.head_sha)
+        for value in (float(NEW_RUN_ID),):
+            with self.subTest(value=value):
+                changed = deepcopy(receipt)
+                changed["run"]["run_id"] = value
+                with self.assertRaises(package_inputs.Refused):
+                    package_inputs._validate_native_receipt(
+                        changed, "msi", self.binding,
+                        run_id=NEW_RUN_ID, workflow_sha=self.head_sha)
+        changed = deepcopy(receipt)
+        changed["run"]["run_id"] = True
+        with self.assertRaises(package_inputs.Refused):
+            package_inputs._validate_native_receipt(
+                changed, "msi", self.binding, run_id=1,
+                workflow_sha=self.head_sha)
+
+    def test_prior_artifact_metadata_run_id_is_a_strict_int(self):
+        digest = sha(b"artifact")
+        metadata = {
+            "id": 950001, "name": "intcad-payload-record",
+            "digest": digest, "expired": False, "size_in_bytes": 4,
+            "expires_at": "2026-12-20T12:00:00Z",
+            "workflow_run": {
+                "id": 18, "repository_id": REPOSITORY_ID,
+                "head_repository_id": REPOSITORY_ID,
+                "head_branch": "main", "head_sha": "c" * 40,
+            },
+        }
+        path = (f"repos/{package_inputs.payload.REPOSITORY}/actions/"
+                "artifacts/950001")
+        for prior_run_id, value in ((18, 18.0), (1, True)):
+            with self.subTest(prior_run_id=prior_run_id, value=value):
+                changed = deepcopy(metadata)
+                changed["workflow_run"]["id"] = value
+                reader = FakeReader({path: encode(changed)})
+                with self.assertRaises(package_inputs.Refused):
+                    payload_reuse._prior_metadata(
+                        reader, name="intcad-payload-record",
+                        artifact_id=950001, digest=digest, size=4,
+                        prior_run_id=prior_run_id,
+                        prior_workflow_sha="c" * 40, limit=1024,
+                        label="prior artifact", now=NOW,
+                        min_lifetime=timedelta(0))
+
+    def test_resolve_rejects_float_workflow_run_id_in_prior_listing(self):
+        record = self.prior_records[RECORD_NAME]
+        clean = deepcopy(record)
+        record["workflow_run"]["id"] = float(RUN_ID)
+        self.prior_records[RECORD_NAME] = record
+        self.metadata_overrides[record["id"]] = clean
+        shared = self.load_reuse_shared()
+        with self.refusal():
+            payload_reuse.resolve_reuse(
+                FakeReader(self.routes()), current_run_id=NEW_RUN_ID,
+                shared=shared, control=self.control,
+                trusted_control_sha=self.head_sha, candidate=self.source,
+                reuse_run_id=RUN_ID, work=self.directory / "resolved-float",
+                now=NOW)
 
 
 class ReuseCliTests(unittest.TestCase):

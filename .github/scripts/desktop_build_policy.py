@@ -169,6 +169,11 @@ def admit_run(env, event):
                 and (reuse_run_id == "" or re.fullmatch(
                     r"[1-9][0-9]{0,19}", reuse_run_id) is not None),
                 "invalid reuse_run_id input")
+        if reuse_run_id != "":
+            require(env.get("GITHUB_WORKFLOW_REF") == CALLER_WORKFLOW_REF,
+                    "reuse_run_id requires the protected release caller")
+            require(int(reuse_run_id) != int(run_id),
+                    "reuse_run_id names the current run")
     require_fields(event.get("repository"), {
         "id": REPOSITORY_ID, "full_name": REPOSITORY, "private": True, "default_branch": "main",
     }, "event repository")

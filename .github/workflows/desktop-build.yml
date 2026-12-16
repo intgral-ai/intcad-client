@@ -1393,7 +1393,7 @@ jobs:
       needs.release_admission.outputs.source_date_epoch != '' &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
-      (needs.build.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.build.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.build.result == 'skipped')) &&
       (needs.build.outputs.run_id || needs.reuse_payloads.outputs.build_run_id) == github.run_id &&
       (needs.build.outputs.run_attempt || needs.reuse_payloads.outputs.build_run_attempt) == github.run_attempt &&
       (needs.build.outputs.workflow_sha || needs.reuse_payloads.outputs.build_workflow_sha) == github.workflow_sha &&
@@ -1407,7 +1407,7 @@ jobs:
       (needs.build.outputs.intcad_bytes || needs.reuse_payloads.outputs.build_intcad_bytes) != '' &&
       (needs.build.outputs.intcad_cli_sha256 || needs.reuse_payloads.outputs.build_intcad_cli_sha256) != '' &&
       (needs.build.outputs.intcad_cli_bytes || needs.reuse_payloads.outputs.build_intcad_cli_bytes) != '' &&
-      (needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
       (needs.linux_build_payload.outputs.artifact_id || needs.reuse_payloads.outputs.linux_artifact_id) != '' &&
       (needs.linux_build_payload.outputs.archive_sha256 || needs.reuse_payloads.outputs.linux_archive_sha256) != '' &&
@@ -1579,7 +1579,7 @@ jobs:
       needs.release_admission.outputs.source_date_epoch != '' &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
-      (needs.windows.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.windows.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.windows.result == 'skipped')) &&
       (needs.windows.outputs.package_payload_id || needs.reuse_payloads.outputs.windows_package_payload_id) != '' &&
       (needs.windows.outputs.package_payload_sha256 || needs.reuse_payloads.outputs.windows_package_payload_sha256) != '' &&
       (needs.windows.outputs.package_binary_pins || needs.reuse_payloads.outputs.windows_package_binary_pins) != '' &&
@@ -1703,7 +1703,7 @@ jobs:
       needs.release_admission.outputs.source_date_epoch != '' &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
-      (needs.macos.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.macos.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.macos.result == 'skipped')) &&
       (needs.macos.outputs.package_payload_id || needs.reuse_payloads.outputs.macos_package_payload_id) != '' &&
       (needs.macos.outputs.package_payload_sha256 || needs.reuse_payloads.outputs.macos_package_payload_sha256) != '' &&
       (needs.macos.outputs.package_binary_pins || needs.reuse_payloads.outputs.macos_package_binary_pins) != '' &&
@@ -1821,7 +1821,7 @@ jobs:
       needs.release_admission.outputs.source_date_epoch != '' &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
-      (needs.build.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.build.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.build.result == 'skipped')) &&
       (needs.build.outputs.run_id || needs.reuse_payloads.outputs.build_run_id) == github.run_id &&
       (needs.build.outputs.run_attempt || needs.reuse_payloads.outputs.build_run_attempt) == github.run_attempt &&
       (needs.build.outputs.workflow_sha || needs.reuse_payloads.outputs.build_workflow_sha) == github.workflow_sha &&
@@ -1835,7 +1835,7 @@ jobs:
       (needs.build.outputs.intcad_bytes || needs.reuse_payloads.outputs.build_intcad_bytes) != '' &&
       (needs.build.outputs.intcad_cli_sha256 || needs.reuse_payloads.outputs.build_intcad_cli_sha256) != '' &&
       (needs.build.outputs.intcad_cli_bytes || needs.reuse_payloads.outputs.build_intcad_cli_bytes) != '' &&
-      (needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
       (needs.linux_build_payload.outputs.artifact_id || needs.reuse_payloads.outputs.linux_artifact_id) != '' &&
       (needs.linux_build_payload.outputs.archive_sha256 || needs.reuse_payloads.outputs.linux_archive_sha256) != '' &&
@@ -1843,13 +1843,13 @@ jobs:
       (needs.linux_build_payload.outputs.inventory_bytes || needs.reuse_payloads.outputs.linux_inventory_bytes) != '' &&
       (needs.linux_build_payload.outputs.intcad_sha256 || needs.reuse_payloads.outputs.linux_intcad_sha256) != '' &&
       (needs.linux_build_payload.outputs.intcad_cli_sha256 || needs.reuse_payloads.outputs.linux_intcad_cli_sha256) != '' &&
-      (needs.windows.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.windows.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.windows.result == 'skipped')) &&
       (needs.windows.outputs.package_payload_id || needs.reuse_payloads.outputs.windows_package_payload_id) != '' &&
       (needs.windows.outputs.package_payload_sha256 || needs.reuse_payloads.outputs.windows_package_payload_sha256) != '' &&
       (needs.windows.outputs.package_binary_pins || needs.reuse_payloads.outputs.windows_package_binary_pins) != '' &&
       (needs.windows.outputs.receipt_artifact_id || needs.reuse_payloads.outputs.windows_receipt_artifact_id) != '' &&
       (needs.windows.outputs.receipt_artifact_digest || needs.reuse_payloads.outputs.windows_receipt_artifact_digest) != '' &&
-      (needs.macos.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.macos.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.macos.result == 'skipped')) &&
       (needs.macos.outputs.package_payload_id || needs.reuse_payloads.outputs.macos_package_payload_id) != '' &&
       (needs.macos.outputs.package_payload_sha256 || needs.reuse_payloads.outputs.macos_package_payload_sha256) != '' &&
       (needs.macos.outputs.package_binary_pins || needs.reuse_payloads.outputs.macos_package_binary_pins) != '' &&
@@ -1997,7 +1997,7 @@ jobs:
       needs.release_admission.outputs.source_date_epoch != '' &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
-      (needs.build.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.build.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.build.result == 'skipped')) &&
       (needs.build.outputs.run_id || needs.reuse_payloads.outputs.build_run_id) == github.run_id &&
       (needs.build.outputs.run_attempt || needs.reuse_payloads.outputs.build_run_attempt) == github.run_attempt &&
       (needs.build.outputs.workflow_sha || needs.reuse_payloads.outputs.build_workflow_sha) == github.workflow_sha &&
@@ -2011,7 +2011,7 @@ jobs:
       (needs.build.outputs.intcad_bytes || needs.reuse_payloads.outputs.build_intcad_bytes) != '' &&
       (needs.build.outputs.intcad_cli_sha256 || needs.reuse_payloads.outputs.build_intcad_cli_sha256) != '' &&
       (needs.build.outputs.intcad_cli_bytes || needs.reuse_payloads.outputs.build_intcad_cli_bytes) != '' &&
-      (needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
       (needs.linux_build_payload.outputs.artifact_id || needs.reuse_payloads.outputs.linux_artifact_id) != '' &&
       (needs.linux_build_payload.outputs.archive_sha256 || needs.reuse_payloads.outputs.linux_archive_sha256) != '' &&
@@ -2157,7 +2157,7 @@ jobs:
       needs.release_admission.outputs.source_date_epoch != '' &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
-      (needs.build.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.build.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.build.result == 'skipped')) &&
       (needs.build.outputs.run_id || needs.reuse_payloads.outputs.build_run_id) == github.run_id &&
       (needs.build.outputs.run_attempt || needs.reuse_payloads.outputs.build_run_attempt) == github.run_attempt &&
       (needs.build.outputs.workflow_sha || needs.reuse_payloads.outputs.build_workflow_sha) == github.workflow_sha &&
@@ -2171,7 +2171,7 @@ jobs:
       (needs.build.outputs.intcad_bytes || needs.reuse_payloads.outputs.build_intcad_bytes) != '' &&
       (needs.build.outputs.intcad_cli_sha256 || needs.reuse_payloads.outputs.build_intcad_cli_sha256) != '' &&
       (needs.build.outputs.intcad_cli_bytes || needs.reuse_payloads.outputs.build_intcad_cli_bytes) != '' &&
-      (needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
       (needs.linux_build_payload.outputs.artifact_id || needs.reuse_payloads.outputs.linux_artifact_id) != '' &&
       (needs.linux_build_payload.outputs.archive_sha256 || needs.reuse_payloads.outputs.linux_archive_sha256) != '' &&
@@ -2321,6 +2321,7 @@ jobs:
     # policy skips it before any download.
     needs: [linux_tar_policy, linux_build_payload, release_admission, inputs_linux, reuse_payloads]
     if: >-
+      !cancelled() &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
@@ -2330,7 +2331,7 @@ jobs:
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.actor_id == '61653609' &&
       github.run_attempt == '1' &&
-      (needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
       needs.release_admission.result == 'success' &&
       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
       needs.release_admission.outputs.approved == 'true' &&
@@ -2497,6 +2498,7 @@ jobs:
     name: Package and verify DEB independently
     needs: [linux_tar_policy, linux_build_payload, release_admission, inputs_linux, reuse_payloads]
     if: >-
+      !cancelled() &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
@@ -2506,7 +2508,7 @@ jobs:
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.actor_id == '61653609' &&
       github.run_attempt == '1' &&
-      (needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
       needs.release_admission.result == 'success' &&
       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
       needs.release_admission.outputs.approved == 'true' &&
@@ -2653,6 +2655,7 @@ jobs:
     name: Package and verify RPM independently
     needs: [linux_tar_policy, linux_build_payload, release_admission, inputs_linux, reuse_payloads]
     if: >-
+      !cancelled() &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
@@ -2662,7 +2665,7 @@ jobs:
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.actor_id == '61653609' &&
       github.run_attempt == '1' &&
-      (needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
       needs.release_admission.result == 'success' &&
       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
       needs.release_admission.outputs.approved == 'true' &&
@@ -2809,6 +2812,7 @@ jobs:
     name: Package and verify AppImage independently
     needs: [linux_tar_policy, linux_build_payload, release_admission, inputs_linux, reuse_payloads]
     if: >-
+      !cancelled() &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
@@ -2818,7 +2822,7 @@ jobs:
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.actor_id == '61653609' &&
       github.run_attempt == '1' &&
-      (needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
       needs.release_admission.result == 'success' &&
       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
       needs.release_admission.outputs.approved == 'true' &&
@@ -3342,6 +3346,7 @@ jobs:
     name: Produce and verify private MSI
     needs: [linux_tar_policy, release_admission, windows, inputs_windows, reuse_payloads]
     if: >-
+      !cancelled() &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
       needs.release_admission.result == 'success' &&
@@ -3350,7 +3355,7 @@ jobs:
       needs.release_admission.outputs.run_attempt == github.run_attempt &&
       needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
       needs.release_admission.outputs.source_date_epoch != '' &&
-      (needs.windows.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.windows.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.windows.result == 'skipped')) &&
       (needs.windows.outputs.package_payload_id || needs.reuse_payloads.outputs.windows_package_payload_id) != '' &&
       (needs.windows.outputs.package_binary_pins || needs.reuse_payloads.outputs.windows_package_binary_pins) != '' &&
       needs.inputs_windows.result == 'success' &&
@@ -3416,6 +3421,8 @@ jobs:
     name: Produce and verify private DMG
     needs: [linux_tar_policy, release_admission, macos, inputs_macos, agent_macos, agent_macos_smoke, admit, reuse_payloads]
     if: >-
+      !cancelled() &&
+      needs.admit.result == 'success' &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
       needs.release_admission.result == 'success' &&
@@ -3424,7 +3431,7 @@ jobs:
       needs.release_admission.outputs.run_attempt == github.run_attempt &&
       needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
       needs.release_admission.outputs.source_date_epoch != '' &&
-      (needs.macos.result == 'success' || needs.reuse_payloads.result == 'success') &&
+      ((needs.macos.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.macos.result == 'skipped')) &&
       (needs.macos.outputs.package_payload_id || needs.reuse_payloads.outputs.macos_package_payload_id) != '' &&
       (needs.macos.outputs.package_binary_pins || needs.reuse_payloads.outputs.macos_package_binary_pins) != '' &&
       needs.inputs_macos.result == 'success' &&
