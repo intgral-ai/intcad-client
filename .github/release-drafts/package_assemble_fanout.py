@@ -208,38 +208,51 @@ class FanoutArtifacts:
     total_bytes: int
 
 
-def predict_tarball(artifacts: base.Artifacts, release: package_inputs.ReleaseInputs,
+def predict_tarball(artifacts: base.Artifacts,
+                    release: package_inputs.ReleaseInputs
+                    | package_inputs.LinuxInputs,
                     work: Path) -> Tarball:
     """Produce the tarball the tar lane will produce, from its assembled inputs.
 
     ``artifacts`` is what ``package_assemble.assemble("tar", ...)`` returned
-    for ``release``. The lane's own code takes the document and the auxiliary
-    archive in and runs the deterministic producer in the new directory
-    ``work``; it refuses unless ``/usr/bin/tar`` and ``/usr/bin/gzip`` are the
-    measured Jammy programs.
+    for ``release``. ``release`` is the waiting-run ``ReleaseInputs`` or the
+    verified same-run ``LinuxInputs`` lane. The lane's own code takes the
+    document and the auxiliary archive in and runs the deterministic producer
+    in the new directory ``work``; it refuses unless ``/usr/bin/tar`` and
+    ``/usr/bin/gzip`` are the measured Jammy programs.
     """
     intake._require(type(artifacts) is base.Artifacts and artifacts.kind == "tar",
                     "predicting the tarball needs the tar lane's assembled inputs")
-    intake._require(type(release) is package_inputs.ReleaseInputs,
-                    "invalid release inputs")
+    if type(release) is package_inputs.LinuxInputs:
+        context = base._context(release)
+        base._require_selected_lane(context, "linux")
+        facts = base._linux_facts(release, context)
+        binding = context.binding
+        payload = release.payload
+    elif type(release) is package_inputs.ReleaseInputs:
+        context = base._context(release)
+        facts = base._linux_facts(release, context)
+        binding = context.binding
+        payload = release.linux_payload
+    else:
+        raise Refused("invalid release inputs")
     intake._require(isinstance(work, Path) and work.is_absolute(),
                     "package work directory must be absolute")
     base._new_directory(work)
     raw = intake._read_zip_entries(
         artifacts.kit_archive, {"approval.json": intake.MAX_APPROVAL_BYTES})["approval.json"]
     approval = intake._validate_approval(
-        raw, pin=artifacts.approval_sha256, binding=release.binding,
-        facts=release.linux_facts)
+        raw, pin=artifacts.approval_sha256, binding=binding, facts=facts)
     intake._check_auxiliary(artifacts.auxiliary_archive, approval)
     auxiliary = intake._extract_auxiliary(artifacts.auxiliary_archive, approval,
                                           work / "auxiliary")
     paths = {name: work / name for name in ("approval.json", "binding.json", "facts.json")}
     base._write(paths["approval.json"], raw, 0o644)
-    base._write(paths["binding.json"], json.dumps(release.binding).encode(), 0o644)
-    base._write(paths["facts.json"], json.dumps(release.linux_facts).encode(), 0o644)
+    base._write(paths["binding.json"], json.dumps(binding).encode(), 0o644)
+    base._write(paths["facts.json"], json.dumps(facts).encode(), 0o644)
     try:
         tarball, _ = producer.produce_from_verified_payload(
-            payload_zip=release.linux_payload, verified_facts=paths["facts.json"],
+            payload_zip=payload, verified_facts=paths["facts.json"],
             expected_binding=paths["binding.json"], approval_path=paths["approval.json"],
             approval_sha256=artifacts.approval_sha256, auxiliary_snapshot=auxiliary,
             output=work / "tarball")
@@ -473,10 +486,12 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
     """Write one fan-out lane's document, kit and evidence.
 
     Called by ``package_assemble.assemble`` for ``arch`` and ``flatpak``, with
-    its arguments. ``staged`` is the tree ``package_assemble.stage`` wrote and
-    ``tarball`` what ``predict_tarball`` returned; both are required. The
-    Flatpak also requires ``git_tree``, what ``build_git_tree`` returned (or
-    its artifact, read back): it must be exactly ``flatpak_git.GIT_FILES``.
+    its arguments. ``release``/``agent`` are the waiting-run pair or the
+    verified same-run ``LinuxInputs``/``AgentInputs`` pair. ``staged`` is the
+    tree ``package_assemble.stage`` wrote and ``tarball`` what
+    ``predict_tarball`` returned; both are required. The Flatpak also requires
+    ``git_tree``, what ``build_git_tree`` returned (or its artifact, read
+    back): it must be exactly ``flatpak_git.GIT_FILES``.
     """
     intake._require(kind in KIT, f"unknown package kind {kind!r}")
     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
@@ -485,9 +500,14 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
                     "a fan-out lane needs the staged tree its tarball was made from")
     intake._require(type(tarball) is Tarball,
                     "a fan-out lane needs the predicted tarball")
-    binding, _ = base._release(release)
+    context = base._context(release)
+    base._require_selected_lane(context, "linux")
+    facts = base._linux_facts(release, context)
+    agent_build, pins = base._prepare_agent(
+        agent, context, lane="linux", local_reference=local_reference)
+    binding = context.binding
     candidate = package_inputs.read_candidate(source, release)
-    rows = base._agent(agent, local_reference)
+    rows = base._agent(agent_build, local_reference)
     version = binding["version"]
     # linux_tar_formats.stage_for_format looks for the policy version's name.
     intake._require(version == producer.payload.PRODUCT_VERSION,
@@ -511,8 +531,10 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
     optional = _arch_dependencies(candidate) if kind == "arch" else None
     if image is None:
         image = package_tools.host_image(tools)
-    base._verify_staged(staged, base._identity(release, agent, rows, candidate,
-                                               local_reference))
+    base._verify_staged(
+        staged, base._identity(context, agent_build, rows, candidate,
+                               local_reference, pins=pins, facts=facts))
+    base._check_stage_build_info(context, "linux", staged.stage)
     files = dict(staged.files)
     _verify_tarball(tarball, f"intcad-{version}-linux-x86_64", files)
 
@@ -527,7 +549,7 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
     def document(name, **fields):
         return {"schemaVersion": 1, "kind": base.EVIDENCE_KIND, "document": name,
                 "format": kind, "target": base.TARGET,
-                "bindingSha256": release.binding_sha256,
+                "bindingSha256": context.binding_sha256,
                 "source": base._source_identity(binding, candidate),
                 "tarballSha256": tarball.sha256, **fields}
 
@@ -538,6 +560,7 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
                    "imageVersion": image.image_version,
                    "architecture": image.architecture},
         tarball={"name": tarball.name, "bytes": tarball.bytes},
+        **({"artifactPins": pins} if pins is not None else {}),
         **({"dependencies": list(ARCH_DEPENDENCIES),
             "optionalDependenciesNotDeclared": optional,
             "dependencySource": {
@@ -569,7 +592,7 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
                                  else "toolchain.json")
         base._write(paths[key], base._encode(value), 0o644)
 
-    approval = {"format": kind, "bindingSha256": release.binding_sha256,
+    approval = {"format": kind, "bindingSha256": context.binding_sha256,
                 "tarballSha256": tarball.sha256, "tools": digests}
     if kind == "arch":
         approval["dependencies"] = list(ARCH_DEPENDENCIES)
@@ -597,7 +620,7 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
         "approval.json": MAX_APPROVAL_BYTES,
         **{name: member["limit"] for name, member in members.items()}})
     accepted = formats._approval(kind, kit / "approval.json", pin, {
-        "RELEASE_BINDING_SHA256": release.binding_sha256,
+        "RELEASE_BINDING_SHA256": context.binding_sha256,
         "INTCAD_LINUX_TAR_TARBALL_SHA256": tarball.sha256})
     intake._require(set(members) == set(formats.TOOLS[kind])
                     and all(intake._sha(entries[name]) == accepted["tools"][name]

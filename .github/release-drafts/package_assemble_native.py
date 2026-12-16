@@ -109,6 +109,9 @@ KINDS = ("msi", "dmg")
 TARGETS = MappingProxyType({"msi": package_tools.WINDOWS_TARGET,
                             "dmg": "aarch64-apple-darwin"})
 NODE = MappingProxyType({"msi": "node.exe", "dmg": "node"})
+STAGE_MANIFEST_KIND = "intcad-client-dmg-stage-manifest"
+STAGE_MANIFEST_NAME = "stage-manifest.json"
+MAX_STAGE_MANIFEST_BYTES = 16 * 1024 * 1024
 AGENT = lane.AGENT_PREFIXES
 STABLE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
@@ -163,6 +166,19 @@ LICENCES = APP + "Resources/Licenses/"
 
 
 @dataclass(frozen=True)
+class DmgStage:
+    """The measured Linux-side DMG stage and manifest for macOS finalization."""
+
+    kind: str
+    root: Path
+    stage: Path
+    manifest: Path
+    manifest_sha256: str
+    files: Mapping[str, Mapping[str, object]]
+    origins: Mapping[str, str]
+
+
+@dataclass(frozen=True)
 class NativeArtifacts:
     """The assembled inputs of one native package lane."""
 
@@ -189,20 +205,39 @@ def assemble_native(kind, release, agent, tools, work, *, source, opener=None,
     """Write one native lane's approval archive, staged tree, kit and evidence.
 
     Called by ``package_assemble.assemble`` for ``msi`` and ``dmg``, with its
-    arguments. Everything lands in the new directory ``work/<kind>``.
+    arguments. ``release``/``agent`` are either the waiting-run
+    ``ReleaseInputs``/``AgentBuild`` pair or, for the same-run MSI lane, the
+    verified ``NativeInputs``/``AgentInputs`` pair. The same-run DMG lane is
+    explicitly split: stage on Linux with ``stage_dmg`` and finalize on macOS
+    with ``assemble_dmg`` after verifying the measured stage manifest.
     """
     intake._require(kind in KINDS, f"unknown native package kind {kind!r}")
     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
-    base._arguments(release, agent, work, source)
-    binding, _ = base._release(release)
+    same_run = base._arguments(release, agent, work, source)
+    context = base._context(release)
+    base._require_selected_lane(context, kind)
+    if same_run:
+        intake._require(type(local_reference) is bool,
+                        "local_reference must be True or False")
+        intake._require(
+            local_reference is False,
+            "local_reference is not allowed on the same-run release path")
+        intake._require(kind != "dmg",
+                        "same-run DMG assembly is split: stage_dmg on the "
+                        "Linux control host and assemble_dmg on macOS")
+    else:
+        base._linux_facts(release, context)
+    binding = context.binding
     version = binding["version"]
     intake._require(intake._matches(STABLE, version),
                     "release version is not the stable X.Y.Z the native lanes build")
+    agent_build, agent_pins = base._prepare_agent(
+        agent, context, lane=kind, local_reference=local_reference)
     candidate = package_inputs.read_candidate(source, release)
-    rows = _agent(kind, agent, local_reference, tools, candidate)
+    rows = _agent(kind, agent_build, local_reference, tools, candidate)
     payload, payload_sha256, pins = _payload(kind, release)
     # Resolve everything before anything is created or downloaded.
-    plan = _plan(kind, release, binding, rows, candidate)
+    plan = _plan(kind, context, binding, rows, candidate)
     if image is None:
         image = package_tools.host_image(tools)
     members = _kit_plan(kind, candidate, tools, image)
@@ -216,12 +251,26 @@ def assemble_native(kind, release, agent, tools, work, *, source, opener=None,
     root = work / kind
     base._new_directory(root)
     stage, kit, evidence = root / "stage", root / "kit", root / "evidence"
-    files, origins = _stage(kind, plan, stage, agent.root, payload, payload_sha256, pins)
+    files, origins = _stage(kind, plan, stage, agent_build.root, payload,
+                            payload_sha256, pins)
     if kind == "dmg":
         # The lane signs these; codesign would put a signature for anything
         # else into extended attributes, which the lane refuses.
         _lane(native.require_macho, stage, native.seal_targets(files))
+    base._check_stage_build_info(context, kind, stage)
     _fetch_kit(kind, members, tools, root / "tools", opener, image)
+    return _finish_native(
+        kind, root, context, binding, agent_build, rows, tools, image,
+        files, origins, plan.blobs, candidate, members, payload, payload_sha256,
+        pins, file_ids, local_reference, artifact_pins=agent_pins)
+
+
+def _finish_native(kind, root, context, binding, agent_build, rows, tools,
+                   image, files, origins, blobs, candidate, members, payload,
+                   payload_sha256, pins, file_ids, local_reference, *,
+                   artifact_pins=None, stage_manifest_sha256=None):
+    """Write kit, evidence and approval, then take the result in by lane code."""
+    stage, kit, evidence = root / "stage", root / "kit", root / "evidence"
     _require_unique(members, "kit")
     base._mkdir(kit)
     kit_files = {}
@@ -232,15 +281,18 @@ def assemble_native(kind, release, agent, tools, work, *, source, opener=None,
             if not (kit / parent).exists():
                 base._mkdir(kit / parent)
         base._write(path, member["raw"], member["mode"])
-        kit_files[name] = {"sha256": intake._sha(member["raw"]), "size": len(member["raw"]),
+        kit_files[name] = {"sha256": intake._sha(member["raw"]),
+                           "size": len(member["raw"]),
                            "mode": f"{member['mode']:04o}"}
     if kind == "msi":
         intake._require(sorted(file_ids.values()) == sorted(files),
                         "WiX File IDs do not map to the staged files one to one")
 
-    documents = _evidence(kind, release, binding, agent, rows, tools, image, files,
-                          origins, plan.blobs, candidate, members, payload_sha256, pins,
-                          local_reference)
+    documents = _evidence(
+        kind, context, binding, agent_build, rows, tools, image, files,
+        origins, blobs, candidate, members, payload_sha256, pins,
+        local_reference, artifact_pins=artifact_pins,
+        stage_manifest_sha256=stage_manifest_sha256)
     base._mkdir(evidence)
     paths = {}
     for key, name in base.EVIDENCE_FILES.items():
@@ -249,16 +301,22 @@ def assemble_native(kind, release, agent, tools, work, *, source, opener=None,
     inventory = evidence / "inventory.json"
     base._write(inventory, base._encode({
         "schemaVersion": 1, "kind": f"intcad-client-{kind}-package-inventory",
-        "format": kind, "target": TARGETS[kind], "bindingSha256": release.binding_sha256,
+        "format": kind, "target": TARGETS[kind],
+        "bindingSha256": context.binding_sha256,
         "source": base._source_identity(binding, candidate),
         "files": {name: {**files[name], "origin": origins[name],
-                         **dict(plan.blobs.get(name, ()))} for name in sorted(files)},
+                         **dict(blobs.get(name, ()))}
+                  for name in sorted(files)},
         "kit": {name: {**kit_files[name], "origin": _kit_origin(members[name])}
                 for name in sorted(kit_files)},
+        **({"artifactPins": artifact_pins}
+           if artifact_pins is not None else {}),
+        **({"stageManifestSha256": stage_manifest_sha256}
+           if stage_manifest_sha256 is not None else {}),
     }), 0o644)
 
-    approval = {"format": kind, "binding": binding, "files": files, "kit": kit_files,
-                "fileIds": file_ids}
+    approval = {"format": kind, "binding": binding, "files": files,
+                "kit": kit_files, "fileIds": file_ids}
     raw = (json.dumps(approval, sort_keys=True, separators=(",", ":")) + "\n").encode()
     intake._require(len(raw) <= 16 * 1024 * 1024,
                     "native approval exceeds the lane's 16 MiB limit")
@@ -275,7 +333,8 @@ def assemble_native(kind, release, agent, tools, work, *, source, opener=None,
               + [(f"kit/{name}", kit / name, int(row["mode"], 8))
                  for name, row in kit_files.items()])
     size, archive_sha256 = intake._hash_path(archive)
-    intake._require(size <= lane.ZIP_LIMIT, "approval.zip exceeds the native transport limit")
+    intake._require(size <= lane.ZIP_LIMIT,
+                    "approval.zip exceeds the native transport limit")
     pin = intake._sha(raw)
     _accept(kind, archive, pin, binding, files, kit_files, file_ids, payload,
             payload_sha256, pins, root / "lane")
@@ -287,6 +346,146 @@ def assemble_native(kind, release, agent, tools, work, *, source, opener=None,
         files=MappingProxyType(files), file_ids=MappingProxyType(file_ids),
         kit_files=MappingProxyType(kit_files), file_count=len(files),
         total_bytes=sum(row["size"] for row in files.values()))
+
+
+def _prepare_dmg(lane, agent, tools, work, source):
+    """Validate the split same-run DMG inputs without acquiring any Apple kit."""
+    intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
+    same_run = base._arguments(lane, agent, work, source)
+    intake._require(same_run,
+                    "DMG stage assembly needs the verified DMG lane and agent inputs")
+    context = base._context(lane)
+    base._require_selected_lane(context, "dmg")
+    binding = context.binding
+    intake._require(intake._matches(STABLE, binding["version"]),
+                    "release version is not the stable X.Y.Z the native lanes build")
+    agent_build, agent_pins = base._prepare_agent(
+        agent, context, lane="dmg", local_reference=False)
+    candidate = package_inputs.read_candidate(source, lane)
+    rows = _agent("dmg", agent_build, False, tools, candidate)
+    payload, payload_sha256, pins = _payload("dmg", lane)
+    plan = _plan("dmg", context, binding, rows, candidate)
+    return (context, binding, agent_build, agent_pins, candidate, rows,
+            payload, payload_sha256, pins, plan, agent)
+
+
+def _stage_manifest_document(context, lane, agent_inputs, tools, candidate,
+                             rows, files):
+    binding = context.binding
+    shared = context.shared
+    return {
+        "schemaVersion": 1,
+        "kind": STAGE_MANIFEST_KIND,
+        "format": "dmg",
+        "target": TARGETS["dmg"],
+        "binding": binding,
+        "bindingSha256": context.binding_sha256,
+        "admission": context.admission,
+        "admissionArtifact": base._pin_dict(
+            shared.admission_artifact, label="admission artifact pin"),
+        "run": {"id": context.run_id, "attempt": context.run_attempt,
+                "workflowSha": context.workflow_sha,
+                "createdAt": context.created_at},
+        "sourceDateEpoch": context.source_date_epoch,
+        "source": {"revision": binding["sourceRevision"], "tree": candidate.tree},
+        "payload": base._pin_dict(lane.payload_artifact,
+                                  label="payload artifact pin"),
+        "receipt": base._pin_dict(lane.receipt, label="receipt artifact pin"),
+        "agent": {
+            "lane": agent_inputs.lane, "platform": agent_inputs.platform,
+            "target": agent_inputs.target,
+            "tree": base._pin_dict(agent_inputs.tree_artifact,
+                                   label="agent tree artifact pin"),
+            "smoke": base._pin_dict(agent_inputs.smoke_artifact,
+                                    label="agent smoke artifact pin"),
+            "treeSha256": agent_inputs.tree_sha256,
+            "recordSha256": agent_inputs.record_sha256,
+            "smokeSha256": agent_inputs.smoke_sha256,
+            "agentJsonSha256": agent_inputs.agent.agent_json_sha256,
+            "inventorySha256": intake._sha(base._encode(list(rows))),
+            "toolLockSha256": tools.sha256,
+        },
+        "files": {name: {"sha256": row["sha256"], "size": row["size"],
+                         "mode": row["mode"]}
+                  for name, row in sorted(files.items())},
+    }
+
+
+def stage_dmg(lane, agent, tools, work, *, source):
+    """Stage the DMG payload on Linux and write its measured stage manifest.
+
+    Apple's ``hdiutil`` and ``codesign`` are not planned, fetched or named
+    here: this runs in the Linux ``inputs_macos`` control job. The result
+    carries only the freshly staged tree and its manifest; the final approval
+    is produced by ``assemble_dmg`` on the macOS host.
+    """
+    (context, binding, agent_build, agent_pins, candidate, rows, payload,
+     payload_sha256, pins, plan, agent_inputs) = _prepare_dmg(
+         lane, agent, tools, work, source)
+    root = work / "dmg"
+    base._new_directory(root)
+    stage = root / "stage"
+    files, origins = _stage("dmg", plan, stage, agent_build.root, payload,
+                            payload_sha256, pins)
+    _lane(native.require_macho, stage, native.seal_targets(files))
+    base._check_stage_build_info(context, "dmg", stage)
+    raw = base._encode(_stage_manifest_document(
+        context, lane, agent_inputs, tools, candidate, rows, files))
+    intake._require(len(raw) <= MAX_STAGE_MANIFEST_BYTES,
+                    "DMG stage manifest exceeds its size limit")
+    manifest = root / STAGE_MANIFEST_NAME
+    base._write(manifest, raw, 0o644)
+    os.utime(manifest, (0, 0))
+    return DmgStage(
+        kind="dmg", root=root, stage=stage, manifest=manifest,
+        manifest_sha256=intake._sha(raw),
+        files=MappingProxyType(files), origins=MappingProxyType(origins))
+
+
+def assemble_dmg(manifest, lane, agent, tools, work, *, source, opener=None,
+                 image=None):
+    """Verify the Linux stage manifest and emit the final DMG approval on macOS.
+
+    The stage is reconstructed freshly from the verified DMG lane, agent and
+    candidate; its measured manifest must byte-equal the supplied Linux
+    manifest. Only after that check does this acquire the real Apple
+    ``hdiutil`` and ``codesign`` through the pinned authorizer for the macOS
+    runner image, bind their measured digests into the final approval and
+    toolchain evidence, and retain the lane's seal/readback intake.
+    """
+    intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
+    intake._require(isinstance(manifest, Path) and manifest.is_absolute(),
+                    "DMG stage manifest path must be absolute")
+    (context, binding, agent_build, agent_pins, candidate, rows, payload,
+     payload_sha256, pins, plan, agent_inputs) = _prepare_dmg(
+         lane, agent, tools, work, source)
+    try:
+        known = intake._read_regular(manifest, MAX_STAGE_MANIFEST_BYTES,
+                                     "DMG stage manifest")
+    except FileNotFoundError:
+        raise Refused("DMG stage manifest is missing") from None
+    root = work / "dmg"
+    base._new_directory(root)
+    stage = root / "stage"
+    files, origins = _stage("dmg", plan, stage, agent_build.root, payload,
+                            payload_sha256, pins)
+    _lane(native.require_macho, stage, native.seal_targets(files))
+    base._check_stage_build_info(context, "dmg", stage)
+    expected = base._encode(_stage_manifest_document(
+        context, lane, agent_inputs, tools, candidate, rows, files))
+    intake._require(known == expected,
+                    "DMG stage manifest differs from the freshly reconstructed "
+                    "stage")
+    # Only now may the real macOS-host Apple tools be planned and acquired.
+    if image is None:
+        image = package_tools.host_image(tools)
+    members = _kit_plan("dmg", candidate, tools, image)
+    _fetch_kit("dmg", members, tools, root / "tools", opener, image)
+    return _finish_native(
+        "dmg", root, context, binding, agent_build, rows, tools, image,
+        files, origins, plan.blobs, candidate, members, payload, payload_sha256,
+        pins, {}, False, artifact_pins=agent_pins,
+        stage_manifest_sha256=intake._sha(known))
 
 
 def _lane(call, *args, **kwargs):
@@ -360,7 +559,23 @@ def _vc_runtime(by_path, tools, candidate):
 
 
 def _payload(kind, release):
-    """Return the native payload archive, its digest and its binary pins."""
+    """Return the native payload archive, its measured digest and binary pins."""
+    if type(release) is package_inputs.NativeInputs:
+        intake._require(release.kind == kind,
+                        "native payload lane does not match the requested package")
+        path, pins = release.payload, release.facts
+        intake._require(
+            isinstance(path, Path) and path.is_absolute()
+            and type(pins) is dict
+            and set(pins) == set(native.BINARY_LAYOUTS[kind])
+            and all(type(pin) is dict and set(pin) == {"sha256", "bytes"}
+                    and intake._matches(intake.SHA, pin["sha256"])
+                    and type(pin["bytes"]) is int and pin["bytes"] > 0
+                    for pin in pins.values()),
+            f"release has no verified native payload for {kind}")
+        base._verify_artifact_file(path, release.payload_artifact,
+                                   "native payload")
+        return path, release.payload_artifact.digest, pins
     payloads, facts = release.native_payloads, release.native_facts
     path = payloads.get(kind) if type(payloads) is dict else None
     pins = facts.get(kind) if type(facts) is dict else None
@@ -753,13 +968,15 @@ def _kit_origin(member):
 
 
 def _evidence(kind, release, binding, agent, rows, tools, image, files, origins, blobs,
-              candidate, members, payload_sha256, pins, local_reference):
+              candidate, members, payload_sha256, pins, local_reference, *,
+              artifact_pins=None, stage_manifest_sha256=None):
     """Return the five evidence documents; none holds a path or a clock."""
     target = TARGETS[kind]
 
     def document(name, **fields):
         return {"schemaVersion": 1, "kind": base.EVIDENCE_KIND, "document": name,
-                "format": kind, "target": target, "bindingSha256": release.binding_sha256,
+                "format": kind, "target": target,
+                "bindingSha256": release.binding_sha256,
                 "source": base._source_identity(binding, candidate), **fields}
 
     def host(value):
@@ -817,6 +1034,8 @@ def _evidence(kind, release, binding, agent, rows, tools, image, files, origins,
             "note": "the DMG lane seals the bundle ad hoc as v0.1.3 did; the approval "
                     "pins the bytes before signing and the lane records the inventory "
                     "after it (sealed-inventory.json)"}
+    if stage_manifest_sha256 is not None:
+        validation["stageManifestSha256"] = stage_manifest_sha256
     kit_rows = []
     for name in sorted(members):
         member = members[name]
@@ -830,11 +1049,17 @@ def _evidence(kind, release, binding, agent, rows, tools, image, files, origins,
             if "trust" in member:
                 row["trust"] = member["trust"]
         kit_rows.append(row)
+    platform_fields = {}
+    toolchain_fields = {}
+    if artifact_pins is not None:
+        platform_fields["artifactPins"] = artifact_pins
+        toolchain_fields["artifactPins"] = artifact_pins
     return {
         "releasePlatform": document(
             "release-platform", binding=binding, admission=release.admission,
             run={"id": release.run_id, "attempt": release.run_attempt,
-                 "workflowSha": release.workflow_sha, "createdAt": release.created_at}),
+                 "workflowSha": release.workflow_sha, "createdAt": release.created_at},
+            **platform_fields),
         "clientValidation": document(
             "client-validation",
             nativePayload={"archiveSha256": payload_sha256, "binaries": pins},
@@ -861,5 +1086,5 @@ def _evidence(kind, release, binding, agent, rows, tools, image, files, origins,
             smoke=outcome(agent.smoke, "summary"), hostImage=host(agent.host_image),
             **agent_extra),
         "toolchain": document("toolchain", lockSha256=tools.sha256, hostImage=host(image),
-                              members=kit_rows),
+                              members=kit_rows, **toolchain_fields),
     }
