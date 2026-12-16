@@ -2999,4 +2999,131 @@ mod tests {
         assert!(stored_order.starts_with(&sorted), "old sorted keys must stay in their stored order");
         assert!(stored_order.ends_with(&new_keys), "new keys must be appended after the old layout");
     }
+
+    fn highest_chunk_slot(store: &BoundedStore) -> (usize, String) {
+        let chunks = chunk_keys(store);
+        let key = chunks.last().unwrap().clone();
+        let slot = key.strip_prefix(INDEX_CHUNK_PREFIX).unwrap().parse::<usize>().unwrap();
+        (slot, key)
+    }
+
+    #[test]
+    fn failed_highest_chunk_delete_keeps_a_covering_head_for_retry() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 80);
+        drop(session);
+        let (slot, highest) = highest_chunk_slot(&store);
+        let named = still_nameable_keys(&store);
+        store.fail_delete(&highest);
+
+        let mut first = CredentialSession::new(Box::new(store.clone()));
+        assert!(first.sign_out().is_err(), "the wipe must report the failed chunk deletion");
+        assert!(store.value(&highest).is_some(), "the failed chunk remains");
+        let head = store.value(INDEX_HEAD_KEY).expect("the head must remain readable after a failed chunk delete");
+        let (count, _) = parse_index_head(&head).unwrap();
+        assert!(count > slot, "the retained head must cover the surviving chunk slot");
+
+        store.allow_delete(&highest);
+        let mut second = CredentialSession::new(Box::new(store.clone()));
+        second.sign_out().unwrap();
+        assert_fixed_cleared(&store);
+        assert!(store.value(&highest).is_none(), "the retry must remove the failed chunk");
+        assert!(store.index_keys().is_empty());
+        for key in &named {
+            assert!(store.value(key).is_none());
+        }
+    }
+
+    #[test]
+    fn failed_highest_chunk_delete_with_unreadable_head_still_retries() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 80);
+        drop(session);
+        let (slot, highest) = highest_chunk_slot(&store);
+        assert!(slot > 16, "the fixture must put the highest chunk beyond the absent-slot run");
+        let named = still_nameable_keys(&store);
+        store.fail_get(INDEX_HEAD_KEY);
+        store.fail_delete(&highest);
+
+        let mut first = CredentialSession::new(Box::new(store.clone()));
+        assert!(first.sign_out().is_err(), "the wipe must report the failed chunk deletion");
+        assert!(store.value(&highest).is_some(), "the failed chunk remains");
+        let head = store.value(INDEX_HEAD_KEY).expect("a readable head must be left covering the surviving slot");
+        let (count, _) = parse_index_head(&head).unwrap();
+        assert!(count > slot, "the replacement head must cover the surviving chunk slot");
+
+        store.allow_delete(&highest);
+        let mut second = CredentialSession::new(Box::new(store.clone()));
+        second.sign_out().unwrap();
+        assert_fixed_cleared(&store);
+        assert!(store.value(&highest).is_none(), "the retry must remove the failed chunk");
+        assert!(store.index_keys().is_empty());
+        for key in &named {
+            assert!(store.value(key).is_none());
+        }
+    }
+
+    #[test]
+    fn a_duplicate_key_in_stored_chunks_fails_strict_read_and_still_wipes() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let chunks = chunk_keys(&store);
+        let first_chunk = store.value(&chunks[0]).unwrap();
+        let duplicate = first_chunk.split(INDEX_SEPARATOR).next().unwrap().to_owned();
+        let mut values: Vec<String> = chunks.iter().map(|key| store.value(key).unwrap()).collect();
+        values.push(duplicate);
+        let joined = values.join(INDEX_SEPARATOR);
+        let head = format!("{INDEX_HEAD_PREFIX}{}/{}", values.len(), hex_sha256(&joined));
+        for (index, value) in values.iter().enumerate() {
+            store.insert_raw(&index_chunk_key(index), value);
+        }
+        store.insert_raw(INDEX_HEAD_KEY, &head);
+        let named = still_nameable_keys(&store);
+
+        let reader = CredentialSession::new(Box::new(store.clone()));
+        let mut state = reader.inner.lock().unwrap();
+        assert!(load_index(&mut state).is_err(), "a duplicate stored key must fail the strict read closed");
+        drop(state);
+
+        let mut wipe = CredentialSession::new(Box::new(store.clone()));
+        wipe.sign_out().unwrap();
+        assert_fixed_cleared(&store);
+        assert!(store.index_keys().is_empty());
+        for key in &named {
+            assert!(store.value(key).is_none(), "a credential named by the duplicated chunks remains");
+        }
+        assert_fresh_sign_in_and_operations_work(&store);
+    }
+
+    #[test]
+    fn append_commits_a_digest_matching_the_actual_stored_chunks() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let sorted: Vec<String> = still_nameable_keys(&store).into_iter().collect();
+        let chunks: Vec<String> = sorted.chunks(2).map(|group| group.join(INDEX_SEPARATOR)).collect();
+        let joined = chunks.join(INDEX_SEPARATOR);
+        let head = format!("{INDEX_HEAD_PREFIX}{}/{}", chunks.len(), hex_sha256(&joined));
+        for key in store.index_keys() {
+            store.remove_raw(&key);
+        }
+        for (index, chunk) in chunks.iter().enumerate() {
+            store.insert_raw(&index_chunk_key(index), chunk);
+        }
+        store.insert_raw(INDEX_HEAD_KEY, &head);
+
+        let mut appending = CredentialSession::new(Box::new(store.clone()));
+        assert!(appending.authenticated_scope().is_some());
+        CredentialHandoff::initial_lease_proof(&mut appending, &grant_id(100), Capability::Mcp, Secret::new("lease_proof_0100")).unwrap();
+
+        let head = store.value(INDEX_HEAD_KEY).unwrap();
+        let (count, digest) = parse_index_head(&head).unwrap();
+        let mut stored = Vec::with_capacity(count);
+        for index in 0..count {
+            stored.push(store.value(&index_chunk_key(index)).expect("every committed chunk must be stored"));
+        }
+        let actual = stored.join(INDEX_SEPARATOR);
+        assert!(hex_sha256(&actual) == digest, "the head digest must match the bytes actually stored");
+    }
 }
