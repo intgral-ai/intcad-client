@@ -114,9 +114,7 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(
             reads[caller, "qualify"],
             {"secrets.PLATFORM_EVIDENCE_TOKEN"})
-        self.assertEqual(
-            reads[caller, "publish_preflight"],
-            {"secrets.RELEASE_APP_PRIVATE_KEY"})
+        self.assertNotIn((caller, "publish_preflight"), reads)
         self.assertEqual(
             reads[publish, "publish"], {
                 "secrets.MINISIGN_SECRET_KEY",
@@ -510,6 +508,26 @@ class SecretRuleTests(unittest.TestCase):
                     (self.CALLER, "qualify"):
                         {"secrets.PLATFORM_EVIDENCE_TOKEN"},
                 })
+
+    def test_release_app_private_key_outside_signing_publish_is_refused(self):
+        for workflow_name, job_name in (
+                (self.CALLER, "publish_preflight"),
+                (self.CALLER, "other"),
+                ("workflows/release-publish.yml", "other")):
+            with self.subTest(workflow=workflow_name, job=job_name):
+                text = workflow(job(
+                    "runs-on: x\nenv:\n"
+                    "  KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
+                    name=job_name))
+                with self.assertRaises(Refused):
+                    rules.check_secret_reads(
+                        rules.load({workflow_name: text}))
+        allowed = workflow(job(
+            "runs-on: x\nenv:\n"
+            "  KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
+            name="publish"))
+        rules.check_secret_reads(
+            rules.load({"workflows/release-publish.yml": allowed}))
 
     def test_caller_side_secret_reference_must_be_the_same_credential(self):
         for name, expression in (

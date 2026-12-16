@@ -7,10 +7,12 @@ candidate checkout is only read as data. Tokens and signing secrets are removed
 from both the supplied environment and ``os.environ`` before any subprocess.
 
 Commands:
-- ``preflight`` checks the distribution repository, release-signing branch
-  policy, absence of the version tag and release, and that ``releases/latest``
-  is older than the admitted version. It records the immutable-releases setting
-  without treating missing admin read as fatal.
+- ``preflight`` reads the public distribution repository anonymously
+  (visibility, default branch, published releases, tags and a required
+  ``releases/latest`` strictly older than the admitted version) and reads the
+  Client's own ``release-signing`` branch policy with ``github.token``. It
+  records immutable releases as ``unknown`` with a warning because that setting
+  needs admin read.
 - ``prepare`` downloads ``intcad-release-manifest`` and every file it lists by
   artifact ID and outer digest, verifies the manifest against the trusted
   admission and rebuilt bytes, and writes the private publication folder.
@@ -61,6 +63,7 @@ import control_git  # noqa: E402
 import flatpak_git  # noqa: E402
 import linux_build_payload as payload  # noqa: E402
 import linux_tarball_workflow as intake  # noqa: E402
+from native_package_workflow import ClientArtifactRedirect  # noqa: E402
 import package_inputs  # noqa: E402
 import package_inputs_workflow as inputs_flow  # noqa: E402
 import package_tools  # noqa: E402
@@ -80,8 +83,9 @@ DIST_REPO = "intgral-ai/intcad-releases"
 CALLER_WORKFLOW_REF = release_stage.CALLER_WORKFLOW_REF
 CONTROL_ENV = "INTCAD_RELEASE_PUBLISH_CONTROL"
 CANDIDATE_ENV = "INTCAD_RELEASE_PUBLISH_CANDIDATE"
-TOKEN_ENV = "INTCAD_RELEASE_PUBLISH_TOKEN"
+CLIENT_TOKEN_ENV = "INTCAD_RELEASE_PUBLISH_CLIENT_TOKEN"
 ARTIFACT_TOKEN_ENV = "INTCAD_RELEASE_PUBLISH_ARTIFACT_TOKEN"
+INSTALLATION_TOKEN_ENV = "INTCAD_RELEASE_PUBLISH_INSTALLATION_TOKEN"
 WRITE_TOKEN_ENV = "INTCAD_RELEASE_PUBLISH_WRITE_TOKEN"
 VERSION_ENV = "INTCAD_RELEASE_PUBLISH_VERSION"
 SOURCE_REVISION_ENV = "INTCAD_RELEASE_PUBLISH_SOURCE_REVISION"
@@ -91,8 +95,8 @@ MANIFEST_SHA256_ENV = "INTCAD_RELEASE_PUBLISH_MANIFEST_SHA256"
 MINISIGN_SECRET_KEY = "MINISIGN_SECRET_KEY"
 MINISIGN_PASSWORD = "MINISIGN_PASSWORD"
 _SENSITIVE_NAMES = (
-    TOKEN_ENV, ARTIFACT_TOKEN_ENV, WRITE_TOKEN_ENV,
-    MINISIGN_SECRET_KEY, MINISIGN_PASSWORD,
+    CLIENT_TOKEN_ENV, ARTIFACT_TOKEN_ENV, INSTALLATION_TOKEN_ENV,
+    WRITE_TOKEN_ENV, MINISIGN_SECRET_KEY, MINISIGN_PASSWORD,
 )
 
 CONTRACT_RELATIVE = ".github/release-drafts/client_release_formats.v1.json"
@@ -121,6 +125,7 @@ MAX_KEY_BYTES = 4096
 MAX_PAGES = 20
 MAX_RELEASES = 1000
 MAX_ASSETS = 100
+U64_MAX = (1 << 64) - 1
 MAX_ATTEMPTS = 4  # initial request plus three retries
 BACKOFF_SECONDS = (1.0, 2.0, 4.0)
 REQUEST_TIMEOUT = 30.0
@@ -160,6 +165,7 @@ _ID = r"[1-9][0-9]{0,19}"
 _PAGE = r"[1-9][0-9]{0,2}"
 _ACTIONS_ROUTE = (
     rf"repos/{re.escape(REPOSITORY)}/actions/")
+_CLIENT_ROUTE = rf"repos/{re.escape(REPOSITORY)}"
 _DIST_ROUTE = rf"repos/{re.escape(DIST_REPO)}"
 _DOWNLOAD_HOSTS = frozenset({
     "objects.githubusercontent.com",
@@ -172,10 +178,9 @@ _GET_API_ROUTES = (
     re.compile(rf"{_ACTIONS_ROUTE}runs/{_ID}/artifacts\?per_page=100&page={_PAGE}"),
     re.compile(rf"{_ACTIONS_ROUTE}artifacts/{_ID}(?:/zip)?"),
     re.compile(_DIST_ROUTE),
-    re.compile(rf"{_DIST_ROUTE}/immutable-releases"),
-    re.compile(rf"{_DIST_ROUTE}/environments/release-signing"),
+    re.compile(rf"{_CLIENT_ROUTE}/environments/release-signing"),
     re.compile(
-        rf"{_DIST_ROUTE}/environments/release-signing/"
+        rf"{_CLIENT_ROUTE}/environments/release-signing/"
         rf"deployment-branch-policies\?per_page=100&page={_PAGE}"),
     re.compile(rf"{_DIST_ROUTE}/git/ref/tags/v[0-9A-Za-z.%-]+"),
     re.compile(rf"{_DIST_ROUTE}/releases/latest"),
@@ -183,7 +188,7 @@ _GET_API_ROUTES = (
     re.compile(rf"{_DIST_ROUTE}/releases/{_ID}"),
     re.compile(rf"{_DIST_ROUTE}/releases/{_ID}/assets\?per_page=100&page={_PAGE}"),
     re.compile(rf"{_DIST_ROUTE}/releases/assets/{_ID}"),
-    re.compile(r"installation/repositories\?per_page=100"),
+    re.compile(rf"installation/repositories\?per_page=100&page={_PAGE}"),
 )
 _POST_API_ROUTES = (
     re.compile(rf"{_DIST_ROUTE}/releases"),
@@ -201,6 +206,18 @@ _POST_UPLOAD_ROUTES = (
 
 class StaleDraftRefused(Refused):
     """A stale draft blocks publication and its identity is safe to report."""
+
+
+class DraftCreateRefused(Refused):
+    """An uncertain draft creation could not be reconciled to one owned draft."""
+
+
+class _DraftUncertain(Exception):
+    """The draft create request may have reached GitHub without a response."""
+
+
+class _UncertainRequest(Exception):
+    """A transport failure where the server may have applied the request."""
 
 
 @dataclass(frozen=True)
@@ -338,7 +355,20 @@ def _trusted_context(environ):
 
 
 def _stable_version(value):
-    return type(value) is str and _STABLE_VERSION.fullmatch(value) is not None
+    if type(value) is not str or _STABLE_VERSION.fullmatch(value) is None:
+        return False
+    parsed = _parse_version(value)
+    return (parsed is not None and not parsed[3] and not parsed[4]
+            and value == value.strip() and not value.startswith("v"))
+
+
+def _parse_u64(text):
+    if type(text) is not str or not text or len(text) > 20:
+        return None
+    if len(text) > 1 and text.startswith("0"):
+        return None
+    value = int(text)
+    return value if 0 <= value <= U64_MAX else None
 
 
 def _parse_version(value):
@@ -350,44 +380,100 @@ def _parse_version(value):
     match = _SEMVER.fullmatch(text)
     if match is None:
         return None
+    major = _parse_u64(match.group(1))
+    minor = _parse_u64(match.group(2))
+    patch = _parse_u64(match.group(3))
+    if major is None or minor is None or patch is None:
+        return None
     prerelease = tuple(match.group(4).split(".")) if match.group(4) else ()
-    return (int(match.group(1)), int(match.group(2)), int(match.group(3)),
-            prerelease, match.group(5))
+    build = tuple(match.group(5).split(".")) if match.group(5) else ()
+    return (major, minor, patch, prerelease, build)
 
 
 def _comparable(version):
     major, minor, patch, prerelease, _build = version
     if prerelease and prerelease[0].startswith("nightly"):
         prerelease = ()
-    return (major, minor, patch, prerelease, None)
+    return (major, minor, patch, prerelease, ())
+
+
+def _all_digits(value):
+    return bool(value) and all("0" <= char <= "9" for char in value)
+
+
+def _compare_prerelease(left, right):
+    if not left and not right:
+        return 0
+    if not left:
+        return 1
+    if not right:
+        return -1
+    for index in range(max(len(left), len(right))):
+        if index >= len(left):
+            return -1
+        if index >= len(right):
+            return 1
+        first, second = left[index], right[index]
+        first_num, second_num = _all_digits(first), _all_digits(second)
+        if first_num and second_num:
+            if len(first) != len(second):
+                return -1 if len(first) < len(second) else 1
+            if first != second:
+                return -1 if first < second else 1
+        elif first_num != second_num:
+            return -1 if first_num else 1
+        elif first != second:
+            return -1 if first < second else 1
+    return 0
+
+
+def _compare_build(left, right):
+    if not left and not right:
+        return 0
+    if not left:
+        return -1
+    if not right:
+        return 1
+    for index in range(max(len(left), len(right))):
+        if index >= len(left):
+            return -1
+        if index >= len(right):
+            return 1
+        first, second = left[index], right[index]
+        first_num, second_num = _all_digits(first), _all_digits(second)
+        if first_num and second_num:
+            first_trimmed = first.lstrip("0")
+            second_trimmed = second.lstrip("0")
+            if len(first_trimmed) != len(second_trimmed):
+                return -1 if len(first_trimmed) < len(second_trimmed) else 1
+            if first_trimmed != second_trimmed:
+                return -1 if first_trimmed < second_trimmed else 1
+            if len(first) != len(second):
+                return -1 if len(first) < len(second) else 1
+        elif first_num != second_num:
+            return -1 if first_num else 1
+        elif first != second:
+            return -1 if first < second else 1
+    return 0
 
 
 def _compare_versions(left, right):
     if left[:3] != right[:3]:
         return -1 if left[:3] < right[:3] else 1
-    left_pre, right_pre = left[3], right[3]
-    if not left_pre and not right_pre:
-        return 0
-    if not left_pre:
-        return 1
-    if not right_pre:
-        return -1
-    for first, second in zip(left_pre, right_pre):
-        if first == second:
-            continue
-        first_num, second_num = first.isdigit(), second.isdigit()
-        if first_num and second_num:
-            return -1 if int(first) < int(second) else 1
-        if first_num != second_num:
-            return -1 if first_num else 1
-        return -1 if first < second else 1
-    if len(left_pre) == len(right_pre):
-        return 0
-    return -1 if len(left_pre) < len(right_pre) else 1
+    ordering = _compare_prerelease(left[3], right[3])
+    if ordering:
+        return ordering
+    return _compare_build(left[4], right[4])
 
 
 def is_newer(latest, current):
-    """Mirror desktop update.rs ``is_newer`` for release ordering."""
+    """Match desktop update.rs is_newer with semver 1.0.28 ordering.
+
+    The core components are limited to u64; prerelease identifiers use the
+    semver numeric/lexical rules; Version Ord compares build metadata after the
+    prerelease. comparable(current) clears the current build metadata and maps
+    a nightly prerelease to the stable version, as update.rs does.
+    """
     latest_version = _parse_version(latest)
     current_version = _parse_version(current)
     if latest_version is None or current_version is None:
@@ -453,27 +539,102 @@ def validate_signature(signature, *, public_key, version):
 # HTTP transport and fixed-route client
 
 
-class _DownloadRedirect(HTTPRedirectHandler):
+class _ArtifactRedirect(ClientArtifactRedirect):
+    """Follow GitHub signed Client artifact URLs without forwarding credentials.
+
+    Production uses the exact native_package_workflow.ClientArtifactRedirect
+    policy; the optional constructor arguments exist only for offline local
+    HTTP redirect tests.
+    """
+
+    def __init__(self, *, allowed_hosts=None, https_only=True):
+        self.allowed_hosts = (None if allowed_hosts is None
+                              else frozenset(allowed_hosts))
+        self.https_only = https_only
+
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        if self.allowed_hosts is None and self.https_only:
+            return super().redirect_request(
+                request, fp, code, msg, headers, newurl)
+        target = urlsplit(newurl)
+        host = target.hostname or ""
+        scheme_ok = (target.scheme == "https" if self.https_only
+                     else target.scheme in ("http", "https"))
+        port_ok = (target.port in (None, 443) if self.https_only
+                   else target.port is not None)
+        _require(scheme_ok and port_ok
+                 and target.username is None and target.password is None
+                 and host in (self.allowed_hosts or ()),
+                 "Client artifact redirect host is not permitted")
+        _require(request.get_method() in ("GET", "HEAD"),
+                 "GitHub redirect changed a non-download request")
+        accept = request.get_header("Accept") or "*/*"
+        return Request(newurl, headers={
+            "Accept": accept, "User-Agent": _USER_AGENT})
+
+
+class _ReleaseAssetRedirect(HTTPRedirectHandler):
     """Follow GitHub signed release-asset downloads without forwarding auth."""
+
+    def __init__(self, *, allowed_hosts=None, https_only=True):
+        self.allowed_hosts = (_DOWNLOAD_HOSTS if allowed_hosts is None
+                              else frozenset(allowed_hosts))
+        self.https_only = https_only
 
     def redirect_request(self, request, fp, code, msg, headers, newurl):
         target = urlsplit(newurl)
         host = target.hostname or ""
-        _require(target.scheme == "https" and target.port in (None, 443)
+        scheme_ok = (target.scheme == "https" if self.https_only
+                     else target.scheme in ("http", "https"))
+        port_ok = (target.port in (None, 443) if self.https_only
+                   else target.port is not None)
+        _require(scheme_ok and port_ok
                  and target.username is None and target.password is None
-                 and host in _DOWNLOAD_HOSTS,
+                 and host in self.allowed_hosts,
                  "GitHub download redirect is not permitted")
         _require(request.get_method() in ("GET", "HEAD"),
                  "GitHub redirect changed a non-download request")
+        accept = request.get_header("Accept") or "*/*"
         return Request(newurl, headers={
-            "Accept": "*/*", "User-Agent": _USER_AGENT})
+            "Accept": accept, "User-Agent": _USER_AGENT})
+
+
+class _RefuseRedirect(HTTPRedirectHandler):
+    """No redirects are allowed for API metadata or upload requests."""
+
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        raise Refused("GitHub API redirect is not permitted")
+
+
+def _redirect_kind_for_url(url):
+    path = urlsplit(url).path
+    if "/actions/artifacts/" in path:
+        return "artifact"
+    if "/releases/assets/" in path:
+        return "release"
+    return "refuse"
+
+
+def _redirect_handler_for_url(url):
+    kind = _redirect_kind_for_url(url)
+    if kind == "artifact":
+        return _ArtifactRedirect()
+    if kind == "release":
+        return _ReleaseAssetRedirect()
+    return _RefuseRedirect()
 
 
 class UrllibTransport:
     """Fixed-host HTTPS transport for the publication API routes."""
 
     def __init__(self):
-        self.opener = build_opener(ProxyHandler({}), _DownloadRedirect())
+        self.openers = {
+            "artifact": build_opener(
+                ProxyHandler({}), _ArtifactRedirect()),
+            "release": build_opener(
+                ProxyHandler({}), _ReleaseAssetRedirect()),
+            "refuse": build_opener(ProxyHandler({}), _RefuseRedirect()),
+        }
 
     def request(self, method, url, headers, *, body=None, body_file=None,
                 sink=None, limit=None, timeout=None):
@@ -499,16 +660,18 @@ class UrllibTransport:
             _require(callable(getattr(sink, "write", None)),
                      "invalid GitHub download sink")
 
+        opener = self.openers[_redirect_kind_for_url(url)]
+
         def open_request():
             if body_file is not None:
                 with open(body_file, "rb") as stream:
                     request = Request(
                         url, data=stream, headers=request_headers,
                         method=method)
-                    return self.opener.open(request, timeout=timeout)
+                    return opener.open(request, timeout=timeout)
             request = Request(
                 url, data=body, headers=request_headers, method=method)
-            return self.opener.open(request, timeout=timeout)
+            return opener.open(request, timeout=timeout)
 
         try:
             response = open_request()
@@ -625,8 +788,9 @@ class ApiClient:
 
     def __init__(self, transport, token, *, sleep=None,
                  max_attempts=MAX_ATTEMPTS):
-        _require(type(token) is str and re.fullmatch(r"[!-~]+", token) is not None,
-                 "missing GitHub token")
+        _require(token is None or (
+            type(token) is str and re.fullmatch(r"[!-~]+", token) is not None),
+                 "invalid GitHub token")
         _require(max_attempts == MAX_ATTEMPTS, "invalid retry policy")
         self.transport = transport
         self.token = token
@@ -638,15 +802,17 @@ class ApiClient:
 
     def _send(self, method, route, *, host="api", token=None, body=None,
               body_file=None, sink=None, limit=MAX_JSON_BYTES, timeout=None,
-              content_type=None):
+              content_type=None, accept=None, raw_errors=False):
         _route_allowed(method, host, route)
         base = ("https://api.github.com/" if host == "api"
                 else "https://uploads.github.com/")
         headers = {
-            "Accept": "application/vnd.github+json",
-            "Authorization": "Bearer " + (self.token if token is None else token),
+            "Accept": accept or "application/vnd.github+json",
             "User-Agent": _USER_AGENT,
         }
+        effective_token = self.token if token is None else token
+        if effective_token is not None:
+            headers["Authorization"] = "Bearer " + effective_token
         if content_type is not None:
             headers["Content-Type"] = content_type
         try:
@@ -659,6 +825,8 @@ class ApiClient:
         except TimeoutError:
             raise
         except Exception:
+            if raw_errors:
+                raise _UncertainRequest() from None
             raise Refused("GitHub API request failed") from None
         _require(type(getattr(response, "status", None)) is int,
                  "invalid GitHub API response")
@@ -666,14 +834,14 @@ class ApiClient:
 
     def request_bytes(self, method, route, *, host="api", body=None,
                       body_file=None, allowed=(200,), limit=MAX_JSON_BYTES,
-                      timeout=None, content_type=None):
+                      timeout=None, content_type=None, accept=None):
         _route_allowed(method, host, route)
         for attempt in range(MAX_ATTEMPTS):
             try:
                 response = self._send(
                     method, route, host=host, body=body,
                     body_file=body_file, limit=limit, timeout=timeout,
-                    content_type=content_type)
+                    content_type=content_type, accept=accept)
             except TimeoutError:
                 if attempt + 1 < MAX_ATTEMPTS:
                     self._backoff(attempt)
@@ -716,14 +884,14 @@ class ApiClient:
         return status, intake._json(raw, "GitHub API response")
 
     def _stream(self, route, limit, make_sink, *, token=None,
-                allowed=(200,)):
+                allowed=(200,), accept=None):
         _route_allowed("GET", "api", route)
         for attempt in range(MAX_ATTEMPTS):
             sink = _LimitedSink(make_sink(), limit)
             try:
                 response = self._send(
                     "GET", route, token=token, sink=sink, limit=limit,
-                    timeout=DOWNLOAD_TIMEOUT)
+                    timeout=DOWNLOAD_TIMEOUT, accept=accept)
             except TimeoutError:
                 if attempt + 1 < MAX_ATTEMPTS:
                     self._backoff(attempt)
@@ -742,7 +910,8 @@ class ApiClient:
             return sink.sink
         raise Refused("GitHub API download failed")
 
-    def download_to_sink(self, route, limit, sink, *, allowed=(200,)):
+    def download_to_sink(self, route, limit, sink, *, allowed=(200,),
+                         accept=None):
         state = {"attempts": 0}
 
         def make():
@@ -755,16 +924,38 @@ class ApiClient:
             state["attempts"] += 1
             return sink
 
-        self._stream(route, limit, make, allowed=allowed)
+        self._stream(route, limit, make, allowed=allowed, accept=accept)
 
-    def download_hash(self, route, limit, *, capture_limit=0):
+    def download_hash(self, route, limit, *, capture_limit=0,
+                      accept="application/octet-stream"):
         result = self._stream(
-            route, limit, lambda: _HashSink(capture_limit))
+            route, limit, lambda: _HashSink(capture_limit), accept=accept)
         return {
             "size": result.size,
             "digest": result.sha256(),
             "data": bytes(result.captured) if capture_limit else b"",
         }
+
+    def create_draft_once(self, route, body_file):
+        """Create one draft with no automatic retry; ambiguity is raised."""
+        _route_allowed("POST", "api", route)
+        try:
+            response = self._send(
+                "POST", route, body_file=body_file, timeout=REQUEST_TIMEOUT,
+                content_type="application/json", raw_errors=True)
+        except (TimeoutError, _UncertainRequest):
+            raise _DraftUncertain() from None
+        except Refused:
+            raise
+        status = response.status
+        if 500 <= status <= 599:
+            raise _DraftUncertain()
+        if status != 201:
+            raise Refused("GitHub API refused the request") from None
+        raw = getattr(response, "body", b"")
+        _require(type(raw) is bytes and len(raw) <= MAX_JSON_BYTES,
+                 "invalid GitHub API response body")
+        return intake._json(raw, "release draft")
 
 
 class _ArtifactReader:
@@ -1141,18 +1332,41 @@ def _hash_verify(path, expected_size, expected_digest, label):
 
 
 def _verify_installation(api):
-    _status, document = api.get_json(
-        "GET", "installation/repositories?per_page=100", allowed=(200,))
-    _require(type(document) is dict
-             and type(document.get("total_count")) is int
-             and document["total_count"] == 1
-             and type(document.get("repositories")) is list
-             and len(document["repositories"]) == 1,
-             "publisher App installation lists unexpected repositories")
-    row = document["repositories"][0]
-    _require(type(row) is dict
-             and type(row.get("full_name")) is str
-             and row["full_name"] == DIST_REPO,
+    repositories = []
+    total = None
+    complete = False
+    for page in range(1, MAX_PAGES + 1):
+        _status, document = api.get_json(
+            "GET", f"installation/repositories?per_page=100&page={page}",
+            allowed=(200,))
+        _require(type(document) is dict
+                 and type(document.get("total_count")) is int
+                 and document["total_count"] >= 0
+                 and type(document.get("repositories")) is list,
+                 "publisher App installation listing is invalid")
+        page_total = document["total_count"]
+        if total is None:
+            total = page_total
+        else:
+            _require(page_total == total,
+                     "publisher App installation count changed")
+        rows = document["repositories"]
+        _require(len(rows) <= 100,
+                 "publisher App installation page is oversized")
+        for row in rows:
+            _require(type(row) is dict
+                     and type(row.get("full_name")) is str,
+                     "publisher App installation repository is invalid")
+            repositories.append(row["full_name"])
+        if len(repositories) >= total:
+            complete = True
+            break
+        if not rows:
+            raise Refused("publisher App installation listing is incomplete")
+    _require(complete and total is not None
+             and len(repositories) == total,
+             "publisher App installation listing is incomplete")
+    _require(repositories == [DIST_REPO],
              "publisher App installation lists unexpected repositories")
 
 
@@ -1172,52 +1386,54 @@ def _check_repository(api):
 
 def _check_branch_policy(api):
     _status, environment = api.get_json(
-        "GET", f"repos/{DIST_REPO}/environments/release-signing",
+        "GET", f"repos/{REPOSITORY}/environments/release-signing",
         allowed=(200,))
     _require(type(environment) is dict
              and type(environment.get("name")) is str
              and environment["name"] == "release-signing",
-             "release-signing environment is unavailable")
+             "Client release-signing environment is unavailable")
     policy = environment.get("deployment_branch_policy")
     _require(type(policy) is dict
              and policy.get("protected_branches") is False
              and policy.get("custom_branch_policies") is True,
-             "release-signing branch policy is not custom branches")
+             "Client release-signing branch policy is not custom branches")
     policies = []
     total = None
+    complete = False
     for page in range(1, MAX_PAGES + 1):
         _status, document = api.get_json(
             "GET",
-            f"repos/{DIST_REPO}/environments/release-signing/"
+            f"repos/{REPOSITORY}/environments/release-signing/"
             f"deployment-branch-policies?per_page=100&page={page}",
             allowed=(200,))
         _require(type(document) is dict
                  and type(document.get("total_count")) is int
                  and document["total_count"] >= 0
                  and type(document.get("branch_policies")) is list,
-                 "release-signing branch policy listing is invalid")
+                 "Client release-signing branch policy listing is invalid")
         page_total = document["total_count"]
         if total is None:
             total = page_total
         else:
             _require(page_total == total,
-                     "release-signing branch policy count changed")
+                     "Client release-signing branch policy count changed")
         rows = document["branch_policies"]
         _require(len(rows) <= 100, "branch policy page is oversized")
         for row in rows:
             _require(type(row) is dict
                      and type(row.get("name")) is str
                      and type(row.get("type")) is str,
-                     "release-signing branch policy row is invalid")
+                     "Client release-signing branch policy row is invalid")
             policies.append((row["name"], row["type"]))
         if len(policies) >= total:
+            complete = True
             break
         if not rows:
-            raise Refused("release-signing branch policy listing is incomplete")
-    _require(total is not None and len(policies) == total,
-             "release-signing branch policy listing is incomplete")
+            raise Refused("Client release-signing branch policy listing is incomplete")
+    _require(complete and total is not None and len(policies) == total,
+             "Client release-signing branch policy listing is incomplete")
     _require(policies == [("main", "branch")],
-             "release-signing branch policy is not exactly main")
+             "Client release-signing branch policy is not exactly main")
 
 
 def _tag_exists(api, tag):
@@ -1259,7 +1475,7 @@ def _list_releases(api):
     return releases
 
 
-def _latest_release(api, *, required=False):
+def _latest_release(api, *, required=True):
     _status, document = api.get_json(
         "GET", f"repos/{DIST_REPO}/releases/latest", allowed=(200, 404))
     if document is None:
@@ -1278,30 +1494,14 @@ def _latest_release(api, *, required=False):
     return document
 
 
-def _read_immutable_releases(api):
-    status, document = api.get_json(
-        "GET", f"repos/{DIST_REPO}/immutable-releases",
-        allowed=(200, 403, 404))
-    if status == 403:
-        return "unknown"
-    if status == 404:
-        return "false"
-    _require(type(document) is dict
-             and set(document) == {"enabled", "enforced_by_owner"}
-             and type(document["enabled"]) is bool
-             and type(document["enforced_by_owner"]) is bool,
-             "immutable releases setting response is invalid")
-    return "true" if document["enabled"] else "false"
-
-
-def _run_preflight(api, version, *, include_drafts):
+def _run_preflight(dist_api, client_api, version, *, include_drafts):
     _require(_stable_version(version), "invalid release version")
-    _check_repository(api)
-    _check_branch_policy(api)
+    _check_repository(dist_api)
+    _check_branch_policy(client_api)
     tag = "v" + version
-    _require(not _tag_exists(api, tag),
+    _require(not _tag_exists(dist_api, tag),
              "distribution tag already exists")
-    releases = _list_releases(api)
+    releases = _list_releases(dist_api)
     drafts = []
     for row in releases:
         if row["draft"]:
@@ -1315,16 +1515,12 @@ def _run_preflight(api, version, *, include_drafts):
             f"{row['id']} (tag {row['tag_name']})" for row in drafts)
         raise StaleDraftRefused(
             f"Release publication refused: stale draft release {named} exists.")
-    latest = _latest_release(api)
-    latest_tag = None
-    if latest is not None:
-        latest_tag = latest["tag_name"]
-        _require(is_newer("v" + version, latest_tag),
-                 "release version is not newer than releases/latest")
-    immutable = _read_immutable_releases(api)
+    latest = _latest_release(dist_api, required=True)
+    _require(is_newer("v" + version, latest["tag_name"]),
+             "release version is not newer than releases/latest")
     return {
-        "latest_release_tag": latest_tag or "",
-        "immutable_releases": immutable,
+        "latest_release_tag": latest["tag_name"],
+        "immutable_releases": "unknown",
     }
 
 
@@ -1334,31 +1530,32 @@ def _run_preflight(api, version, *, include_drafts):
 
 def preflight_from_environment(environ=None, *, transport=None, sleep=None):
     env, secrets = _take_sensitive(environ)
-    token = secrets.get(TOKEN_ENV)
-    _require(type(token) is str and bool(token), "missing release read token")
+    token = secrets.get(CLIENT_TOKEN_ENV)
+    _require(type(token) is str and bool(token),
+             "missing release client token")
     context = _trusted_context(env)
     control = inputs_flow._path_env(env, CONTROL_ENV, "control checkout")
     _approved, binding, _binding_sha = _load_trusted_release(
         control, context["workflow_sha"], context["run_id"])
     version = binding["version"]
     _require(_stable_version(version), "invalid release version")
-    api = ApiClient(
-        UrllibTransport() if transport is None else transport,
-        token, sleep=sleep)
-    _verify_installation(api)
-    checks = _run_preflight(api, version, include_drafts=False)
+    transport_object = UrllibTransport() if transport is None else transport
+    client_api = ApiClient(transport_object, token, sleep=sleep)
+    dist_api = ApiClient(transport_object, None, sleep=sleep)
+    checks = _run_preflight(
+        dist_api, client_api, version, include_drafts=False)
     result = {
         "passed": True,
         "version": version,
         "latest_release_tag": checks["latest_release_tag"],
-        "immutable_releases": checks["immutable_releases"],
-        "immutable_warning": checks["immutable_releases"] == "unknown",
+        "immutable_releases": "unknown",
+        "immutable_warning": True,
     }
     inputs_flow._write_outputs(env, {
         "passed": "true",
         "version": version,
         "latest_release_tag": result["latest_release_tag"],
-        "immutable_releases": result["immutable_releases"],
+        "immutable_releases": "unknown",
     })
     return result
 
@@ -1887,7 +2084,56 @@ def _list_release_assets(api, release_id):
     return assets
 
 
-def _validate_release(document, *, release_id, tag, version, draft):
+def marked_draft_body(notes_text, *, run_id, workflow_sha):
+    """Return the draft body carrying this run's unique ownership marker."""
+    _require(type(notes_text) is str
+             and type(run_id) is int and 0 < run_id < 10 ** 20
+             and type(workflow_sha) is str
+             and COMMIT.fullmatch(workflow_sha) is not None,
+             "invalid draft marker inputs")
+    marker = (f"<!-- intcad-release-publish run={run_id} "
+              f"workflow={workflow_sha} -->")
+    separator = "" if notes_text.endswith("\n") else "\n"
+    return notes_text + separator + marker + "\n"
+
+
+def _safe_draft_text(value, limit=80):
+    if type(value) is not str or any(ord(char) < 32 for char in value):
+        return "<invalid>"
+    return value[:limit]
+
+
+def _draft_label(row):
+    return (f"{row.get('id')} (tag {_safe_draft_text(row.get('tag_name'))}, "
+            f"name {_safe_draft_text(row.get('name'))})")
+
+
+def _reconcile_uncertain_draft(api, *, tag, expected_name, expected_body):
+    rows = _list_releases(api)
+    matching = []
+    for row in rows:
+        if row["draft"] is not True or row["tag_name"] != tag:
+            continue
+        name = row.get("name")
+        if type(name) is str and name == expected_name:
+            matching.append(row)
+    if len(matching) != 1:
+        labels = (", ".join(_draft_label(row) for row in matching)
+                  if matching else "none")
+        raise DraftCreateRefused(
+            "Release publication refused: draft creation is uncertain; "
+            f"matching drafts: {labels}.")
+    row = matching[0]
+    body = row.get("body")
+    if type(body) is not str or body != expected_body:
+        raise DraftCreateRefused(
+            "Release publication refused: draft creation is uncertain; "
+            f"draft {_draft_label(row)} is not proven to belong to this run.")
+    return row["id"]
+
+
+def _validate_release(document, *, release_id, tag, version, draft,
+                      body=None):
     _require(type(document) is dict
              and type(document.get("id")) is int
              and document["id"] == release_id
@@ -1895,11 +2141,17 @@ def _validate_release(document, *, release_id, tag, version, draft):
              and document["tag_name"] == tag
              and type(document.get("name")) is str
              and document["name"] == f"Intcad {version}"
+             and type(document.get("target_commitish")) is str
+             and document["target_commitish"] == "main"
              and type(document.get("draft")) is bool
              and document["draft"] is draft
              and type(document.get("prerelease")) is bool
              and document["prerelease"] is False,
              "release read-back differs from the expected release")
+    if body is not None:
+        _require(type(document.get("body")) is str
+                 and document["body"] == body,
+                 "release read-back body differs from the expected body")
 
 
 def _upload_asset(api, draft_id, name, path, timeout):
@@ -1923,8 +2175,14 @@ def _upload_asset(api, draft_id, name, path, timeout):
 def publish_from_environment(environ=None, *, transport=None,
                              minisign_path=None, sleep=None, now=None):
     env, secrets = _take_sensitive(environ)
-    token = secrets.get(WRITE_TOKEN_ENV)
-    _require(type(token) is str and bool(token),
+    client_token = secrets.get(CLIENT_TOKEN_ENV)
+    installation_token = secrets.get(INSTALLATION_TOKEN_ENV)
+    write_token = secrets.get(WRITE_TOKEN_ENV)
+    _require(type(client_token) is str and bool(client_token),
+             "missing release client token")
+    _require(type(installation_token) is str and bool(installation_token),
+             "missing release installation token")
+    _require(type(write_token) is str and bool(write_token),
              "missing release write token")
     context = _trusted_context(env)
     control = inputs_flow._path_env(env, CONTROL_ENV, "control checkout")
@@ -1986,49 +2244,67 @@ def publish_from_environment(environ=None, *, transport=None,
     validate_signature(
         signature_raw, public_key=key["key"], version=version)
     program = _minisign_program(tools_lock, root, minisign_path, sleep)
-    api = ApiClient(
-        UrllibTransport() if transport is None else transport,
-        token, sleep=sleep)
-    _verify_installation(api)
-    checks = _run_preflight(api, version, include_drafts=True)
+    transport_object = UrllibTransport() if transport is None else transport
+    installation_api = ApiClient(
+        transport_object, installation_token, sleep=sleep)
+    _verify_installation(installation_api)
+    installation_api = None
+    installation_token = None
+    client_api = ApiClient(transport_object, client_token, sleep=sleep)
+    api = ApiClient(transport_object, write_token, sleep=sleep)
+    checks = _run_preflight(
+        api, client_api, version, include_drafts=True)
     tag = "v" + version
+    expected_name = f"Intcad {version}"
+    marker_line = (f"<!-- intcad-release-publish run={context['run_id']} "
+                   f"workflow={context['workflow_sha']} -->")
+    _require(marker_line not in notes_text,
+             "release notes contain the draft ownership marker")
+    marked_body = marked_draft_body(
+        notes_text, run_id=context["run_id"],
+        workflow_sha=context["workflow_sha"])
     draft_request = root / "draft-request.json"
     _write_private_json(draft_request, {
         "tag_name": tag, "target_commitish": "main",
-        "name": f"Intcad {version}", "body": notes_text,
+        "name": expected_name, "body": marked_body,
         "draft": True, "prerelease": False,
     })
-    status, raw = api.request_bytes(
-        "POST", f"repos/{DIST_REPO}/releases",
-        body_file=draft_request, allowed=(201,),
-        timeout=REQUEST_TIMEOUT, content_type="application/json")
-    created = intake._json(raw, "release draft")
-    _require(status == 201 and type(created) is dict
-             and type(created.get("id")) is int
-             and 0 < created["id"] < 10 ** 20
-             and type(created.get("tag_name")) is str
-             and created["tag_name"] == tag,
-             "GitHub did not return the created draft")
-    draft_id = created["id"]
-    _write_private_json(root / "draft.json", {
-        "schemaVersion": 1, "kind": "intcad-client-release-draft",
-        "id": draft_id, "tag": tag,
-    })
-    _require(created.get("draft") is True
-             and created.get("prerelease") is False
-             and type(created.get("target_commitish")) is str
-             and created["target_commitish"] == "main"
-             and type(created.get("name")) is str
-             and created["name"] == f"Intcad {version}"
-             and type(created.get("body")) is str
-             and created["body"] == notes_text,
-             "GitHub returned an unexpected draft release")
+    try:
+        created = api.create_draft_once(
+            f"repos/{DIST_REPO}/releases", draft_request)
+    except _DraftUncertain:
+        draft_id = _reconcile_uncertain_draft(
+            api, tag=tag, expected_name=expected_name,
+            expected_body=marked_body)
+        _write_private_json(root / "draft.json", {
+            "schemaVersion": 1, "kind": "intcad-client-release-draft",
+            "id": draft_id, "tag": tag,
+        })
+        adopted = api.get_json(
+            "GET", f"repos/{DIST_REPO}/releases/{draft_id}",
+            allowed=(200,))[1]
+        _validate_release(adopted, release_id=draft_id, tag=tag,
+                          version=version, draft=True, body=marked_body)
+    else:
+        _require(type(created) is dict
+                 and type(created.get("id")) is int
+                 and 0 < created["id"] < 10 ** 20
+                 and type(created.get("tag_name")) is str
+                 and created["tag_name"] == tag,
+                 "GitHub did not return the created draft")
+        draft_id = created["id"]
+        _write_private_json(root / "draft.json", {
+            "schemaVersion": 1, "kind": "intcad-client-release-draft",
+            "id": draft_id, "tag": tag,
+        })
+        _validate_release(created, release_id=draft_id, tag=tag,
+                          version=version, draft=True, body=marked_body)
     for name in sorted(expected_names):
         _upload_asset(api, draft_id, name, files[name], UPLOAD_TIMEOUT)
     release_doc = api.get_json(
         "GET", f"repos/{DIST_REPO}/releases/{draft_id}", allowed=(200,))[1]
     _validate_release(release_doc, release_id=draft_id, tag=tag,
-                      version=version, draft=True)
+                      version=version, draft=True, body=marked_body)
     asset_rows = _list_release_assets(api, draft_id)
     _require(len(asset_rows) == len(expected_names),
              "release asset metadata count differs from 18")
@@ -2079,7 +2355,7 @@ def publish_from_environment(environ=None, *, transport=None,
              "verified read-back checksum list differs")
     patch_request = root / "patch-request.json"
     _write_private_json(patch_request, {
-        "draft": False, "make_latest": "true",
+        "draft": False, "make_latest": "true", "body": notes_text,
     })
     status, raw = api.request_bytes(
         "PATCH", f"repos/{DIST_REPO}/releases/{draft_id}",
@@ -2088,14 +2364,14 @@ def publish_from_environment(environ=None, *, transport=None,
     patched = intake._json(raw, "release publication")
     _require(status == 200, "release publication response is invalid")
     _validate_release(patched, release_id=draft_id, tag=tag,
-                      version=version, draft=False)
+                      version=version, draft=False, body=notes_text)
     published = api.get_json(
         "GET", f"repos/{DIST_REPO}/releases/{draft_id}", allowed=(200,))[1]
     _validate_release(published, release_id=draft_id, tag=tag,
-                      version=version, draft=False)
+                      version=version, draft=False, body=notes_text)
     latest = _latest_release(api, required=True)
-    _require(latest["id"] == draft_id and latest["tag_name"] == tag,
-             "releases/latest differs from the published release")
+    _validate_release(latest, release_id=draft_id, tag=tag,
+                      version=version, draft=False, body=notes_text)
     _status, tag_doc = api.get_json(
         "GET", f"repos/{DIST_REPO}/git/ref/tags/{tag}", allowed=(200,))
     _require(type(tag_doc) is dict
@@ -2243,7 +2519,7 @@ def _cli_main(argv, environ, *, transport=None, minisign_path=None):
         else:
             raise Refused("invalid release publish phase")
         return 0
-    except StaleDraftRefused as error:
+    except (StaleDraftRefused, DraftCreateRefused) as error:
         print(str(error), file=sys.stderr)
         return 1
     except (Refused, SystemExit):

@@ -10,6 +10,7 @@ import base64
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import os
@@ -19,11 +20,13 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.request import ProxyHandler, Request, build_opener
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import client_release_contract as contract_module
@@ -59,8 +62,9 @@ TRUSTED_KEY_RELATIVE = "desktop/crates/ui-egui/src/update/trusted-release-key.pu
 HERE = Path(__file__).resolve().parent
 NOW = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
 EXPIRES = "2099-01-01T00:00:00Z"
-READ_TOKEN = "synthetic-release-publish-read-token"
+CLIENT_TOKEN = "synthetic-release-publish-client-token"
 WRITE_TOKEN = "synthetic-release-publish-write-token"
+INSTALLATION_TOKEN = "synthetic-release-publish-installation-token"
 ARTIFACT_TOKEN = "synthetic-release-publish-artifact-token"
 SECRET_KEY = "synthetic-minisign-secret-key-fixture"
 SECRET_PASSWORD = "synthetic-minisign-password-fixture"
@@ -120,6 +124,8 @@ class FakeGitHub:
 
     def __init__(self):
         self.requests = []
+        self.redirect_requests = []
+        self.asset_redirect_host = None
         self.scripted = {}
         self.repo = {
             "full_name": DIST_REPO, "visibility": "public",
@@ -185,19 +191,29 @@ class FakeGitHub:
             action = queued.pop(0)
             if action == "timeout":
                 raise TimeoutError("synthetic timeout")
+            if action == "after_create_timeout":
+                self._dispatch(method, host, route, headers, body, body_file,
+                               sink, limit)
+                raise TimeoutError("synthetic lost response")
+            if action == "after_create_503":
+                self._dispatch(method, host, route, headers, body, body_file,
+                               sink, limit)
+                return TransportResponse(503, b"")
             return TransportResponse(action, b"")
         return self._dispatch(method, host, route, headers, body, body_file,
                               sink, limit)
 
     def _dispatch(self, method, host, route, headers, body, body_file, sink,
                   limit):
-        if method == "GET" and route == "installation/repositories?per_page=100":
+        if method == "GET" and route.startswith(
+                "installation/repositories?per_page=100&page="):
+            query = parse_qs(urlsplit(route).query)
+            page = int(query.get("page", ["1"])[0])
+            rows = self.installation_repositories[
+                (page - 1) * 100:page * 100]
             return self._json(200, {
                 "total_count": len(self.installation_repositories),
-                "repositories": [
-                    {"full_name": name}
-                    for name in self.installation_repositories
-                ],
+                "repositories": [{"full_name": name} for name in rows],
             })
         if method == "GET" and route == f"repos/{DIST_REPO}":
             return self._json(200, self.repo)
@@ -205,9 +221,10 @@ class FakeGitHub:
             status, document = self.immutable
             return self._json(status, document)
         if method == "GET" and route == (
-                f"repos/{DIST_REPO}/environments/release-signing"):
+                f"repos/{REPOSITORY}/environments/release-signing"):
             return self._json(200, self.environment)
-        prefix = f"repos/{DIST_REPO}/environments/release-signing/deployment-branch-policies"
+        prefix = (f"repos/{REPOSITORY}/environments/release-signing/"
+                  "deployment-branch-policies")
         if method == "GET" and route.startswith(prefix + "?"):
             query = parse_qs(urlsplit(route).query)
             page = int(query.get("page", ["1"])[0])
@@ -273,6 +290,9 @@ class FakeGitHub:
                 return TransportResponse(404)
             document = self._read_json(body, body_file)
             release["draft"] = document.get("draft", release["draft"])
+            for key in ("name", "body", "target_commitish"):
+                if key in document:
+                    release[key] = document[key]
             if document.get("make_latest") == "true":
                 self.latest_release_id = release_id
             if release["draft"] is False:
@@ -324,6 +344,21 @@ class FakeGitHub:
             asset = self.assets.get(asset_id)
             if asset is None:
                 return TransportResponse(404)
+            if headers.get("Accept") != "application/octet-stream":
+                return self._json(200, self._asset_json(asset))
+            if self.asset_redirect_host:
+                location = (f"https://{self.asset_redirect_host}/"
+                            f"release-assets/{asset_id}")
+                original = Request("https://api.github.com/" + route,
+                                   headers=headers)
+                redirected = release_publish._ReleaseAssetRedirect(
+                ).redirect_request(
+                    original, None, 302, "Found", {}, location)
+                self.redirect_requests.append({
+                    "host": self.asset_redirect_host,
+                    "route": route,
+                    "headers": dict(redirected.headers),
+                })
             data = self.corrupt_asset_bytes.get(asset["name"], asset["bytes"])
             if sink is not None:
                 sink.write(data)
@@ -492,7 +527,7 @@ class ReleasePublishFixture(unittest.TestCase):
         self.sleeps = []
         key = base64.b64decode(self.public_key)
         self.minisign, self.minisign_mode, self.minisign_log = (
-            create_fake_minisign(self.directory, key[2:10])) 
+            create_fake_minisign(self.directory, key[2:10]))
         self.minisign_mode.write_text("ok\n", encoding="utf-8")
 
     def _build_candidate(self):
@@ -754,7 +789,7 @@ class ReleasePublishFixture(unittest.TestCase):
 
     def preflight_env(self):
         env = self.base_env()
-        env["INTCAD_RELEASE_PUBLISH_TOKEN"] = READ_TOKEN
+        env["INTCAD_RELEASE_PUBLISH_CLIENT_TOKEN"] = CLIENT_TOKEN
         return env
 
     def prepare_env(self):
@@ -770,6 +805,8 @@ class ReleasePublishFixture(unittest.TestCase):
 
     def publish_env(self):
         env = self.base_env()
+        env["INTCAD_RELEASE_PUBLISH_CLIENT_TOKEN"] = CLIENT_TOKEN
+        env["INTCAD_RELEASE_PUBLISH_INSTALLATION_TOKEN"] = INSTALLATION_TOKEN
         env["INTCAD_RELEASE_PUBLISH_WRITE_TOKEN"] = WRITE_TOKEN
         return env
 
@@ -810,17 +847,37 @@ class PreflightTests(ReleasePublishFixture):
         self.assertEqual(result["passed"], True)
         self.assertEqual(result["version"], VERSION)
         self.assertEqual(result["latest_release_tag"], "v0.1.3")
-        self.assertEqual(result["immutable_releases"], "false")
+        self.assertEqual(result["immutable_releases"], "unknown")
+        self.assertTrue(result["immutable_warning"])
         output = self.github_output.read_text(encoding="utf-8")
         self.assertEqual(output, (
             "passed=true\n"
             "version=0.1.4\n"
             "latest_release_tag=v0.1.3\n"
-            "immutable_releases=false\n"
+            "immutable_releases=unknown\n"
         ))
-        # The read token reached only the API, never a Git subprocess env.
-        self.assertTrue(any(
-            request["headers"].get("Authorization") == "Bearer " + READ_TOKEN
+        # Distribution reads are anonymous; the Client environment check uses
+        # github.token; preflight never calls the installation or immutable API.
+        dist_requests = [
+            request for request in self.fake.requests
+            if request["route"].startswith(f"repos/{DIST_REPO}")
+        ]
+        self.assertTrue(dist_requests)
+        self.assertTrue(all(
+            request["headers"].get("Authorization") is None
+            for request in dist_requests))
+        client_requests = [
+            request for request in self.fake.requests
+            if request["route"].startswith(
+                f"repos/{REPOSITORY}/environments/")
+        ]
+        self.assertTrue(client_requests)
+        self.assertTrue(all(
+            request["headers"].get("Authorization") == "Bearer " + CLIENT_TOKEN
+            for request in client_requests))
+        self.assertFalse(any(
+            request["route"].startswith("installation/")
+            or request["route"] == f"repos/{DIST_REPO}/immutable-releases"
             for request in self.fake.requests))
 
     def test_preflight_refuses_private_or_other_branch_repository(self):
@@ -890,23 +947,39 @@ class PreflightTests(ReleasePublishFixture):
                 with self.assertRaises(release_publish.Refused):
                     self.preflight()
 
-    def test_preflight_refuses_installation_with_extra_repositories(self):
+    def test_preflight_does_not_check_installation_or_immutable_api(self):
         self.fake.installation_repositories = [
             DIST_REPO, "intgral-ai/intcad-client"]
-        with self.assertRaises(release_publish.Refused):
-            self.preflight()
-
-    def test_preflight_records_missing_admin_read_without_failing(self):
-        self.fake.immutable = (403, {"message": "Forbidden"})
         result = self.preflight()
         self.assertEqual(result["passed"], True)
         self.assertEqual(result["immutable_releases"], "unknown")
-        self.fake.immutable = (404, {"message": "Not Found"})
-        self.assertEqual(self.preflight()["immutable_releases"], "false")
-        self.fake.immutable = (200, {
-            "enabled": True, "enforced_by_owner": False})
-        self.assertEqual(self.preflight()["immutable_releases"], "true")
-        self.fake.immutable = (200, {"enabled": "yes"})
+        self.assertTrue(result["immutable_warning"])
+        self.assertFalse(any(
+            request["route"].startswith("installation/")
+            or request["route"].endswith("/immutable-releases")
+            for request in self.fake.requests))
+
+    def test_preflight_checks_client_environment_with_client_token(self):
+        self.fake.environment = {"name": "other"}
+        with self.assertRaises(release_publish.Refused):
+            self.preflight()
+        environment_request = next(
+            request for request in self.fake.requests
+            if request["route"] == (
+                f"repos/{REPOSITORY}/environments/release-signing"))
+        self.assertEqual(environment_request["headers"].get("Authorization"),
+                         "Bearer " + CLIENT_TOKEN)
+        self.assertFalse(any(
+            request["route"].startswith(
+                f"repos/{DIST_REPO}/environments/")
+            or request["route"].startswith(
+                f"repos/{DIST_REPO}/immutable-releases")
+            for request in self.fake.requests))
+
+    def test_preflight_refuses_missing_latest_release(self):
+        self.fake.releases = []
+        self.fake.tags = {}
+        self.fake.latest_release_id = None
         with self.assertRaises(release_publish.Refused):
             self.preflight()
 
@@ -947,7 +1020,35 @@ class PreflightTests(ReleasePublishFixture):
             "v0.1.5", "v0.1.4-nightly.20261215.36.1"))
         self.assertFalse(release_publish.is_newer("v0.1.4", "not a version"))
         self.assertTrue(release_publish.is_newer("v0.2.0", "v0.1.4+build.9"))
-        self.assertFalse(release_publish.is_newer("v0.1.4+build.9", "v0.1.4"))
+        # semver 1.0.28 Version Ord compares build metadata after pre, while
+        # comparable(current) clears the current build metadata.
+        self.assertTrue(release_publish.is_newer("v0.1.4+build.9", "v0.1.4"))
+        self.assertFalse(release_publish.is_newer("v0.1.4", "v0.1.4+build.9"))
+        self.assertTrue(release_publish.is_newer("v0.1.4+0", "v0.1.4"))
+        max64 = str(2 ** 64 - 1)
+        over = str(2 ** 64)
+        self.assertTrue(release_publish.is_newer(
+            f"v{max64}.0.0", "v0.1.3"))
+        self.assertFalse(release_publish.is_newer(
+            f"v{max64}.0.0", f"v{max64}.0.0"))
+        self.assertFalse(release_publish.is_newer(f"v{over}.0.0", "v0.1.3"))
+        self.assertFalse(release_publish.is_newer(f"v0.{over}.0", "v0.1.3"))
+        self.assertFalse(release_publish.is_newer(f"v0.0.{over}", "v0.1.3"))
+        self.assertFalse(release_publish.is_newer("v0.1.3", f"v{over}.0.0"))
+        self.assertTrue(release_publish.is_newer(
+            "v0.1.4", "v0.1.4-rc." + "9" * 100))
+        # semver crate Order on prerelease/build identifiers.
+        parse = release_publish._parse_version
+        compare = release_publish._compare_versions
+        self.assertLess(compare(parse("0.1.0-alpha.2"), parse("0.1.0-alpha.10")), 0)
+        self.assertLess(compare(parse("0.1.0-rc." + "9" * 100),
+                                parse("0.1.0-rc." + "1" + "0" * 100)), 0)
+        self.assertLess(compare(parse("0.1.0+0"), parse("0.1.0+00")), 0)
+        self.assertLess(compare(parse("0.1.0+00"), parse("0.1.0+1")), 0)
+        self.assertLess(compare(parse("0.1.0+1"), parse("0.1.0+01")), 0)
+        self.assertLess(compare(parse("0.1.0+01"), parse("0.1.0+2")), 0)
+        self.assertLess(compare(parse("0.1.0+2"), parse("0.1.0+10")), 0)
+        self.assertGreater(compare(parse("0.1.0+a"), parse("0.1.0")), 0)
 
 
 class PrepareTests(ReleasePublishFixture):
@@ -982,7 +1083,8 @@ class PrepareTests(ReleasePublishFixture):
 
     def test_prepare_removes_tokens_before_git_and_hands_only_to_api(self):
         env = self.prepare_env()
-        env["INTCAD_RELEASE_PUBLISH_TOKEN"] = "outer-token"
+        env["INTCAD_RELEASE_PUBLISH_CLIENT_TOKEN"] = "outer-client"
+        env["INTCAD_RELEASE_PUBLISH_INSTALLATION_TOKEN"] = "outer-install"
         env["INTCAD_RELEASE_PUBLISH_WRITE_TOKEN"] = "outer-write"
         env["MINISIGN_SECRET_KEY"] = "outer-key"
         seen = []
@@ -1001,7 +1103,8 @@ class PrepareTests(ReleasePublishFixture):
         self.assertTrue(seen)
         forbidden = {
             "INTCAD_RELEASE_PUBLISH_ARTIFACT_TOKEN",
-            "INTCAD_RELEASE_PUBLISH_TOKEN",
+            "INTCAD_RELEASE_PUBLISH_CLIENT_TOKEN",
+            "INTCAD_RELEASE_PUBLISH_INSTALLATION_TOKEN",
             "INTCAD_RELEASE_PUBLISH_WRITE_TOKEN",
             "MINISIGN_SECRET_KEY", "MINISIGN_PASSWORD",
         }
@@ -1009,7 +1112,8 @@ class PrepareTests(ReleasePublishFixture):
             self.assertEqual(set(child) & forbidden, set())
             for value in child.values():
                 self.assertNotIn(ARTIFACT_TOKEN, str(value))
-                self.assertNotIn("outer-token", str(value))
+                self.assertNotIn("outer-client", str(value))
+                self.assertNotIn("outer-install", str(value))
         self.assertFalse(any(
             r["headers"].get("Authorization") == "Bearer " + ARTIFACT_TOKEN
             for r in self.fake.requests if r["method"] == "POST") )
@@ -1327,15 +1431,69 @@ class PublishTests(ReleasePublishFixture):
             and r["route"] == f"repos/{DIST_REPO}/releases")
         self.assertTrue(create["body_file"])
         body = json.loads(Path(create["body_file"]).read_bytes())
+        marked_body = release_publish.marked_draft_body(
+            SAFE_NOTES.decode("utf-8"), run_id=RUN_ID,
+            workflow_sha=self.workflow_sha)
         self.assertEqual(body, {
             "tag_name": "v0.1.4", "target_commitish": "main",
-            "name": "Intcad 0.1.4", "body": SAFE_NOTES.decode("utf-8"),
+            "name": "Intcad 0.1.4", "body": marked_body,
             "draft": True, "prerelease": False,
         })
         patch_request = next(
             r for r in self.fake.requests if r["method"] == "PATCH")
         self.assertEqual(patch_request["json"], {
-            "draft": False, "make_latest": "true"})
+            "draft": False, "make_latest": "true",
+            "body": SAFE_NOTES.decode("utf-8")})
+        self.assertEqual(release["body"], SAFE_NOTES.decode("utf-8"))
+        # Installation token is used only for the installation listing; the
+        # Client environment uses github.token; dist writes use write token.
+        installation_requests = [
+            r for r in self.fake.requests
+            if r["route"].startswith("installation/repositories?")]
+        self.assertTrue(installation_requests)
+        self.assertTrue(all(
+            r["headers"].get("Authorization") == "Bearer " + INSTALLATION_TOKEN
+            for r in installation_requests))
+        self.assertFalse(any(
+            r["headers"].get("Authorization") == "Bearer " + INSTALLATION_TOKEN
+            for r in self.fake.requests
+            if r not in installation_requests))
+        client_requests = [
+            r for r in self.fake.requests
+            if r["route"].startswith(f"repos/{REPOSITORY}/environments/")]
+        self.assertTrue(client_requests)
+        self.assertTrue(all(
+            r["headers"].get("Authorization") == "Bearer " + CLIENT_TOKEN
+            for r in client_requests))
+        self.assertFalse(any(
+            r["headers"].get("Authorization") == "Bearer " + WRITE_TOKEN
+            for r in self.fake.requests if r in client_requests))
+        dist_requests = [
+            r for r in self.fake.requests
+            if r["route"].startswith(f"repos/{DIST_REPO}/releases")
+            or r["route"] == f"repos/{DIST_REPO}"]
+        self.assertTrue(dist_requests)
+        self.assertTrue(all(
+            r["headers"].get("Authorization") == "Bearer " + WRITE_TOKEN
+            for r in dist_requests))
+        # Asset byte reads ask for octet-stream; metadata listing asks for JSON.
+        asset_list = [
+            r for r in self.fake.requests
+            if "/releases/" in r["route"] and "/assets?per_page=100&page=1" in r["route"]]
+        self.assertTrue(asset_list)
+        self.assertTrue(all(
+            r["headers"].get("Accept") == "application/vnd.github+json"
+            for r in asset_list))
+        asset_bytes = [
+            r for r in self.fake.requests
+            if r["route"].startswith(f"repos/{DIST_REPO}/releases/assets/")]
+        self.assertEqual(len(asset_bytes), 18)
+        self.assertTrue(all(
+            r["headers"].get("Accept") == "application/octet-stream"
+            for r in asset_bytes))
+        self.assertTrue(all(
+            r["headers"].get("Authorization") == "Bearer " + WRITE_TOKEN
+            for r in asset_bytes))
         # Signature was verified before and after upload/readback.
         log = json.loads(self.minisign_log.read_text(encoding="utf-8"))
         verify_calls = [entry for entry in log if "-V" in entry["args"]]
@@ -1462,6 +1620,159 @@ class PublishTests(ReleasePublishFixture):
                         len([r for r in self.fake.requests
                              if r["method"] == "GET" and r["route"] == route]),
                         1)
+
+    def test_publish_refuses_missing_latest_release_before_draft(self):
+        self.happy_prepare_sign()
+        self.fake.releases = []
+        self.fake.tags = {}
+        self.fake.latest_release_id = None
+        with self.assertRaises(release_publish.Refused):
+            self.publish()
+        self.assertFalse(any(
+            r["method"] == "POST"
+            and r["route"] == f"repos/{DIST_REPO}/releases"
+            for r in self.fake.requests))
+
+    def test_publish_installation_listing_is_paginated_and_requires_exactly_one(self):
+        self.happy_prepare_sign()
+        extras = [f"intgral-ai/other-{index:03d}" for index in range(100)]
+        self.fake.installation_repositories = extras + [DIST_REPO]
+        with self.assertRaises(release_publish.Refused):
+            self.publish()
+        pages = [
+            r for r in self.fake.requests
+            if r["route"].startswith("installation/repositories?")]
+        self.assertEqual([r["route"] for r in pages], [
+            "installation/repositories?per_page=100&page=1",
+            "installation/repositories?per_page=100&page=2",
+        ])
+        self.assertTrue(all(
+            r["headers"].get("Authorization") == "Bearer " + INSTALLATION_TOKEN
+            for r in pages))
+        self.assertFalse(any(
+            r["method"] == "POST" and r["route"] == f"repos/{DIST_REPO}/releases"
+            for r in self.fake.requests))
+
+    def test_publish_asset_readback_handles_asset_redirect_hosts_without_auth(self):
+        for host in ("objects.githubusercontent.com",
+                     "release-assets.githubusercontent.com"):
+            with self.subTest(host=host):
+                if self.work_root().exists():
+                    shutil.rmtree(self.work_root())
+                self.fake = FakeGitHub()
+                self.fake.add_published(6001, "v0.1.3")
+                self.fake.artifacts = {
+                    artifact_id: record
+                    for artifact_id, record in self.records.items()
+                }
+                self.fake.artifact_bytes = dict(self.artifact_zip_bytes)
+                self.fake.asset_redirect_host = host
+                self.happy_prepare_sign()
+                self.publish()
+                self.assertTrue(self.fake.redirect_requests)
+                self.assertTrue(all(
+                    request["host"] == host
+                    and request["headers"].get("Authorization") is None
+                    for request in self.fake.redirect_requests))
+                initial = [
+                    r for r in self.fake.requests
+                    if r["route"].startswith(
+                        f"repos/{DIST_REPO}/releases/assets/")
+                ]
+                self.assertEqual(len(initial), 18)
+                self.assertTrue(all(
+                    r["headers"].get("Accept") == "application/octet-stream"
+                    and r["headers"].get("Authorization")
+                    == "Bearer " + WRITE_TOKEN
+                    for r in initial))
+
+    def test_asset_endpoint_returns_metadata_or_bytes_by_accept(self):
+        asset = {
+            "id": 991, "name": "example.bin", "size": 4,
+            "digest": sha(b"data"), "state": "uploaded", "bytes": b"data",
+        }
+        self.fake.assets[991] = asset
+        route = f"repos/{DIST_REPO}/releases/assets/991"
+        api = release_publish.ApiClient(
+            self.fake, WRITE_TOKEN, sleep=self.sleeps.append)
+        _status, metadata = api.get_json("GET", route)
+        self.assertEqual(metadata["name"], "example.bin")
+        self.assertEqual(metadata["digest"], sha(b"data"))
+        result = api.download_hash(route, 4)
+        self.assertEqual(result["size"], 4)
+        self.assertEqual(result["digest"], sha(b"data"))
+
+    def test_create_draft_timeout_after_server_creation_reconciles_unique_draft(self):
+        self.happy_prepare_sign()
+        route = f"repos/{DIST_REPO}/releases"
+        self.fake.script("POST", route, "after_create_timeout")
+        record = self.publish()
+        self.assertEqual(record["version"], VERSION)
+        posts = [
+            r for r in self.fake.requests
+            if r["method"] == "POST" and r["route"] == route
+        ]
+        self.assertEqual(len(posts), 1, "draft create must not be retried")
+        release = next(
+            r for r in self.fake.releases if r["tag_name"] == "v0.1.4")
+        self.assertIs(release["draft"], False)
+        self.assertEqual(release["body"], SAFE_NOTES.decode("utf-8"))
+        self.assertTrue((self.work_root() / "draft.json").is_file())
+
+    def test_create_draft_uncertain_without_unique_proven_draft_refuses_and_keeps_drafts(self):
+        for label, action, extra in (
+                ("no draft created", "timeout", None),
+                ("duplicate matching drafts", "after_create_timeout", {
+                    "id": 6502, "tag_name": "v0.1.4",
+                    "target_commitish": "main", "name": "Intcad 0.1.4",
+                    "body": "foreign draft", "draft": True,
+                    "prerelease": False,
+                }),
+                ("single unproven draft", "timeout", {
+                    "id": 6503, "tag_name": "v0.1.4",
+                    "target_commitish": "main", "name": "Intcad 0.1.4",
+                    "body": "foreign draft", "draft": True,
+                    "prerelease": False,
+                })):
+            with self.subTest(case=label):
+                if self.work_root().exists():
+                    shutil.rmtree(self.work_root())
+                self.fake = FakeGitHub()
+                self.fake.add_published(6001, "v0.1.3")
+                self.fake.artifacts = {
+                    artifact_id: record
+                    for artifact_id, record in self.records.items()
+                }
+                self.fake.artifact_bytes = dict(self.artifact_zip_bytes)
+                self.fake.script("POST", f"repos/{DIST_REPO}/releases", action)
+                self.happy_prepare_sign()
+                original_request = self.fake.request
+                inserted = []
+
+                def intercept(method, url, headers, **kwargs):
+                    if method == "POST" and url.endswith("/releases") \
+                            and extra is not None and not inserted:
+                        self.fake.releases.append(dict(extra))
+                        self.fake.assets_by_release[extra["id"]] = []
+                        inserted.append(True)
+                    return original_request(method, url, headers, **kwargs)
+
+                self.fake.request = intercept
+                with self.assertRaises(release_publish.Refused) as caught:
+                    self.publish()
+                if extra is not None:
+                    self.assertIn(str(extra["id"]), str(caught.exception))
+                    self.assertIn(extra, self.fake.releases)
+                self.assertFalse((self.work_root() / "draft.json").exists())
+                cleanup = release_publish.cleanup_from_environment(
+                    self.cleanup_env(), transport=self.fake,
+                    sleep=self.sleeps.append)
+                self.assertFalse(cleanup["deleted"])
+                self.assertEqual(self.fake.deleted, [])
+                self.assertFalse(any(
+                    r["method"] == "DELETE" for r in self.fake.requests))
+                if extra is not None:
+                    self.assertIn(extra, self.fake.releases)
 
     def test_publish_retries_5xx_upload_and_get_then_succeeds(self):
         self.happy_prepare_sign()
@@ -1591,7 +1902,7 @@ class CliTests(ReleasePublishFixture):
                 self.assertNotIn("-h", stderr.getvalue())
 
     def test_refusals_never_echo_tokens_or_paths(self):
-        env = {"INTCAD_RELEASE_PUBLISH_TOKEN": "super-secret-token",
+        env = {"INTCAD_RELEASE_PUBLISH_CLIENT_TOKEN": "super-secret-token",
                "GITHUB_RUN_ID": "1"}
         stdout, stderr = io.StringIO(), io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr):
@@ -1614,8 +1925,8 @@ class CliTests(ReleasePublishFixture):
                           return_value={
                               "passed": True, "version": VERSION,
                               "latest_release_tag": "v0.1.3",
-                              "immutable_releases": "false",
-                              "immutable_warning": False}):
+                              "immutable_releases": "unknown",
+                              "immutable_warning": True}):
             stdout, stderr = io.StringIO(), io.StringIO()
             with redirect_stdout(stdout), redirect_stderr(stderr):
                 code = release_publish.main(["preflight"], environ=env)
@@ -1623,6 +1934,7 @@ class CliTests(ReleasePublishFixture):
         self.assertEqual(stderr.getvalue(), "")
         self.assertEqual(
             stdout.getvalue(),
+            "::warning::immutable releases setting is unavailable.\n"
             "PASS: release preflight verified; no signing or publication.\n")
 
 
@@ -1678,6 +1990,120 @@ class ToolRetryTests(unittest.TestCase):
             opener.open(None)
         self.assertEqual(opener.opener.calls, 4)
         self.assertEqual(len(sleeps), 3)
+
+
+class RedirectPolicyTests(unittest.TestCase):
+    def request(self):
+        return Request(
+            "https://api.github.com/repos/intgral-ai/intcad-client/"
+            "actions/artifacts/1/zip",
+            headers={"Authorization": "Bearer synthetic-token",
+                     "Accept": "application/octet-stream"})
+
+    def test_artifact_redirect_uses_client_artifact_policy_and_strips_auth(self):
+        handler = release_publish._ArtifactRedirect()
+        for target in (
+                "https://pipelines.actions.githubusercontent.com/artifact",
+                "https://productionresultssa12.blob.core.windows.net/artifact"):
+            with self.subTest(target=target):
+                redirected = handler.redirect_request(
+                    self.request(), None, 302, "Found", {}, target)
+                self.assertNotIn("Authorization", redirected.headers)
+        for target in (
+                "https://objects.githubusercontent.com/artifact",
+                "https://productionresultssa9999.blob.core.windows.net/artifact",
+                "https://pipelines.actions.githubusercontent.com.evil.test/x",
+                "http://pipelines.actions.githubusercontent.com/artifact"):
+            with self.subTest(refused=target):
+                with self.assertRaises(release_publish.Refused):
+                    handler.redirect_request(
+                        self.request(), None, 302, "Found", {}, target)
+
+    def test_release_asset_redirect_allows_only_release_hosts_and_strips_auth(self):
+        handler = release_publish._ReleaseAssetRedirect()
+        for target in (
+                "https://objects.githubusercontent.com/asset",
+                "https://release-assets.githubusercontent.com/asset",
+                "https://github-releases.githubusercontent.com/asset"):
+            with self.subTest(target=target):
+                redirected = handler.redirect_request(
+                    self.request(), None, 302, "Found", {}, target)
+                self.assertNotIn("Authorization", redirected.headers)
+                self.assertEqual(
+                    redirected.headers.get("Accept"), "application/octet-stream")
+        for target in (
+                "https://pipelines.actions.githubusercontent.com/asset",
+                "https://objects.githubusercontent.com.evil.test/asset",
+                "https://evil.example/asset"):
+            with self.subTest(refused=target):
+                with self.assertRaises(release_publish.Refused):
+                    handler.redirect_request(
+                        self.request(), None, 302, "Found", {}, target)
+
+    def test_transport_selects_redirect_policy_by_download_kind(self):
+        artifact = release_publish._redirect_handler_for_url(
+            "https://api.github.com/repos/intgral-ai/intcad-client/"
+            "actions/artifacts/1/zip")
+        asset = release_publish._redirect_handler_for_url(
+            "https://api.github.com/repos/intgral-ai/intcad-releases/"
+            "releases/assets/1")
+        other = release_publish._redirect_handler_for_url(
+            "https://api.github.com/repos/intgral-ai/intcad-releases/releases")
+        self.assertIsInstance(artifact, release_publish._ArtifactRedirect)
+        self.assertIsInstance(asset, release_publish._ReleaseAssetRedirect)
+        self.assertIsInstance(other, release_publish._RefuseRedirect)
+
+
+class LocalRedirectServerTests(unittest.TestCase):
+    def run_redirect(self, handler):
+        records = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                records.append((self.path, {
+                    key.lower(): value for key, value in self.headers.items()}))
+                if self.path == "/redirect":
+                    self.send_response(302)
+                    self.send_header(
+                        "Location", f"http://127.0.0.1:{server.server_port}/target")
+                    self.end_headers()
+                    return
+                payload = b"redirected payload"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *_args):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        opener = build_opener(ProxyHandler({}), handler)
+        request = Request(
+            f"http://127.0.0.1:{server.server_port}/redirect",
+            headers={"Authorization": "Bearer synthetic-token",
+                     "Accept": "application/octet-stream"})
+        with opener.open(request, timeout=5) as response:
+            self.assertEqual(response.read(), b"redirected payload")
+        self.assertEqual(records[0][0], "/redirect")
+        self.assertEqual(records[0][1].get("authorization"),
+                         "Bearer synthetic-token")
+        self.assertEqual(records[1][0], "/target")
+        self.assertNotIn("authorization", records[1][1])
+        self.assertEqual(records[1][1].get("accept"),
+                         "application/octet-stream")
+
+    def test_real_urllib_artifact_redirect_does_not_forward_authorization(self):
+        self.run_redirect(release_publish._ArtifactRedirect(
+            allowed_hosts={"127.0.0.1"}, https_only=False))
+
+    def test_real_urllib_release_asset_redirect_does_not_forward_auth(self):
+        self.run_redirect(release_publish._ReleaseAssetRedirect(
+            allowed_hosts={"127.0.0.1"}, https_only=False))
 
 
 class RealMinisignTests(unittest.TestCase):

@@ -41,20 +41,10 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: control
           persist-credentials: false
-      - name: Create a read-only publisher App token
-        id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          owner: intgral-ai
-          repositories: intcad-releases
-          permission-contents: read
-          permission-administration: read
       - name: Verify the publication preflight
         id: preflight
         env:
-          INTCAD_RELEASE_PUBLISH_TOKEN: ${{ steps.app.outputs.token }}
+          INTCAD_RELEASE_PUBLISH_CLIENT_TOKEN: ${{ github.token }}
         run: python3 -B control/.github/release-drafts/release_publish.py preflight
 
   qualify:

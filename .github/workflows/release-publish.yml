@@ -93,10 +93,19 @@ jobs:
           owner: intgral-ai
           repositories: intcad-releases
           permission-contents: write
-          permission-administration: read
+      - name: Create an App installation metadata token
+        id: installation
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: intgral-ai
+          permission-metadata: read
       - name: Publish the draft and write the release record
         id: publish
         env:
+          INTCAD_RELEASE_PUBLISH_CLIENT_TOKEN: ${{ github.token }}
+          INTCAD_RELEASE_PUBLISH_INSTALLATION_TOKEN: ${{ steps.installation.outputs.token }}
           INTCAD_RELEASE_PUBLISH_WRITE_TOKEN: ${{ steps.write.outputs.token }}
         run: python3 -B control/.github/release-drafts/release_publish.py publish
       - name: Upload the release record

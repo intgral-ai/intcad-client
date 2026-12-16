@@ -243,8 +243,6 @@ class ProtectedReleaseCallerTests(unittest.TestCase):
         uses = re.findall(r"^\s+uses: (.+)$", self.text, flags=re.M)
         self.assertEqual(uses, [
             "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
-            "actions/create-github-app-token@"
-            "f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
             "./.github/workflows/desktop-build.yml",
             "./.github/workflows/release-publish.yml",
         ])
@@ -260,15 +258,19 @@ class ProtectedReleaseCallerTests(unittest.TestCase):
 
     def test_caller_passes_only_named_secrets_without_inheritance(self):
         secrets = re.findall(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)", self.text)
-        self.assertEqual(
-            secrets, ["RELEASE_APP_PRIVATE_KEY", "PLATFORM_EVIDENCE_TOKEN"])
+        self.assertEqual(secrets, ["PLATFORM_EVIDENCE_TOKEN"])
         self.assertIn(
             "    secrets:\n"
             "      PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}\n",
             self.jobs["qualify"],
         )
+        self.assertNotIn("secrets.", self.jobs["publish_preflight"])
+        self.assertNotIn("RELEASE_APP_PRIVATE_KEY",
+                         self.jobs["publish_preflight"])
+        self.assertNotIn("create-github-app-token",
+                         self.jobs["publish_preflight"])
         self.assertIn(
-            "          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}\n",
+            "          INTCAD_RELEASE_PUBLISH_CLIENT_TOKEN: ${{ github.token }}\n",
             self.jobs["publish_preflight"],
         )
         self.assertNotIn("    secrets:", self.jobs["publish"])

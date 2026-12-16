@@ -90,8 +90,6 @@ SECRET_READ_ALLOWED = frozenset({
      "secrets.PLATFORM_EVIDENCE_TOKEN"),
     ("workflows/desktop-release.yml", "qualify",
      "secrets.PLATFORM_EVIDENCE_TOKEN"),
-    ("workflows/desktop-release.yml", "publish_preflight",
-     "secrets.RELEASE_APP_PRIVATE_KEY"),
     ("workflows/release-publish.yml", "publish",
      "secrets.MINISIGN_SECRET_KEY"),
     ("workflows/release-publish.yml", "publish",

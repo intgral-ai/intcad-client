@@ -132,7 +132,7 @@ class PreflightJobTests(unittest.TestCase):
             with self.subTest(field=field):
                 self.assertFalse(evaluate(gate, github_context(**{field: value})))
 
-    def test_preflight_uses_read_only_app_token_and_fixed_script(self):
+    def test_preflight_uses_github_token_and_never_the_app_key(self):
         steps = self.caller.steps(self.job)
         checkouts = [step for step in steps
                      if step.get("uses") is not None
@@ -141,19 +141,9 @@ class PreflightJobTests(unittest.TestCase):
         self.assertEqual(self.caller.step_with(checkouts[0]), {
             "ref": "${{ github.workflow_sha }}", "path": "control",
             "persist-credentials": "false"})
-        tokens = [step for step in steps
-                  if step.get("uses") is not None
-                  and step["uses"].text == APP_TOKEN]
-        self.assertEqual(len(tokens), 1)
-        self.assertEqual(tokens[0]["id"].text, "app")
-        self.assertEqual(self.caller.step_with(tokens[0]), {
-            "client-id": "${{ vars.RELEASE_APP_CLIENT_ID }}",
-            "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
-            "owner": "intgral-ai",
-            "repositories": "intcad-releases",
-            "permission-contents": "read",
-            "permission-administration": "read",
-        })
+        self.assertEqual(
+            [step["uses"].text for step in steps
+             if step.get("uses") is not None], [CHECKOUT])
         runs = [step for step in steps if step.get("run") is not None]
         self.assertEqual(len(runs), 1)
         self.assertEqual(runs[0]["id"].text, "preflight")
@@ -161,13 +151,17 @@ class PreflightJobTests(unittest.TestCase):
                          f"python3 -B {SCRIPT} preflight")
         self.assertNotIn("${{", runs[0]["run"].text)
         self.assertEqual(self.caller.step_env(runs[0]), {
-            "INTCAD_RELEASE_PUBLISH_TOKEN":
-                "${{ steps.app.outputs.token }}"})
+            "INTCAD_RELEASE_PUBLISH_CLIENT_TOKEN":
+                "${{ github.token }}"})
         for step in steps:
             if "uses" in step:
                 self.assertTrue(PINNED.fullmatch(step["uses"].text))
-        self.assertNotIn("${{ github.token }}",
-                         self.caller.text.split("  qualify:\n", 1)[0])
+        preflight_text = self.caller.text.split("  qualify:\n", 1)[0]
+        self.assertNotIn("create-github-app-token", preflight_text)
+        self.assertNotIn("secrets.", preflight_text)
+        self.assertNotIn("vars.", preflight_text)
+        self.assertNotIn("RELEASE_APP_PRIVATE_KEY", preflight_text)
+        self.assertEqual(preflight_text.count("${{ github.token }}"), 1)
         self.assertEqual(self.caller.mapping("jobs", self.job, "outputs"), {
             "passed": "${{ steps.preflight.outputs.passed }}",
             "version": "${{ steps.preflight.outputs.version }}",
@@ -392,16 +386,23 @@ class ReusablePublisherTests(unittest.TestCase):
         app_tokens = [step for step in steps
                       if step.get("uses") is not None
                       and step["uses"].text == APP_TOKEN]
-        self.assertEqual(len(app_tokens), 1)
-        self.assertEqual(app_tokens[0]["id"].text, "write")
-        self.assertEqual(self.publish.step_with(app_tokens[0]), {
+        self.assertEqual(len(app_tokens), 2)
+        by_id = {step["id"].text: step for step in app_tokens}
+        self.assertEqual(set(by_id), {"write", "installation"})
+        self.assertEqual(self.publish.step_with(by_id["write"]), {
             "client-id": "${{ vars.RELEASE_APP_CLIENT_ID }}",
             "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
             "owner": "intgral-ai",
             "repositories": "intcad-releases",
             "permission-contents": "write",
-            "permission-administration": "read",
         })
+        self.assertEqual(self.publish.step_with(by_id["installation"]), {
+            "client-id": "${{ vars.RELEASE_APP_CLIENT_ID }}",
+            "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
+            "owner": "intgral-ai",
+            "permission-metadata": "read",
+        })
+        self.assertNotIn("permission-administration", self.publish.text)
         uploads = [step for step in steps
                    if step.get("uses") is not None
                    and step["uses"].text == UPLOAD]
@@ -414,7 +415,7 @@ class ReusablePublisherTests(unittest.TestCase):
             "if-no-files-found": "error",
         })
         uses = [step["uses"].text for step in steps if step.get("uses") is not None]
-        self.assertEqual(len(uses), 4)
+        self.assertEqual(len(uses), 5)
         self.assertTrue(all(PINNED.fullmatch(item) for item in uses))
         self.assertEqual(set(uses), {CHECKOUT, APP_TOKEN, UPLOAD})
         runs = [step for step in steps if step.get("run") is not None]
@@ -434,6 +435,9 @@ class ReusablePublisherTests(unittest.TestCase):
             "MINISIGN_SECRET_KEY": "${{ secrets.MINISIGN_SECRET_KEY }}",
             "MINISIGN_PASSWORD": "${{ secrets.MINISIGN_PASSWORD }}"})
         self.assertEqual(self.publish.step_env(publish), {
+            "INTCAD_RELEASE_PUBLISH_CLIENT_TOKEN": "${{ github.token }}",
+            "INTCAD_RELEASE_PUBLISH_INSTALLATION_TOKEN":
+                "${{ steps.installation.outputs.token }}",
             "INTCAD_RELEASE_PUBLISH_WRITE_TOKEN":
                 "${{ steps.write.outputs.token }}"})
         self.assertEqual(self.publish.step_env(cleanup), {
@@ -452,11 +456,16 @@ class ReusablePublisherTests(unittest.TestCase):
             for key in self.publish.step_env(step):
                 self.assertNotIn("notes", key.lower())
                 self.assertNotIn("body", key.lower())
-        self.assertEqual(self.publish.text.count("github.token"), 1)
+        self.assertEqual(self.publish.text.count("${{ github.token }}"), 2)
         self.assertEqual(
             self.publish.text.count("${{ steps.write.outputs.token }}"), 2)
         self.assertEqual(
+            self.publish.text.count("${{ steps.installation.outputs.token }}"),
+            1)
+        self.assertEqual(
             self.publish.text.count("${{ steps.app.outputs.token }}"), 0)
+        self.assertEqual(
+            self.publish.text.count("RELEASE_APP_PRIVATE_KEY"), 2)
         self.assertNotIn("RELEASE_APP_ID", self.publish.text)
         self.assertNotIn("RELEASE_APP_CLIENT_ID:", self.publish.text)
         self.assertNotIn("toJSON(", self.publish.text)
@@ -471,6 +480,8 @@ class ReusablePublisherTests(unittest.TestCase):
                 self.assertNotIn("${{", step["run"].text)
         # The upload step must follow publish and precede cleanup.
         order = [step for step in steps]
+        self.assertLess(order.index(by_id["write"]), order.index(publish))
+        self.assertLess(order.index(by_id["installation"]), order.index(publish))
         self.assertLess(order.index(publish), order.index(record_upload))
         self.assertLess(order.index(record_upload), order.index(cleanup))
 
@@ -543,8 +554,7 @@ class RepositoryRuleTests(unittest.TestCase):
         reads = rules.secret_reads(self.docs)
         self.assertEqual(reads[(CALLER_NAME, "qualify")],
                          {"secrets.PLATFORM_EVIDENCE_TOKEN"})
-        self.assertEqual(reads[(CALLER_NAME, "publish_preflight")],
-                         {"secrets.RELEASE_APP_PRIVATE_KEY"})
+        self.assertNotIn((CALLER_NAME, "publish_preflight"), reads)
         self.assertEqual(reads[(PUBLISH_NAME, "publish")], {
             "secrets.MINISIGN_SECRET_KEY",
             "secrets.MINISIGN_PASSWORD",
@@ -561,6 +571,23 @@ class RepositoryRuleTests(unittest.TestCase):
                 ("workflows/verify-release-secrets.yml", "verify"),
                 (PUBLISH_NAME, "publish")},
             set())
+
+    def test_release_app_private_key_outside_signing_publish_is_refused(self):
+        for workflow_name, job_name in (
+                (CALLER_NAME, "publish_preflight"),
+                (CALLER_NAME, "other"),
+                (PUBLISH_NAME, "other")):
+            with self.subTest(workflow=workflow_name, job=job_name):
+                text = (
+                    "name: probe\non:\n  workflow_dispatch:\n"
+                    "permissions: {}\njobs:\n"
+                    f"  {job_name}:\n    runs-on: x\n    env:\n"
+                    "      KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}\n"
+                )
+                with self.assertRaises(rules.Refused):
+                    rules.check_secret_reads(rules.load({
+                        f"workflows/{'desktop-release' if workflow_name == CALLER_NAME else 'release-publish'}.yml": text,
+                    }))
 
 
 if __name__ == "__main__":
