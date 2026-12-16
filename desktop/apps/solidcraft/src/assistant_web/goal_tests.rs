@@ -10113,7 +10113,7 @@ fn goal_delivery_preview_reply_is_a_read_for_the_saved_changes_banner() {
 #[test]
 #[cfg(unix)]
 fn a_packaged_session_offers_the_work_items_tools_under_agent_safe_names() {
-    let chat = ui::agent_chat::test_packaged_session_new(Some(ui::tickets::TICKETS_BLOCK), false, true);
+    let chat = ui::agent_chat::test_packaged_session_new(Some("Part tickets are on."), false, true);
     let bridge = &chat["params"]["_meta"]["intcad"]["cadBridge"];
     assert_eq!(bridge["version"], 1, "{chat}");
     let tools = bridge["tools"].as_array().expect("the packaged session is handed a catalog");
@@ -10681,7 +10681,7 @@ fn a_packaged_write_waiting_behind_another_call_is_bound_to_the_revision_it_arri
     let record = ui::agent_chat::test_install_packaged_chat_pair(
         &mut usable.app, &usable.ctx,
         "screenshot", &json!({"source":"model"}),
-        "work_item_create", &json!({"kind":"ticket","title":"After the person's edit"}),
+        "work_item_create", &json!({"kind":"ticket","title":"After the person edit"}),
     );
     ui::agent_chat::new_chat(&mut usable.app);
     drive_packaged_chat(&mut usable, &record, |lines, app| {
@@ -11034,7 +11034,7 @@ fn a_natural_handoff_admits_the_first_work_items_calls_in_its_turn() {
     // A fresh goal recorded through the page, then the one Open Assistant click.
     let receipt = delegate(&mut usable);
     let goal = receipt["item"].as_str().expect("the recorded goal").to_owned();
-    let action = open_assistant_action(&mut usable, &goal, None);
+    let action = auto_open_assistant_action(&mut usable, &goal, None);
     usable.send(action).unwrap();
     await_preset(&mut usable);
     let prompt = packaged_prompt(&chat_lines(&record), 0);
@@ -11129,7 +11129,7 @@ fn a_mapped_write_that_arrives_while_the_window_is_unready_never_runs() {
     let (reached, reached_rx) = std::sync::mpsc::channel();
     let (release, release_rx) = std::sync::mpsc::channel();
     ui::work_items_session::dispatch::test_pause_next_worker(&usable.root, reached, release_rx);
-    let action = open_assistant_action(&mut usable, &goal, None);
+    let action = auto_open_assistant_action(&mut usable, &goal, None);
     usable.send(action).unwrap();
     await_preset(&mut usable);
     let pinned = ui::tickets::test_expected_readiness(&usable.app);
@@ -11234,8 +11234,8 @@ fn a_chat_that_is_not_the_builtin_assistant_gets_no_work_items_route() {
     // The page's Open Assistant cannot bind a chat that is not this package's Assistant.
     let receipt = delegate(&mut usable);
     let goal = receipt["item"].as_str().expect("the recorded goal").to_owned();
-    let action = open_assistant_action(&mut usable, &goal, None);
-    let _ = usable.send(action);
+    let action = auto_open_assistant_action(&mut usable, &goal, None);
+    usable.send(action).expect("the auto-open is accepted, then refused for a chat that is not the Assistant");
     for _ in 0..20 {
         usable.frame(vec![], false, |_| {});
         usable.app.logic(&usable.ctx);
@@ -11367,7 +11367,7 @@ fn the_handoff_names_the_bound_goal_to_the_model_only() {
     });
     let receipt = delegate(&mut usable);
     let goal = receipt["item"].as_str().expect("the recorded goal").to_owned();
-    let action = open_assistant_action(&mut usable, &goal, None);
+    let action = auto_open_assistant_action(&mut usable, &goal, None);
     usable.send(action).unwrap();
     await_preset(&mut usable);
     let prompt = packaged_prompt(&chat_lines(&record), 0);
@@ -11404,13 +11404,164 @@ fn the_bound_goal_is_marked_in_the_list() {
 #[test]
 #[cfg(unix)]
 fn the_packaged_prompt_names_only_offered_tools() {
-    // The real Tickets block, as the packaged session's system note carries it.
-    let note = ui::agent_chat::acp::session_note("", Some(ui::tickets::TICKETS_BLOCK));
-    for name in ["ticket_get", "ticket_list", "ticket_save", "ticket_move", "ticket_comment", "goal_close", "goal_round"] {
-        assert!(!note.contains(name), "the system note names `{name}`, which the packaged session is not offered: {note}");
+    // The real session/new payload, with the real Tickets block, as the packaged child records it.
+    let chat = ui::agent_chat::test_packaged_session_new(Some(ui::tickets::TICKETS_BLOCK), false, true);
+    let offered = packaged_tool_names(&chat);
+    assert!(offered.iter().any(|name| name == "work_item_list"), "{offered:?}");
+    let note = chat["params"]["systemPrompt"]["content"][0]["text"].as_str()
+        .or_else(|| chat["params"]["_meta"]["systemPrompt"]["append"].as_str())
+        .unwrap_or_default();
+    assert!(note.contains("## Tickets"), "the recorded payload carries the real block: {}", chat["params"]);
+    for name in note.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+        let named = name.starts_with("ticket_") || name.starts_with("goal_") || name.starts_with("work_item_");
+        assert!(!named || offered.iter().any(|tool| tool == name),
+            "the session/new note names `{name}`, which this session was not offered: {offered:?}");
     }
-    // And the turn's model-only state names none either.
+    // And the turn's model-only state names no tool either.
     assert!(!ui::tickets::STATE_OPENS.contains("ticket_") && !ui::tickets::STATE_CLOSES.contains("ticket_"));
+}
+
+#[test]
+#[cfg(unix)]
+fn the_assistant_label_is_pinned_at_binding() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
+        (100, "work_item_create", json!({"kind":"ticket","title":"Pinned label ticket"})),
+    ]);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    let first = bind_window_goal_on_copy(&mut usable);
+    ui::work_items_session::end(&mut usable.app, &first).unwrap();
+    // The binding pins one validated label, cut to the contribution rule's 64 characters.
+    let long = "A very long Assistant display name that goes on and on and must not break the copy label at all";
+    ui::tickets::set_host_agent(&mut usable.app, Some(long));
+    ui::work_items_session::bind(&mut usable.app, "goal").unwrap();
+    ui::tickets::set_host_agent(&mut usable.app, Some("Renamed Later"));
+    settle_ready_window(&mut usable);
+    let pin = ui::tickets::pin_readiness_generation(&mut usable.app);
+    assert_ne!(pin, 0, "the window is ready for the turn");
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Make a ticket".into());
+    let turn = plan_turn(&mut usable, &record, 0);
+    let created = settle_plan_call(&mut usable, &record, 901, &turn);
+    assert_ne!(created["result"]["isError"], true, "{created}");
+    let version = created["result"]["structuredContent"]["version"].as_str().expect("the ticket's version");
+    let message = usable.git.text(&["show", "-s", "--format=%B", version]).unwrap();
+    let actor = intcad_project::work_items::actor::actor_of_commit(&message).unwrap();
+    let expected: String = long.chars().take(64).collect::<String>().trim().to_owned();
+    assert_eq!(actor.agent.as_deref(), Some(expected.as_str()),
+        "the actor label is the one pinned at binding, not recomputed per call: {message}");
+}
+
+#[test]
+#[cfg(unix)]
+fn one_turn_starts_a_copy_edits_saves_then_reads_and_writes_are_admitted() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let (billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    // A ticket under the goal, made through the Assistant's own tool before the hand-off turn.
+    let binding = bind_window_goal_on_copy(&mut usable);
+    let scope = intcad_entitlement::AuthenticatedHostScope::new(
+        intcad_entitlement::AccountId::new("alice"), intcad_entitlement::InstallationId::new("fixture"),
+        intcad_entitlement::HostSessionBinding::new("save-session"),
+    );
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let document = usable.app.session.document_stamp();
+    let created = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope, document, "work_item_create", json!({"kind":"ticket","title":"Work in a copy"}),
+    );
+    let created = settle_bridge_tool(&mut usable.app, &usable.ctx, created, Some(true));
+    let ticket = created["result"]["structuredContent"]["item"]["id"].as_str().expect("the ticket").to_owned();
+    ui::work_items_session::end(&mut usable.app, &binding).unwrap();
+    // One Assistant turn works the ticket through its copy, edits, saves, then reads and writes.
+    let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
+        (100, "work_item_start_contribution", json!({"item": ticket})),
+        (200, "execute", json!({"command":"solid.sphere","params":{"diameter":2}})),
+        (3000, "work_item_save", json!({})),
+        (300, "work_item_list", json!({})),
+        (100, "work_item_create", json!({"kind":"ticket","title":"After the save"})),
+    ]);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    ui::work_items_session::bind(&mut usable.app, "goal").unwrap();
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let before = billing.began();
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Do the ticket in its copy".into());
+    let turn = plan_turn(&mut usable, &record, 0);
+    let started = settle_plan_call(&mut usable, &record, 901, &turn);
+    assert_ne!(started["result"]["isError"], true, "the copy starts: {started}");
+    let saved = settle_plan_call(&mut usable, &record, 903, &turn);
+    assert_ne!(saved["result"]["isError"], true, "the save in the copy is admitted: {saved}");
+    assert_eq!(saved["result"]["structuredContent"]["result"]["status"], "recorded", "{saved}");
+    let listed = settle_plan_call(&mut usable, &record, 904, &turn);
+    assert_ne!(listed["result"]["isError"], true, "a read after the save is admitted in the same turn: {listed}");
+    let wrote = settle_plan_call(&mut usable, &record, 905, &turn);
+    assert_ne!(wrote["result"]["isError"], true, "a write after the save is admitted in the same turn: {wrote}");
+    let version = wrote["result"]["structuredContent"]["version"].as_str().expect("the second ticket's version");
+    let message = usable.git.text(&["show", "-s", "--format=%B", version]).unwrap();
+    let actor = intcad_project::work_items::actor::actor_of_commit(&message).unwrap();
+    assert_eq!(actor.agent.as_deref(), Some("fixture-agent"), "the later write is recorded as the agent: {message}");
+    assert!(billing.began() > before);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_person_edit_after_the_save_refuses_the_turns_later_write() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let binding = bind_window_goal_on_copy(&mut usable);
+    let scope = intcad_entitlement::AuthenticatedHostScope::new(
+        intcad_entitlement::AccountId::new("alice"), intcad_entitlement::InstallationId::new("fixture"),
+        intcad_entitlement::HostSessionBinding::new("save-session"),
+    );
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let document = usable.app.session.document_stamp();
+    let created = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope, document, "work_item_create", json!({"kind":"ticket","title":"Work in a copy"}),
+    );
+    let created = settle_bridge_tool(&mut usable.app, &usable.ctx, created, Some(true));
+    let ticket = created["result"]["structuredContent"]["item"]["id"].as_str().expect("the ticket").to_owned();
+    ui::work_items_session::end(&mut usable.app, &binding).unwrap();
+    let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
+        (100, "work_item_start_contribution", json!({"item": ticket})),
+        (200, "execute", json!({"command":"solid.sphere","params":{"diameter":2}})),
+        (3000, "work_item_save", json!({})),
+        (5000, "work_item_create", json!({"kind":"ticket","title":"After the person edit"})),
+    ]);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    ui::work_items_session::bind(&mut usable.app, "goal").unwrap();
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Do the ticket in its copy".into());
+    let turn = plan_turn(&mut usable, &record, 0);
+    let started = settle_plan_call(&mut usable, &record, 901, &turn);
+    assert_ne!(started["result"]["isError"], true, "the copy starts: {started}");
+    let saved = settle_plan_call(&mut usable, &record, 903, &turn);
+    assert_eq!(saved["result"]["structuredContent"]["result"]["status"], "recorded", "{saved}");
+    // The person edits the copy before the agent's next call arrives.
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 3})).unwrap();
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let refused = settle_plan_call(&mut usable, &record, 904, &turn);
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_CHANGED",
+        "a write after the person's edit is refused: {refused}");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the refused write wrote nothing");
 }
 
 #[test]
