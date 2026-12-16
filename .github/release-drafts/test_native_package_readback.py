@@ -130,6 +130,80 @@ class NativeInstallerReadbackTests(unittest.TestCase):
             redirects.redirect_request(request, None, 302, "", {},
                                        "https://productionresultssa30.blob.core.windows.net.example/signed")
 
+    def test_native_reader_enables_only_the_authorized_run_listing(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size):
+                return b""
+
+        class Opener:
+            def __init__(self):
+                self.urls = []
+
+            def open(self, request, timeout):
+                self.urls.append(request.full_url)
+                return Response()
+
+        listing = ("repos/intgral-ai/intcad-client/actions/runs/17/artifacts"
+                   "?per_page=100&page=1")
+        run_route = "repos/intgral-ai/intcad-client/actions/runs/17"
+        jobs_route = (run_route + "/attempts/1/jobs?per_page=100")
+        other_run = listing.replace("/runs/17/", "/runs/18/")
+        other_run_route = run_route.replace("/runs/17", "/runs/18")
+        for factory in (
+                lambda: workflow.Reader("fixture-token"),
+                lambda: workflow.Reader("fixture-token", listing_run_id=18),
+        ):
+            reader = factory()
+            reader.opener = Opener()
+            for path, limit in (
+                    (listing, 4 * 1024 * 1024),
+                    (run_route, 1024 * 1024),
+                    (jobs_route, 4 * 1024 * 1024)):
+                with self.subTest(path=path):
+                    with self.assertRaises(workflow.intake.Refused):
+                        reader.fetch(path, limit)
+            self.assertEqual(reader.opener.urls, [])
+        for bad in (0, True, "17"):
+            with self.subTest(listing_run_id=bad):
+                with self.assertRaises(workflow.intake.Refused):
+                    workflow.Reader("fixture-token", listing_run_id=bad)
+
+        opener = Opener()
+        reader = workflow.Reader("fixture-token", listing_run_id=17)
+        reader.opener = opener
+        self.assertEqual(reader.fetch(listing, 4 * 1024 * 1024), b"")
+        self.assertEqual(reader.fetch(run_route, 1024 * 1024), b"")
+        self.assertEqual(reader.fetch(jobs_route, 4 * 1024 * 1024), b"")
+        self.assertEqual(opener.urls, [
+            "https://api.github.com/" + listing,
+            "https://api.github.com/" + run_route,
+            "https://api.github.com/" + jobs_route,
+        ])
+        for path, limit in (
+                (other_run, 4 * 1024 * 1024),
+                (other_run_route, 1024 * 1024),
+                (other_run_route + "/attempts/1/jobs?per_page=100",
+                 4 * 1024 * 1024),
+                (listing, 1024),
+                (run_route, 4 * 1024 * 1024),
+                (jobs_route, 1024 * 1024),
+                ("repos/intgral-ai/intcad-client/actions/runs/17/artifacts"
+                 "?per_page=100&page=6", 4 * 1024 * 1024),
+                ("repos/intgral-ai/intcad-client/actions/runs/17"
+                 "/attempts/2/jobs?per_page=100", 4 * 1024 * 1024),
+                ("repos/intgral-ai/intcad-client/actions/artifacts/0", 1024)):
+            with self.subTest(path=path, limit=limit):
+                with self.assertRaises(workflow.intake.Refused):
+                    reader.fetch(path, limit)
+        self.assertEqual(reader.fetch(
+            "repos/intgral-ai/intcad-client/actions/artifacts/17", 1024), b"")
+
     def test_frozen_msi_recipe_has_required_inputs_and_retains_upgrade_identity(self):
         kit, stage = Path("/kit"), Path("/stage")
         args = native.msi_recipe_arguments(kit, stage, {"mastra-agent/agent.json": {}}, "0.1.4")
@@ -153,18 +227,6 @@ class NativeInstallerReadbackTests(unittest.TestCase):
         with self.assertRaisesRegex(native.Refused, "install mapping"):
             native.verify_msi_identity(xml.replace('Name="Intcad"', 'Name="Other"').encode(),
                                        {"SolidcraftExe": "intcad.exe", "SolidcraftCliExe": "intcad-cli.exe"})
-
-    def test_owner_pin_requires_same_format_and_same_attempt(self):
-        context = {"run_id": 21, "attempt": 1, "workflow_sha": "a" * 40}
-        digest = metadata(b"binding")["sha256"]
-        pin = {"format": "msi", "runId": 21, "runAttempt": 1, "workflowSha": "a" * 40,
-               "bindingSha256": digest, "artifactId": 71,
-               "archiveSha256": digest, "approvalSha256": digest}
-        self.assertEqual(workflow.select_approval(json.dumps(pin).encode(), "msi", context, digest), pin)
-        for format_name, attempt in (("dmg", 1), ("msi", 2)):
-            with self.assertRaisesRegex(workflow.intake.Refused, "protected attempt"):
-                workflow.select_approval(json.dumps(pin).encode(), format_name,
-                                         context | {"attempt": attempt}, digest)
 
     def test_native_artifact_download_refuses_same_size_digest_swap(self):
         class Provider:

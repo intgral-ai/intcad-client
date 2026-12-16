@@ -423,60 +423,10 @@ def _lane_record(lane, lane_input):
     }
 
 
-def _verify_input_upload(reader, context, upload, destination, *, limit,
-                         now, min_lifetime):
-    records = package_inputs._artifact_listing(reader, context["run_id"])
-    record = package_inputs._located_artifact(
-        records, upload["artifactName"], artifact_id=upload["artifactId"],
-        digest=upload["digest"], run_id=context["run_id"],
-        workflow_sha=context["workflow_sha"])
-    _, actual = package_inputs._download_checked(
-        reader, record, upload["artifactName"], limit,
-        destination, context, now=now, min_lifetime=min_lifetime)
-    return package_inputs._artifact_pin(actual)
-
-
 def _load_input_pins(raw_text, context, tools_lock, lane, lane_input, *,
                      reader, destination, now, min_lifetime):
-    _require(type(raw_text) is str and bool(raw_text),
-             f"missing trusted {lane} inputs pins")
-    raw = raw_text.encode("utf-8")
-    _require(0 < len(raw) <= inputs_workflow.MAX_HANDOFF_BYTES,
-             f"trusted {lane} inputs pins exceed their size limit")
-    document = intake._json(raw, f"trusted {lane} inputs pins")
-    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
-    _require(raw_text == canonical,
-             f"trusted {lane} inputs pins are not canonical compact JSON")
-    _require(type(document) is dict
-             and set(document) == {
-                 "schemaVersion", "kind", "lane", "run", "version",
-                 "bindingSha256", "source", "sourceDateEpoch",
-                 "toolLockSha256", "artifacts", "agent", "members",
-                 "formats", "upload"},
-             f"invalid trusted {lane} inputs pins fields")
-    upload = document["upload"]
-    _require(type(upload) is dict
-             and set(upload) == {"artifactName", "artifactId", "digest"}
-             and upload.get("artifactName")
-             == inputs_workflow.ARTIFACT_NAMES[lane]
-             and type(upload.get("artifactId")) is int
-             and 0 < upload["artifactId"] < 10**20
-             and intake._matches(_SHA, upload.get("digest")),
-             f"invalid trusted {lane} inputs upload identity")
-    _require(type(document.get("kind")) is str
-             and document["kind"] == inputs_workflow.PINS_KIND,
-             f"invalid trusted {lane} inputs pins kind")
-    handoff = {key: value for key, value in document.items()
-               if key != "upload"}
-    handoff["artifactName"] = upload["artifactName"]
-    handoff["kind"] = inputs_workflow.PLACEHOLDER
-    inputs_workflow._validate_handoff(handoff, lane)
-    _require(document["run"] == {
-        "id": context["run_id"], "attempt": context["attempt"],
-        "workflowSha": context["workflow_sha"]},
-        f"trusted {lane} inputs pins name another run")
-    _require(document["toolLockSha256"] == tools_lock.sha256,
-             f"trusted {lane} inputs pins name another tool lock")
+    document, raw, _ = inputs_workflow.parse_input_pins(
+        raw_text, lane, context, tools_lock)
     shared = lane_input.shared
     _require(document["version"] == shared.version
              and document["bindingSha256"] == shared.binding_sha256
@@ -495,18 +445,9 @@ def _load_input_pins(raw_text, context, tools_lock, lane, lane_input, *,
                  lane_input.receipt, label=f"{lane} receipt artifact"),
              f"trusted {lane} inputs pins differ from the measured payload "
              "or receipt")
-    actual = _verify_input_upload(
-        reader, context, upload, destination,
-        limit=inputs_workflow.upload_limit(lane), now=now,
-        min_lifetime=min_lifetime)
-    limits = inputs_workflow.member_limits(lane)
-    _require(type(document["members"]) is dict
-             and set(document["members"]) == set(limits),
-             f"trusted {lane} inputs members differ from their pins")
-    measured = intake._measure_zip_entries(
-        destination, limits, label=f"trusted {lane} inputs outer archive")
-    _require(measured == document["members"],
-             f"trusted {lane} inputs outer members differ from their pins")
+    actual = inputs_workflow.verify_input_upload(
+        reader, context, document, destination,
+        now=now, min_lifetime=min_lifetime)
     return raw, document, actual
 
 

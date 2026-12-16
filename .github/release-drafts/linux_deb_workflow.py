@@ -11,12 +11,14 @@ import linux_tarball_workflow as intake
 
 
 ARTIFACT = "intcad-client-linux-deb-x86_64"
+REFUSED_MESSAGE = "Linux package refused."
 
 
 def stage(environ, format_name="deb"):
     context = intake._current_context(environ)
     digest = intake._environment_text(environ, "RELEASE_BINDING_SHA256", intake.SHA)
-    selection = intake._validate_policy_selection(environ, context=context, binding_sha256=digest)
+    selection = intake._validate_policy_selection(
+        environ, context=context, binding_sha256=digest, format_name=format_name)
     pin = selection["pin"]
     manifest, staging, binding, approval, auxiliary, payload, facts = intake._load_manifest(
         environ, context=context, binding_sha256=digest, pin=pin)
@@ -28,7 +30,8 @@ def stage(environ, format_name="deb"):
         assets={name: staging / name for name in deb.FORMAT_TOOLS[format_name]},
         output=intake._work(environ, create=False) / f"{format_name}-result",
         inputs={"payload_zip": payload, "verified_facts": facts, "expected_binding": binding,
-                "approval_path": approval, "approval_sha256": pin["approval"]["sha256"],
+                "approval_path": approval,
+                "approval_sha256": pin["approval"]["approvalSha256"],
                 "auxiliary_snapshot": auxiliary}, **options,
     )
     record = intake._file_record(package)
@@ -61,10 +64,14 @@ def readback(environ, format_name="deb"):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = intake._RefusingArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("acquire", "stage", "readback"))
     parser.add_argument("--format", choices=("deb", "rpm", "appimage"), default="deb")
-    args = parser.parse_args()
+    try:
+        args = parser.parse_args()
+    except (intake.Refused, SystemExit):
+        print(REFUSED_MESSAGE, file=sys.stderr)
+        return 1
     try:
         if args.mode == "acquire":
             intake.acquire_from_environment(format_name=args.format)
@@ -72,8 +79,8 @@ def main():
             stage(os.environ, args.format)
         else:
             readback(os.environ, args.format)
-    except (intake.Refused, intake.Held, deb.Refused) as error:
-        print(f"{args.format} refused: {error}", file=sys.stderr)
+    except Exception:
+        print(REFUSED_MESSAGE, file=sys.stderr)
         return 1
     return 0
 

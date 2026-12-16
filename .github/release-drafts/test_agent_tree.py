@@ -13,6 +13,7 @@ from pathlib import Path
 import shutil
 import stat
 import struct
+import subprocess
 import tempfile
 import unittest
 import warnings
@@ -96,6 +97,27 @@ class Case(unittest.TestCase):
         (windows / "vc-runtime-files.json").write_bytes(RECEIPT_BYTES)
         (windows / "VC-RUNTIME-NOTICE.txt").write_bytes(b"notice")
         (windows / "VC-RUNTIME-TERMS.txt").write_bytes(b"terms")
+
+    def control_tool_lock(self):
+        if not hasattr(self, "_control_tool_lock"):
+            control = self.root / "control"
+            path = control / ".github/release-drafts/package_tools.lock.json"
+            path.parent.mkdir(parents=True)
+            path.write_bytes((self.root / "lock.json").read_bytes())
+
+            def git(*args):
+                subprocess.run(["git", "-C", str(control), *args], check=True,
+                               capture_output=True, text=True)
+
+            git("init", "-q")
+            git("config", "user.name", "Test")
+            git("config", "user.email", "test@example.com")
+            git("add", "-A")
+            git("commit", "-qm", "fixture")
+            self._control_tool_lock = (control, path, subprocess.check_output(
+                ["git", "-C", str(control), "rev-parse", "HEAD"],
+                text=True).strip())
+        return self._control_tool_lock
 
     def agent(self, target=LINUX, name="built", files=None, smoke=None):
         root = self.root / name / "mastra-agent"
@@ -1092,11 +1114,13 @@ class LogTests(Case):
         shutil.rmtree(temp, ignore_errors=True)
         temp.mkdir()
         (self.root / "candidate").mkdir(exist_ok=True)
+        _, lock_path, workflow_sha = self.control_tool_lock()
         return {"RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(output),
                 "GITHUB_RUN_ID": "17", "GITHUB_RUN_ATTEMPT": "1",
-                "GITHUB_WORKFLOW_SHA": "a" * 40, "GITHUB_WORKSPACE": str(self.root),
+                "GITHUB_WORKFLOW_SHA": workflow_sha,
+                "GITHUB_WORKSPACE": str(self.root),
                 "INTCAD_AGENT_SOURCE_COMMIT": REVISION,
-                "INTCAD_AGENT_TOOL_LOCK": str(self.root / "lock.json")}
+                "INTCAD_AGENT_TOOL_LOCK": str(lock_path)}
 
     def run_main(self, build, argv=("build", "--platform", "linux-x64")):
         environ = self.environment()
@@ -1184,11 +1208,13 @@ class CommandTests(Case):
         output.write_bytes(b"")
         temp = self.root / "runner-temp"
         temp.mkdir(exist_ok=True)
+        _, lock_path, workflow_sha = self.control_tool_lock()
         return {"RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(output),
                 "GITHUB_RUN_ID": "17", "GITHUB_RUN_ATTEMPT": "1",
-                "GITHUB_WORKFLOW_SHA": "a" * 40, "GITHUB_WORKSPACE": str(self.root),
+                "GITHUB_WORKFLOW_SHA": workflow_sha,
+                "GITHUB_WORKSPACE": str(self.root),
                 "INTCAD_AGENT_SOURCE_COMMIT": REVISION,
-                "INTCAD_AGENT_TOOL_LOCK": str(self.root / "lock.json"),
+                "INTCAD_AGENT_TOOL_LOCK": str(lock_path),
                 "ImageOS": "macos15", "ImageVersion": "20261201.0001",
                 "RUNNER_ARCH": "ARM64", **more}, output
 
@@ -1221,7 +1247,34 @@ class CommandTests(Case):
         self.assertEqual(values["target"], MACOS)
         self.assertEqual(set(values), {"tree_sha256", "record_sha256", "target",
                                        "file_count", "total_bytes", "tree_bytes"})
-        self.assertEqual(json.loads((folder / agent_tree.RECORD_NAME).read_bytes())["run"], RUN)
+        self.assertEqual(
+            json.loads((folder / agent_tree.RECORD_NAME).read_bytes())["run"],
+            {**RUN, "workflowSha": self.control_tool_lock()[2]})
+
+    def test_crlf_tool_lock_worktree_is_refused_before_build(self):
+        (self.root / "candidate").mkdir()
+        _, lock_path, _ = self.control_tool_lock()
+        original = lock_path.read_bytes()
+        converted = original.replace(b", ", b",\r\n")
+        self.assertNotEqual(original, converted)
+        lock_path.write_bytes(converted)
+        called = []
+        environ, output = self.environment()
+        try:
+            with patch.object(agent_tree.package_tools, "build_agent",
+                              side_effect=lambda *a, **k: called.append(1)):
+                self.assertEqual(
+                    self.main(["build", "--platform", "macos-arm64"], environ), 1)
+        finally:
+            lock_path.write_bytes(original)
+        self.assertEqual(called, [])
+        self.assertEqual(output.read_bytes(), b"")
+        # The restored LF worktree passes the same check.
+        with patch.object(agent_tree.package_tools, "build_agent",
+                          lambda *a, **k: self.agent(MACOS, "lf")):
+            self.assertEqual(
+                self.main(["build", "--platform", "macos-arm64"], environ), 0)
+        self.assertIn("tree_sha256=", output.read_text(encoding="utf-8"))
 
     def test_linux_build_must_have_smoked(self):
         (self.root / "candidate").mkdir()
@@ -1230,6 +1283,54 @@ class CommandTests(Case):
                           lambda *a, **k: self.agent(LINUX, "cmd")):
             self.assertEqual(self.main(["build", "--platform", "linux-x64"], environ), 1)
         self.assertEqual(output.read_bytes(), b"")
+
+    def test_fetch_removes_token_before_git_and_hands_it_only_to_reader(self):
+        (self.root / "candidate").mkdir(exist_ok=True)
+        token = "virtual-agent-artifact-token"
+        seen_tokens = []
+        git_envs = []
+        real_run = subprocess.run
+
+        class Reader:
+            def __init__(self, value):
+                seen_tokens.append(value)
+
+        def fake_fetch(reader, artifact_id, digest, platform, work, context):
+            self.assertEqual(artifact_id, 5)
+            self.assertEqual(platform, self.platform)
+            return Path(agent_tree.ARCHIVE_NAME), Path(agent_tree.RECORD_NAME)
+
+        def spy(argv, *args, **kwargs):
+            if isinstance(argv, (list, tuple)) and argv and argv[0] == "git":
+                git_envs.append(dict(kwargs.get("env") or {}))
+            return real_run(argv, *args, **kwargs)
+
+        for platform in ("windows-x64", "macos-arm64"):
+            with self.subTest(platform=platform):
+                self.platform = platform
+                seen_tokens.clear()
+                git_envs.clear()
+                environ, _ = self.environment(
+                    INTCAD_AGENT_ARTIFACT_ID="5",
+                    INTCAD_AGENT_ARTIFACT_SHA256=sha(b"artifact"),
+                    INTCAD_AGENT_ARTIFACT_TOKEN=token,
+                    GITHUB_REPOSITORY="intgral-ai/intcad-client",
+                    GITHUB_REPOSITORY_ID="1472230509")
+                with patch.object(agent_tree.native_workflow, "Reader", Reader), \
+                        patch.object(agent_tree, "fetch_handoff",
+                                     side_effect=fake_fetch), \
+                        patch.object(subprocess, "run", side_effect=spy), \
+                        patch.dict(os.environ,
+                                   {"INTCAD_AGENT_ARTIFACT_TOKEN": token}):
+                    self.assertEqual(
+                        self.main(["fetch", "--platform", platform], environ), 0)
+                    self.assertNotIn("INTCAD_AGENT_ARTIFACT_TOKEN", os.environ)
+                self.assertNotIn("INTCAD_AGENT_ARTIFACT_TOKEN", environ)
+                self.assertEqual(seen_tokens, [token])
+                self.assertTrue(git_envs)
+                for git_env in git_envs:
+                    self.assertNotIn("INTCAD_AGENT_ARTIFACT_TOKEN", git_env)
+                    self.assertNotIn(token, git_env.values())
 
     def test_smoke_verifies_the_digests_before_anything_runs(self):
         (self.root / "candidate").mkdir()

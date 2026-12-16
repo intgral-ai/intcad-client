@@ -180,9 +180,8 @@ class Tarball:
 class RuntimeCheck:
     """What ``check_flatpak_runtime`` measured in the pinned runtime.
 
-    The three Git fields are optional for the old waiting-run/rehearsal path;
-    on the same-run release path they are required and bind the runtime
-    result to the verified Git tree and pinned Sdk commit.
+    The three Git fields bind the runtime result to the verified Git tree and
+    pinned Sdk commit and are required for same-run assembly.
     """
 
     subject: str
@@ -217,33 +216,26 @@ class FanoutArtifacts:
 
 
 def predict_tarball(artifacts: base.Artifacts,
-                    release: package_inputs.ReleaseInputs
-                    | package_inputs.LinuxInputs,
+                    release: package_inputs.LinuxInputs,
                     work: Path) -> Tarball:
     """Produce the tarball the tar lane will produce, from its assembled inputs.
 
     ``artifacts`` is what ``package_assemble.assemble("tar", ...)`` returned
-    for ``release``. ``release`` is the waiting-run ``ReleaseInputs`` or the
-    verified same-run ``LinuxInputs`` lane. The lane's own code takes the
-    document and the auxiliary archive in and runs the deterministic producer
-    in the new directory ``work``; it refuses unless ``/usr/bin/tar`` and
-    ``/usr/bin/gzip`` are the measured Jammy programs.
+    for ``release``. ``release`` is the verified same-run ``LinuxInputs`` lane.
+    The lane's own code takes the document and the auxiliary archive in and
+    runs the deterministic producer in the new directory ``work``; it refuses
+    unless ``/usr/bin/tar`` and ``/usr/bin/gzip`` are the measured Jammy
+    programs.
     """
     intake._require(type(artifacts) is base.Artifacts and artifacts.kind == "tar",
                     "predicting the tarball needs the tar lane's assembled inputs")
-    if type(release) is package_inputs.LinuxInputs:
-        context = base._context(release)
-        base._require_selected_lane(context, "linux")
-        facts = base._linux_facts(release, context)
-        binding = context.binding
-        payload = release.payload
-    elif type(release) is package_inputs.ReleaseInputs:
-        context = base._context(release)
-        facts = base._linux_facts(release, context)
-        binding = context.binding
-        payload = release.linux_payload
-    else:
-        raise Refused("invalid release inputs")
+    intake._require(type(release) is package_inputs.LinuxInputs,
+                    "invalid release inputs")
+    context = base._context(release)
+    base._require_selected_lane(context, "linux")
+    facts = base._linux_facts(release, context)
+    binding = context.binding
+    payload = release.payload
     intake._require(isinstance(work, Path) and work.is_absolute(),
                     "package work directory must be absolute")
     base._new_directory(work)
@@ -530,16 +522,16 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
     """Write one fan-out lane's document, kit and evidence.
 
     Called by ``package_assemble.assemble`` for ``arch`` and ``flatpak``, with
-    its arguments. ``release``/``agent`` are the waiting-run pair or the
-    verified same-run ``LinuxInputs``/``AgentInputs`` pair. ``staged`` is the
-    tree ``package_assemble.stage`` wrote and ``tarball`` what
-    ``predict_tarball`` returned; both are required. The Flatpak also requires
-    ``git_tree``, what ``build_git_tree`` returned (or its artifact, read
-    back): it must be exactly ``flatpak_git.GIT_FILES``.
+    its arguments. ``release``/``agent`` are the verified same-run
+    ``LinuxInputs``/``AgentInputs`` pair. ``staged`` is the tree
+    ``package_assemble.stage`` wrote and ``tarball`` what ``predict_tarball``
+    returned; both are required. The Flatpak also requires ``git_tree``, what
+    ``build_git_tree`` returned (or its artifact, read back): it must be
+    exactly ``flatpak_git.GIT_FILES``.
     """
     intake._require(kind in KIT, f"unknown package kind {kind!r}")
     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
-    same_run = base._arguments(release, agent, work, source)
+    base._arguments(release, agent, work, source)
     intake._require(type(staged) is base.Staged,
                     "a fan-out lane needs the staged tree its tarball was made from")
     intake._require(type(tarball) is Tarball,
@@ -550,8 +542,6 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
     agent_build, pins = base._prepare_agent(
         agent, context, lane="linux", local_reference=local_reference)
     binding = context.binding
-    if not same_run:
-        _require_runtime_check(kind, False, staged, tools, runtime_check)
     candidate = package_inputs.read_candidate(source, release)
     rows = base._agent(agent_build, local_reference)
     version = binding["version"]
@@ -574,9 +564,8 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
         staged, base._identity(context, agent_build, rows, candidate,
                                local_reference, pins=pins, facts=facts))
     base._check_stage_build_info(context, "linux", staged.stage)
-    if same_run:
-        _require_runtime_check(kind, True, staged, tools, runtime_check,
-                               git_tree=git_tree)
+    _require_runtime_check(kind, staged, tools, runtime_check,
+                           git_tree=git_tree)
     files = dict(staged.files)
     _verify_tarball(tarball, f"intcad-{version}-linux-x86_64", files)
 
@@ -677,20 +666,9 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
         total_bytes=sum(row["size"] for row in files.values()))
 
 
-def _require_runtime_check(kind, same_run, staged, tools, runtime_check,
+def _require_runtime_check(kind, staged, tools, runtime_check,
                            *, git_tree=None):
-    """Require the Flatpak runtime evidence; same-run needs a full match."""
-    if not same_run:
-        # Old rehearsal/lane compatibility: a record is optional, but if
-        # supplied it must already be for this staged tree and pinned runtime.
-        intake._require(
-            runtime_check is None or (
-                kind == "flatpak" and type(runtime_check) is RuntimeCheck
-                and runtime_check.subject == "staged-tree"
-                and runtime_check.staged_identity == staged.identity
-                and runtime_check.runtime_commit == FLATPAK_RUNTIME_COMMITS["runtime"]),
-            "runtime check is not of this staged tree in the pinned runtime")
-        return
+    """Require the Flatpak runtime evidence to be a full match."""
     if kind != "flatpak":
         intake._require(runtime_check is None,
                         "only the Flatpak lane takes a runtime check")

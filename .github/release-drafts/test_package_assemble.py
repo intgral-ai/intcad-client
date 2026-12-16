@@ -18,12 +18,19 @@ import os
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
+import sys
 import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
+SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
+if SCRIPTS not in sys.path:
+    sys.path.append(SCRIPTS)
+import build_info_fixture as info  # noqa: E402
+
+import agent_inputs
 import linux_appimage_producer as appimage_lane
 import linux_deb_producer as deb_lane
 import linux_tarball_workflow as intake
@@ -165,8 +172,15 @@ class Case(unittest.TestCase):
         lock_path = self.root / "lock.json"
         lock_path.write_bytes(lock_bytes(rows))
         self.lock = tools.load_tool_lock(lock_path)
-        self.binaries = {"intcad": b"\x7fELF fixture intcad\n",
-                         "intcad-cli": b"\x7fELF fixture intcad-cli\n"}
+        record = info.record(
+            version="99.0.0", commit="2" * 40, date=info.DATE,
+            account=info.PRODUCTION_ACCOUNT_DIGEST)
+        self.binaries = {
+            "intcad": info.elf_executable(
+                record, filler=b"\x7fELF fixture intcad\n"),
+            "intcad-cli": info.elf_executable(
+                filler=b"\x7fELF fixture intcad-cli\n"),
+        }
         inventory = b'{"fixture":"inventory"}\n'
         buffer = io.BytesIO()
         with ZipFile(buffer, "w") as archive:
@@ -196,16 +210,38 @@ class Case(unittest.TestCase):
             "binaries": {name: {"sha256": sha(raw), "bytes": len(raw)}
                          for name, raw in self.binaries.items()},
         }
-        self.release = package_inputs.ReleaseInputs(
+        self.binding_sha256 = sha(b"binding")
+        self.admission = {
+            "schemaVersion": 1, "kind": "intcad-client-release-admission",
+            "repositoryId": producer.payload.REPOSITORY_ID, "runId": 456,
+            "runAttempt": 1, "workflowSha": "1" * 40,
+            "bindingSha256": self.binding_sha256,
+            "qualificationSha256": self.binding["qualificationSha256"],
+            "engineRevision": producer.payload.ENGINE_REVISION,
+            "source": {
+                "ref": self.binding["sourceRef"],
+                "revision": self.binding["sourceRevision"],
+                "tree": self.binding["sourceTree"],
+                "lockSha256": self.binding["lockSha256"],
+            },
+        }
+        self.admission_artifact = package_inputs.ArtifactPin(
+            intake.ADMISSION_ARTIFACT_NAME, 7101, sha(b"admission"), 1)
+        self.payload_artifact = package_inputs.ArtifactPin(
+            producer.payload.ARTIFACT_NAME, 789, sha(buffer.getvalue()),
+            len(buffer.getvalue()))
+        self.receipt_artifact = package_inputs.ArtifactPin(
+            "intcad-linux-build-receipt", 790, sha(b"receipt"), 7)
+        self.shared_inputs = package_inputs.SharedInputs(
             run_id=456, run_attempt=1, workflow_sha="1" * 40,
             created_at="2026-12-14T10:00:00Z", binding=self.binding,
-            binding_sha256=sha(b"binding"),
-            admission={"schemaVersion": 1, "engineRevision": "e" * 40,
-                       "platform": {"runId": 5, "artifactId": 6,
-                                    "archiveSha256": sha(b"platform")}},
-            linux_payload=self.payload, linux_facts=self.facts,
-            native_payloads={}, native_facts={},
-        )
+            binding_sha256=self.binding_sha256, admission=self.admission,
+            admission_artifact=self.admission_artifact, version="99.0.0",
+            source_date_epoch=str(info.SOURCE_DATE_EPOCH))
+        self.release = package_inputs.LinuxInputs(
+            shared=self.shared_inputs, payload=self.payload,
+            payload_artifact=self.payload_artifact, facts=self.facts,
+            build_info=({"slice": "fixture"},), receipt=self.receipt_artifact)
         self.rebind()
 
     def rebind(self):
@@ -213,8 +249,12 @@ class Case(unittest.TestCase):
         tree = package_inputs._hash_directory(self.source, PurePosixPath(""), {})
         self.binding = {**self.binding, "sourceTree": tree}
         self.facts = {**self.facts, "sourceTree": tree}
+        self.admission = {**self.admission, "source": {
+            **self.admission["source"], "tree": tree}}
+        self.shared_inputs = dataclasses.replace(
+            self.shared_inputs, binding=self.binding, admission=self.admission)
         self.release = dataclasses.replace(
-            self.release, binding=self.binding, linux_facts=self.facts)
+            self.release, shared=self.shared_inputs, facts=self.facts)
 
     def agent(self, **changes):
         raw = (self.agent_root / "agent.json").read_bytes()
@@ -229,7 +269,18 @@ class Case(unittest.TestCase):
                    "log": self.root / "smoke.log", "logSha256": sha(b"smoke")},
             host_image=JAMMY,
         )
-        return dataclasses.replace(build, **changes)
+        build = dataclasses.replace(build, **changes)
+        platform, target = assemble_module.LANE_PLATFORMS["linux"]
+        tree_bytes = b"agent-tree-pin"
+        return agent_inputs.AgentInputs(
+            lane="linux", platform=platform, target=target,
+            shared=self.release.shared, agent=build,
+            tree_artifact=package_inputs.ArtifactPin(
+                assemble_module.AGENT_TREE_PREFIX + platform, 8801,
+                sha(tree_bytes), len(tree_bytes)),
+            smoke_artifact=None,
+            tree_sha256=sha(b"agent tree"), record_sha256=sha(b"record"),
+            smoke_sha256=None)
 
     def assemble(self, kind, work="work", rebind=True, **changes):
         # By default the admitted tree is the fixture source as it now is, so
@@ -413,7 +464,8 @@ class AssembleTests(Case):
                     self.assertEqual(int(path.lstat().st_mtime), 0, path)
 
     def test_refuses_an_agent_that_is_not_linux_x86_64(self):
-        self.refuses("agent target", agent=self.agent(target="aarch64-apple-darwin"))
+        self.refuses("agent target|agent inputs carry an invalid agent build",
+                     agent=self.agent(target="aarch64-apple-darwin"))
         (self.agent_root / "agent.json").write_bytes(
             json.dumps({"target": "aarch64-apple-darwin"}).encode())
         self.refuses("agent target")
@@ -427,7 +479,9 @@ class AssembleTests(Case):
         self.refuses("differs from its build", agent=build)
         build = self.agent()
         self.refuses("differs from its build",
-                     agent=dataclasses.replace(build, file_count=build.file_count + 1))
+                     agent=dataclasses.replace(
+                         build, agent=dataclasses.replace(
+                             build.agent, file_count=build.agent.file_count + 1)))
         os.unlink(self.agent_root / "extra.js")
         os.unlink(self.agent_root / "licenses/NODE-LICENSE.txt")
         self.refuses("required agent file")
@@ -443,13 +497,11 @@ class AssembleTests(Case):
                       {"status": "NOT_RUN", "reason": "not run"}, {}, None):
             with self.subTest(check=check):
                 self.refuses("agent check", agent=self.agent(check=check))
-                self.refuses("agent check", agent=self.agent(check=check),
-                             local_reference=True)
         with self.assertRaisesRegex(assemble_module.Refused, "agent check"):
             assemble_module.stage(self.release, self.agent(check={"status": "FAIL"}),
                                   self.root / "stage-check", source=self.source)
 
-    def test_agent_smoke_must_pass_or_honestly_not_apply(self):
+    def test_agent_smoke_must_pass_and_local_reference_is_refused(self):
         not_run = {"status": "NOT_RUN", "reason": "the target is not this host",
                    "log": None, "logSha256": None}
         self.assertIs(self.disposition(self.assemble("tar", "passed"))[
@@ -459,35 +511,18 @@ class AssembleTests(Case):
                       {"status": "NOT_RUN", "reason": ""}, {"status": "NOT_RUN"}):
             with self.subTest(smoke=smoke):
                 self.refuses("agent smoke", agent=self.agent(smoke=smoke))
-                self.refuses("agent smoke", agent=self.agent(smoke=smoke),
-                             local_reference=True)
         # A smoke that did not run is never a release build.
         with patch.object(tools, "host_target", return_value=LINUX):
             self.refuses("smoke did not run", agent=self.agent(smoke=not_run))
             with self.assertRaisesRegex(assemble_module.Refused, "smoke did not run"):
                 assemble_module.stage(self.release, self.agent(smoke=not_run),
                                       self.root / "stage-smoke", source=self.source)
-            artifacts = self.assemble("tar", "reference", agent=self.agent(smoke=not_run),
-                                      local_reference=True)
-            record = self.disposition(artifacts)
-            self.assertIs(record["localReference"], True)
-            self.assertEqual(record["smoke"]["status"], "NOT_RUN")
-            self.assertIn("not a release build", record["localReferenceNotice"])
-        # The host the assembly runs on changes nothing: the Linux agent's
-        # smoke has to have run, wherever its package inputs are assembled.
         for host in ("aarch64-apple-darwin", None):
             with self.subTest(host=host), \
                     patch.object(tools, "host_target", return_value=host):
                 self.refuses("smoke did not run", agent=self.agent(smoke=not_run))
-                record = self.disposition(self.assemble(
-                    "tar", f"elsewhere-{host}", agent=self.agent(smoke=not_run),
-                    local_reference=True))
-                self.assertIs(record["localReference"], True)
-                self.assertIn("not a release build", record["localReferenceNotice"])
-                self.assertEqual(record["smoke"], {
-                    "status": "NOT_RUN", "logSha256": None, "summary": None,
-                    "reason": "the target is not this host"})
         self.refuses("local_reference", local_reference="yes")
+        self.refuses("local_reference", local_reference=True)
 
     def test_refuses_colliding_paths(self):
         # An agent file may never land on a payload or documentation path.
@@ -500,9 +535,10 @@ class AssembleTests(Case):
 
     def test_refuses_anything_outside_the_staged_root(self):
         build = self.agent()
-        row = dict(build.inventory[0], path="../escape")
+        row = dict(build.agent.inventory[0], path="../escape")
         self.refuses("unsafe", agent=dataclasses.replace(
-            build, inventory=(row, *build.inventory[1:])))
+            build, agent=dataclasses.replace(
+                build.agent, inventory=(row, *build.agent.inventory[1:]))))
         outside = self.root / "outside.txt"
         outside.write_bytes(b"outside\n")
         notice = self.source / NOTICES / "NOTICE"
@@ -612,13 +648,16 @@ class AssembleTests(Case):
     def test_refuses_inconsistent_release_inputs_and_bad_arguments(self):
         self.refuses("unknown package kind", kind="snap")
         self.refuses("verified payload", release=dataclasses.replace(
-            self.release, linux_facts={**self.facts, "runId": 457}))
+            self.release, facts={**self.facts, "runId": 457}))
+        bad_shared = dataclasses.replace(
+            self.shared_inputs, binding={**self.binding, "version": "1.0"})
         self.refuses("binding", release=dataclasses.replace(
-            self.release, binding={**self.binding, "version": "1.0"}))
+            self.release, shared=bad_shared))
         self.refuses("creation time", release=dataclasses.replace(
-            self.release, created_at="today"))
+            self.release, shared=dataclasses.replace(
+                self.shared_inputs, created_at="today")))
         self.payload.write_bytes(self.payload.read_bytes() + b"\0")
-        self.refuses("verified payload archive")
+        self.refuses("payload archive")
 
     def test_refuses_tools_that_differ_from_the_lane(self):
         rows, _ = lock_entries()
@@ -671,9 +710,13 @@ class SharedStageTests(Case):
 
     def test_refuses_a_staged_tree_of_another_release_or_agent(self):
         staged = self.shared()
+        changed_shared = dataclasses.replace(
+            self.shared_inputs, created_at="2026-12-15T10:00:00Z")
         self.refuses("another release or agent", staged=staged,
                      release=dataclasses.replace(
-                         self.release, created_at="2026-12-15T10:00:00Z"))
+                         self.release, shared=changed_shared),
+                     agent=dataclasses.replace(
+                         self.agent(), shared=changed_shared))
         (self.agent_root / "agent/main.mjs").write_bytes(b"another build\n")
         self.refuses("another release or agent", staged=staged)
         self.refuses("invalid staged tree", staged=object())
@@ -691,14 +734,6 @@ class SharedStageTests(Case):
         (self.source / "desktop/packaging/linux/postinst.sh").write_bytes(
             b"#!/bin/sh\ncurl x\n")
         self.refuses("another release or agent", kind="deb", staged=staged)
-
-    def test_a_local_reference_stage_serves_only_local_reference_lanes(self):
-        reference = assemble_module.stage(self.release, self.agent(), self.root / "ref",
-                                          source=self.source, local_reference=True)
-        self.refuses("another release or agent", staged=reference)
-        self.assemble("tar", "ref-lane", staged=reference, local_reference=True)
-        self.refuses("another release or agent", staged=self.shared("plain"),
-                     local_reference=True)
 
     def test_refuses_a_staged_tree_or_archive_changed_after_staging(self):
         staged = self.shared()
@@ -719,7 +754,9 @@ class SharedStageTests(Case):
         self.refuses("auxiliary archive differs", staged=staged)
 
     def test_staging_refuses_what_assembly_refuses(self):
-        with self.assertRaisesRegex(assemble_module.Refused, "agent target"):
+        with self.assertRaisesRegex(
+                assemble_module.Refused,
+                "agent target|agent inputs carry an invalid agent build"):
             self.shared("bad-agent", agent=self.agent(target="aarch64-apple-darwin"))
         (self.source / NOTICES / "NOTICE").unlink()
         with self.assertRaisesRegex(assemble_module.Refused, "is missing"):

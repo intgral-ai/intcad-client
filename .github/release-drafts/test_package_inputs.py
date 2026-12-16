@@ -1,12 +1,11 @@
-"""Offline contract for loading a waiting protected release run's inputs.
+"""Offline contract for loading a same-run protected release lane's inputs.
 
 The fixtures are synthetic bytes and API-shaped GitHub responses in private
-temporary directories. Every response mirrors the fields of the real run
-``48718769342`` (jobs prefixed with the caller job name, artifact
-``expires_at``, ``referenced_workflows``, ``pending_deployments``). Control
-files are committed to a private repository and read as commit blobs. No test
-opens a network connection, reads a real credential, downloads a real
-artifact, uploads a package or approves a release.
+temporary directories. Every response mirrors the fields of the real release
+run (jobs prefixed with the caller job name, artifact ``expires_at``,
+``referenced_workflows``). Control files are committed to a private repository
+and read as commit blobs. No test opens a network connection, reads a real
+credential, downloads a real artifact, uploads a package or approves a release.
 """
 
 from copy import deepcopy
@@ -71,7 +70,6 @@ CALLED_JOBS = (
     "Verify the installed tarball independently",
     "Save the private Windows sccache snapshot",
     "Produce and verify private MSI",
-    "Verify the eight accepted packages before manual promotion",
 )
 REQUIRED_JOBS = tuple(CALLER + name for name in (
     "Admit approved Platform evidence for a release",
@@ -178,7 +176,7 @@ class FakeReader:
 
 
 class ReleaseFixture(unittest.TestCase):
-    """One waiting protected release run with exact, own, approved artifacts."""
+    """One protected release run with exact, own, approved artifacts."""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -298,7 +296,7 @@ class ReleaseFixture(unittest.TestCase):
             "id": RUN_ID, "path": ".github/workflows/desktop-release.yml",
             "event": "workflow_dispatch", "head_branch": "main",
             "head_sha": self.head_sha, "run_attempt": 1,
-            "status": "waiting", "conclusion": None,
+            "status": "in_progress", "conclusion": None,
             "created_at": "2026-12-14T09:00:00Z",
             "workflow_id": 443638158, "run_number": 22,
             "name": "Protected Client release qualification",
@@ -320,19 +318,6 @@ class ReleaseFixture(unittest.TestCase):
              "workflow_name": "Protected Client release qualification"}
             for index, name in enumerate(CALLED_JOBS)
         ]
-        self.pending = [{
-            "environment": {
-                "id": 501, "name": package_inputs.GATE_ENVIRONMENT,
-                "url": f"https://api.github.com/repos/{payload.REPOSITORY}"
-                       "/environments/501",
-                "html_url": "https://github.com/fixture/environments/501",
-            },
-            "wait_timer": 0, "wait_timer_started_at": None,
-            "current_user_can_approve": True,
-            "reviewers": [{"type": "User",
-                           "reviewer": {"id": payload.ACTOR_ID,
-                                        "login": "fixture"}}],
-        }]
         self.records = {
             ADMISSION_NAME: self.record(ADMISSION_ARTIFACT, ADMISSION_NAME,
                                         self.admission_archive),
@@ -489,8 +474,6 @@ class ReleaseFixture(unittest.TestCase):
             f"{self.prefix()}/runs/{RUN_ID}/artifacts?per_page=100&page=1":
                 encode({"total_count": len(self.records),
                         "artifacts": list(self.records.values())}),
-            f"{self.prefix()}/runs/{RUN_ID}/pending_deployments":
-                encode(self.pending),
         }
         for name, record in self.records.items():
             metadata = self.metadata_overrides.get(name, record)
@@ -498,520 +481,20 @@ class ReleaseFixture(unittest.TestCase):
             routes[f"{self.prefix()}/artifacts/{record['id']}/zip"] = self.blobs[name]
         return routes
 
-    def load(self, *, routes=None, now=NOW, trusted_control_sha=None, **kwargs):
-        self.reader = FakeReader(self.routes() if routes is None else routes)
-        return package_inputs.load_release(
-            RUN_ID, self.reader, self.work, control=self.control,
-            trusted_control_sha=self.head_sha if trusted_control_sha is None
-            else trusted_control_sha,
-            now=now, **kwargs,
+    def context(self):
+        """A verified shared context for candidate export/read tests."""
+        return package_inputs.SharedInputs(
+            run_id=RUN_ID, run_attempt=1, workflow_sha=self.head_sha,
+            created_at=self.run["created_at"], binding=self.binding,
+            binding_sha256=sha(self.binding_raw), admission=self.admission,
+            admission_artifact=package_inputs.ArtifactPin(
+                ADMISSION_NAME, ADMISSION_ARTIFACT,
+                sha(self.admission_archive), len(self.admission_archive)),
+            version=self.binding["version"], source_date_epoch="1797316305",
         )
 
     def refusal(self):
         return self.assertRaises(package_inputs.Refused)
-
-
-class LoadReleaseTests(ReleaseFixture):
-    def test_required_job_names_are_the_real_called_release_jobs(self):
-        self.assertEqual(tuple(package_inputs.REQUIRED_JOBS), REQUIRED_JOBS)
-        self.assertEqual(package_inputs.CALLER_JOB + " / ", CALLER)
-
-    def test_waiting_protected_release_inputs_are_loaded_exactly(self):
-        release = self.load()
-        self.assertEqual(release.run_id, RUN_ID)
-        self.assertEqual(release.run_attempt, 1)
-        self.assertEqual(release.workflow_sha, self.head_sha)
-        self.assertEqual(release.created_at, "2026-12-14T09:00:00Z")
-        self.assertEqual(release.binding, self.binding)
-        self.assertEqual(release.binding_sha256, sha(self.binding_raw))
-        self.assertEqual(release.admission, self.admission)
-        self.assertEqual(release.linux_payload, self.work / "linux-payload.zip")
-        self.assertEqual(release.linux_facts, {
-            "schemaVersion": 1, "kind": payload.PAYLOAD_KIND,
-            "repositoryId": REPOSITORY_ID, "runId": RUN_ID, "runAttempt": 1,
-            "workflowSha": self.head_sha, "engineRevision": ENGINE_REVISION,
-            "artifactId": LINUX_ARTIFACT, "artifactName": payload.ARTIFACT_NAME,
-            "archiveSha256": sha(self.linux_archive),
-            "archiveBytes": len(self.linux_archive),
-            "inventorySha256": sha(self.inventory_raw),
-            "inventoryBytes": len(self.inventory_raw),
-            "sourceRevision": self.source_revision,
-            "sourceTree": self.source_tree,
-            "lockSha256": "sha256:" + self.lock_sha256,
-            "target": payload.TARGET,
-            "binaries": {
-                name: {"sha256": sha(content), "bytes": len(content)}
-                for name, content in self.binaries.items()
-            },
-        })
-        self.assertEqual(set(release.native_payloads), set(NATIVE_MEMBERS))
-        self.assertEqual(set(release.native_facts), set(NATIVE_MEMBERS))
-        for kind, members in NATIVE_MEMBERS.items():
-            self.assertEqual(release.native_payloads[kind],
-                             self.work / f"native-payload-{kind}.zip")
-            self.assertEqual(release.native_facts[kind], {
-                name: {"sha256": sha(content), "bytes": len(content)}
-                for name, content in members.items()
-            })
-            self.assertEqual(release.native_payloads[kind].stat().st_mode & 0o777,
-                             0o600)
-        self.assertEqual(release.linux_payload.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(release.linux_payload.read_bytes(), self.linux_archive)
-
-    def test_in_progress_run_paused_at_the_gate_is_accepted(self):
-        self.run["status"] = "in_progress"
-        self.assertEqual(self.load().workflow_sha, self.head_sha)
-
-    def test_run_must_be_the_desktop_release_workflow(self):
-        self.run["path"] = ".github/workflows/desktop-build.yml"
-        with self.refusal():
-            self.load()
-
-    def test_release_run_must_be_the_first_attempt(self):
-        self.run["run_attempt"] = 2
-        with self.refusal():
-            self.load()
-
-    def test_release_run_must_still_be_paused(self):
-        self.run["status"] = "completed"
-        self.run["conclusion"] = "success"
-        with self.refusal():
-            self.load()
-
-    def test_release_run_must_be_dispatched_by_the_protected_actor(self):
-        self.run["actor"]["id"] = 1
-        with self.refusal():
-            self.load()
-
-    def test_release_run_must_be_on_protected_main(self):
-        self.run["head_branch"] = "release/other"
-        with self.refusal():
-            self.load()
-
-    def test_release_must_call_the_desktop_build_at_its_own_sha(self):
-        for path, sha_value, ref in (
-            (f"{package_inputs.CALLED_WORKFLOW}@{'f' * 40}", "f" * 40,
-             "refs/heads/main"),
-            (f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}", "f" * 40,
-             "refs/heads/main"),
-            (f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}", self.head_sha,
-             "refs/heads/other"),
-        ):
-            with self.subTest(path=path, sha=sha_value, ref=ref):
-                self.setUp()
-                self.run["referenced_workflows"] = [{
-                    "path": path, "sha": sha_value, "ref": ref,
-                }]
-                with self.refusal():
-                    self.load()
-
-    def test_no_referenced_workflow_is_refused(self):
-        self.run["referenced_workflows"] = []
-        with self.refusal():
-            self.load()
-
-    def test_run_creation_time_is_required(self):
-        for value in (None, "2026-12-14", "2026-12-14T09:00:00+00:00", 1):
-            with self.subTest(value):
-                self.run["created_at"] = value
-                with self.assertRaisesRegex(package_inputs.Refused,
-                                            "creation time"):
-                    self.load()
-
-    def test_control_commit_must_exist(self):
-        self.run["head_sha"] = "a" * 40
-        self.run["referenced_workflows"][0] = {
-            "path": f"{package_inputs.CALLED_WORKFLOW}@{'a' * 40}",
-            "sha": "a" * 40, "ref": "refs/heads/main",
-        }
-        for job in self.jobs:
-            job["head_sha"] = "a" * 40
-        with self.assertRaisesRegex(package_inputs.Refused, "control commit"):
-            self.load(trusted_control_sha="a" * 40)
-
-    def test_release_head_must_equal_the_trusted_control_sha(self):
-        with self.assertRaisesRegex(package_inputs.Refused,
-                                    "trusted control revision"):
-            self.load(trusted_control_sha="f" * 40)
-
-    def test_trusted_control_sha_must_be_a_commit_id(self):
-        with self.assertRaisesRegex(package_inputs.Refused,
-                                    "trusted control SHA"):
-            self.load(trusted_control_sha="not-a-sha")
-
-    def test_control_repository_replace_objects_are_refused(self):
-        original = self.head_sha
-        evil = self.good_policy.replace(
-            f'ENGINE_REV = "{ENGINE_REVISION}"'.encode(),
-            b'ENGINE_REV = "' + b"7" * 40 + b'"\n',
-        )
-        (self.control / package_inputs.CONTROL_POLICY).write_bytes(evil)
-        git(self.control, "add", "-A")
-        git(self.control, "commit", "-qm", "replacement target")
-        evil_commit = git(self.control, "rev-parse", "HEAD")
-        git(self.control, "reset", "--hard", original)
-        git(self.control, "replace", original, evil_commit)
-
-        naive = subprocess.check_output(
-            ["git", "-C", str(self.control), "cat-file", "blob",
-             f"{original}:{package_inputs.CONTROL_POLICY.as_posix()}"],
-            stderr=subprocess.DEVNULL,
-        )
-        self.assertNotEqual(naive, self.good_policy)
-        with tempfile.TemporaryDirectory() as home:
-            self.assertEqual(
-                package_inputs._control_blob(
-                    self.control, original, package_inputs.CONTROL_POLICY, home,
-                ),
-                self.good_policy,
-            )
-        with self.assertRaisesRegex(package_inputs.Refused, "replace objects"):
-            self.load()
-
-    def test_required_jobs_must_have_succeeded(self):
-        index = next(index for index, job in enumerate(self.jobs)
-                     if job["name"] == CALLER + "build")
-        self.jobs[index]["conclusion"] = "failure"
-        with self.refusal():
-            self.load()
-
-    def test_unqualified_job_name_is_refused(self):
-        index = next(index for index, job in enumerate(self.jobs)
-                     if job["name"] == CALLER + "windows")
-        self.jobs[index]["name"] = "windows"
-        with self.refusal():
-            self.load()
-
-    def test_gate_must_be_pending_for_the_tarball_environment(self):
-        for status, pending in (
-            ("waiting", []),
-            ("in_progress", []),
-            ("waiting", [{"environment": {"id": 1, "name": "production"},
-                          "wait_timer": 0,
-                          "current_user_can_approve": True,
-                          "reviewers": []}]),
-        ):
-            with self.subTest(status=status, pending=pending):
-                self.setUp()
-                self.run["status"] = status
-                self.pending = pending
-                with self.assertRaisesRegex(package_inputs.Refused,
-                                            "not waiting"):
-                    self.load()
-
-    def test_gate_must_still_be_pending_at_the_end(self):
-        routes = self.routes()
-        pending_route = f"{self.prefix()}/runs/{RUN_ID}/pending_deployments"
-        routes[pending_route] = [encode(self.pending), encode([])]
-        with self.assertRaisesRegex(package_inputs.Refused, "not waiting"):
-            self.load(routes=routes)
-
-    def test_attempt_change_at_the_end_is_refused(self):
-        routes = self.routes()
-        run_route = f"{self.prefix()}/runs/{RUN_ID}"
-        changed = deepcopy(self.run) | {"run_attempt": 2}
-        routes[run_route] = [encode(self.run), encode(changed)]
-        with self.assertRaisesRegex(package_inputs.Refused, "changed"):
-            self.load(routes=routes)
-
-    def test_head_change_at_the_end_is_refused(self):
-        routes = self.routes()
-        run_route = f"{self.prefix()}/runs/{RUN_ID}"
-        changed = deepcopy(self.run) | {"head_sha": "f" * 40}
-        routes[run_route] = [encode(self.run), encode(changed)]
-        with self.assertRaisesRegex(package_inputs.Refused, "changed"):
-            self.load(routes=routes)
-
-    def test_artifact_from_another_run_is_refused(self):
-        self.records[LINUX_NAME]["workflow_run"]["id"] = RUN_ID + 1
-        with self.assertRaisesRegex(package_inputs.Refused,
-                                    "not from this protected run"):
-            self.load()
-
-    def test_artifact_at_another_head_sha_is_refused(self):
-        self.records[MSI_PAYLOAD_NAME]["workflow_run"]["head_sha"] = "f" * 40
-        with self.refusal():
-            self.load()
-
-    def test_expired_artifact_is_refused(self):
-        self.records[DMG_PAYLOAD_NAME]["expired"] = True
-        with self.assertRaisesRegex(package_inputs.Refused, "expired"):
-            self.load()
-
-    def test_artifact_lifetime_must_cover_the_minimum(self):
-        self.records[LINUX_NAME]["expires_at"] = "2026-12-16T12:00:00Z"
-        with self.assertRaisesRegex(package_inputs.Refused, "expires too soon"):
-            self.load()
-
-    def test_artifact_lifetime_is_measured_from_the_injected_clock(self):
-        self.records[LINUX_NAME]["expires_at"] = "2026-12-14T13:30:00Z"
-        release = self.load(min_lifetime=timedelta(hours=1))
-        self.assertEqual(release.run_id, RUN_ID)
-        later = NOW + timedelta(hours=2)
-        with self.assertRaisesRegex(package_inputs.Refused, "expires too soon"):
-            package_inputs.load_release(
-                RUN_ID, FakeReader(self.routes()), self.directory / "later",
-                control=self.control, trusted_control_sha=self.head_sha,
-                now=later, min_lifetime=timedelta(hours=1),
-            )
-
-    def test_artifact_without_a_valid_expiry_is_refused(self):
-        for value in (None, "2026-12-20", "2026-02-30T12:00:00Z", ""):
-            with self.subTest(expires_at=value):
-                self.setUp()
-                self.records[MSI_RECEIPT_NAME]["expires_at"] = value
-                with self.assertRaisesRegex(package_inputs.Refused, "valid expiry"):
-                    self.load()
-
-    def test_by_id_metadata_expiry_is_validated(self):
-        self.metadata_overrides[MSI_RECEIPT_NAME] = deepcopy(
-            self.records[MSI_RECEIPT_NAME]) | {
-            "expires_at": "2026-12-15T12:00:00Z",
-        }
-        with self.assertRaisesRegex(package_inputs.Refused, "expires too soon"):
-            self.load()
-
-    def test_duplicate_artifact_name_is_refused(self):
-        duplicate = self.record(DMG_PAYLOAD_ARTIFACT + 1, DMG_PAYLOAD_NAME,
-                                self.native_archives["dmg"])
-        self.records["duplicate"] = duplicate
-        self.blobs["duplicate"] = self.native_archives["dmg"]
-        with self.assertRaisesRegex(package_inputs.Refused, "duplicated"):
-            self.load()
-
-    def test_missing_artifact_name_is_refused(self):
-        del self.records[MSI_RECEIPT_NAME]
-        del self.blobs[MSI_RECEIPT_NAME]
-        with self.assertRaisesRegex(package_inputs.Refused, "missing"):
-            self.load()
-
-    def test_artifact_archive_digest_mismatch_is_refused(self):
-        self.records[LINUX_NAME]["digest"] = sha(b"another archive")
-        with self.assertRaisesRegex(package_inputs.Refused, "digest mismatch"):
-            self.load()
-
-    def test_by_id_size_must_equal_the_listed_size_for_every_artifact(self):
-        for name in (
-            ADMISSION_NAME, LINUX_NAME, LINUX_RECEIPT_NAME,
-            MSI_PAYLOAD_NAME, MSI_RECEIPT_NAME,
-            DMG_PAYLOAD_NAME, DMG_RECEIPT_NAME,
-        ):
-            with self.subTest(name=name):
-                self.setUp()
-                self.diverge_size(name)
-                with self.assertRaisesRegex(package_inputs.Refused,
-                                            "trusted length"):
-                    self.load()
-
-    def test_admission_archive_with_an_extra_member_is_refused(self):
-        self.replace(ADMISSION_NAME, ADMISSION_ARTIFACT, archive({
-            "binding.json": self.binding_raw,
-            "admission.json": encode(self.admission),
-            "extra.json": b"{}\n",
-        }))
-        with self.assertRaisesRegex(package_inputs.Refused, "member set"):
-            self.load()
-
-    def test_linux_archive_missing_a_payload_member_is_refused(self):
-        self.replace(LINUX_NAME, LINUX_ARTIFACT, archive({
-            "intcad": self.binaries["intcad"],
-            "inventory.json": self.inventory_raw,
-        }))
-        with self.assertRaisesRegex(package_inputs.Refused, "member set"):
-            self.load()
-
-    def test_binding_must_equal_the_approved_release(self):
-        self.binding = deepcopy(self.binding)
-        self.binding["sourceRevision"] = "9" * 40
-        self.binding_raw = encode(self.binding)
-        self.replace(ADMISSION_NAME, ADMISSION_ARTIFACT, self.admission_zip())
-        with self.assertRaisesRegex(package_inputs.Refused, "approved release"):
-            self.load()
-
-    def test_admission_must_equal_the_approved_admission(self):
-        for mutate in (
-            lambda admission: admission["source"].update(revision="9" * 40),
-            lambda admission: admission.update(
-                bindingSha256=sha(b"another binding")),
-            lambda admission: admission.update(
-                qualificationSha256=sha(b"another qualification")),
-            lambda admission: admission.update(engineRevision="e" * 40),
-            lambda admission: admission["platform"].update(runId=1),
-            lambda admission: admission["platform"].update(workflowId=1),
-            lambda admission: admission["platform"].update(gateJobId=1),
-            lambda admission: admission["platform"].update(artifactId=1),
-        ):
-            with self.subTest(mutate=mutate):
-                self.setUp()
-                mutate(self.admission)
-                self.replace(ADMISSION_NAME, ADMISSION_ARTIFACT,
-                             self.admission_zip())
-                with self.assertRaisesRegex(package_inputs.Refused,
-                                            "approved admission"):
-                    self.load()
-
-    def test_control_files_come_from_the_commit_not_the_working_tree(self):
-        pollution = {
-            package_inputs.CONTROL_POLICY: self.policy_override(
-                "ENGINE_REV", "7" * 40),
-            package_inputs.CONTROL_APPROVALS: encode({
-                "schemaVersion": 1,
-                "kind": "intcad-client-platform-eligibility-approvals",
-                "approvals": [],
-            }),
-            package_inputs.CONTROL_CONTRACT: b'{"working tree":"pollution"}\n',
-            package_inputs.CONTROL_QUALIFICATION: b'{"working tree":"pollution"}\n',
-        }
-        for relative, raw in pollution.items():
-            (self.control / relative).write_bytes(raw)
-        self.assertEqual(self.load().workflow_sha, self.head_sha)
-
-    def test_policy_constant_must_be_a_literal_assignment(self):
-        broken = self.good_policy.replace(
-            f'SOURCE_TREE = "{self.source_tree}"'.encode(),
-            b"SOURCE_TREE = compute_tree()\n",
-        )
-        self.rebuild(writes={package_inputs.CONTROL_POLICY: broken})
-        with self.assertRaisesRegex(package_inputs.Refused, "not a literal"):
-            self.load()
-
-    def test_policy_constant_must_be_assigned_once(self):
-        broken = self.good_policy + f'SOURCE_TREE = "{self.source_tree}"\n'.encode()
-        self.rebuild(writes={package_inputs.CONTROL_POLICY: broken})
-        with self.assertRaisesRegex(package_inputs.Refused,
-                                    "one literal assignment"):
-            self.load()
-
-    def test_policy_must_declare_every_needed_constant(self):
-        broken = b"\n".join(
-            line for line in self.good_policy.splitlines()
-            if not line.startswith(b"SOURCE_TREE = ")
-        ) + b"\n"
-        self.rebuild(writes={package_inputs.CONTROL_POLICY: broken})
-        with self.assertRaisesRegex(package_inputs.Refused, "SOURCE_TREE"):
-            self.load()
-
-    def test_control_policy_is_never_executed(self):
-        marker = self.directory / "policy-ran"
-        hostile = (
-            '"""Fixture policy with import-time side effects."""\n'
-            "import pathlib\n"
-            "import module_that_does_not_exist\n"
-            f'pathlib.Path({str(marker)!r}).write_text("ran")\n'
-            'raise SystemExit("must not run")\n'
-        ).encode() + self.good_policy
-        self.rebuild(writes={package_inputs.CONTROL_POLICY: hostile})
-        self.assertEqual(self.load().workflow_sha, self.head_sha)
-        self.assertFalse(marker.exists())
-
-    def test_control_file_missing_from_the_commit_is_refused(self):
-        for relative in (package_inputs.CONTROL_APPROVALS,
-                         package_inputs.CONTROL_CONTRACT,
-                         package_inputs.CONTROL_QUALIFICATION,
-                         package_inputs.CONTROL_POLICY):
-            with self.subTest(relative=str(relative)):
-                self.setUp()
-                self.rebuild(removed=(relative,))
-                with self.assertRaisesRegex(package_inputs.Refused,
-                                            "unavailable"):
-                    self.load()
-
-    def test_approvals_must_name_the_control_source(self):
-        approval = self.approval() | {"source": {
-            "ref": SOURCE_REF, "revision": "9" * 40,
-            "tree": self.source_tree,
-            "lockSha256": "sha256:" + self.lock_sha256,
-        }}
-        self.rebuild(writes={package_inputs.CONTROL_APPROVALS: encode({
-            "schemaVersion": 1,
-            "kind": "intcad-client-platform-eligibility-approvals",
-            "approvals": [approval],
-        })})
-        with self.assertRaisesRegex(package_inputs.Refused, "no approved"):
-            self.load()
-
-    def test_control_policy_must_equal_the_approval(self):
-        for field, value, message in (
-            ("SOURCE_TREE", "8" * 40, "Client sources"),
-            ("ENGINE_REV", "7" * 40, "Engine revisions"),
-            ("QUALIFICATION_SHA256", "6" * 64, "qualification record"),
-        ):
-            with self.subTest(field=field):
-                self.setUp()
-                self.rebuild(writes={
-                    package_inputs.CONTROL_POLICY:
-                        self.policy_override(field, value),
-                })
-                with self.assertRaisesRegex(package_inputs.Refused, message):
-                    self.load()
-
-    def test_contract_bytes_must_equal_the_approved_digest(self):
-        self.rebuild(writes={
-            package_inputs.CONTROL_CONTRACT: b'{"fixture":"another contract"}\n',
-        })
-        with self.assertRaisesRegex(package_inputs.Refused, "contract"):
-            self.load()
-
-    def test_changed_linux_binary_is_refused_by_the_payload_verifier(self):
-        first = self.binaries["intcad"]
-        changed = bytes([first[0] ^ 1]) + first[1:]
-        self.linux_archive = self.linux_zip({
-            "intcad": changed, "intcad-cli": self.binaries["intcad-cli"],
-        })
-        self.replace(LINUX_NAME, LINUX_ARTIFACT, self.linux_archive)
-        self.replace(LINUX_RECEIPT_NAME, LINUX_RECEIPT_ARTIFACT, archive({
-            "receipt.json": encode(self.linux_receipt()),
-        }))
-        with self.assertRaisesRegex(package_inputs.Refused,
-                                    "inventory binary digest"):
-            self.load()
-
-    def test_native_receipt_from_another_candidate_is_refused(self):
-        receipt = self.native_receipt("dmg")
-        receipt["candidate"]["commit"] = "9" * 40
-        self.replace(DMG_RECEIPT_NAME, DMG_RECEIPT_ARTIFACT, archive({
-            "receipt.json": encode(receipt),
-        }))
-        with self.assertRaisesRegex(package_inputs.Refused, "candidate"):
-            self.load()
-
-    def test_native_receipt_of_a_cached_build_is_refused(self):
-        for label, change in (("offered snapshot", {"cache": "sccache"}),
-                              ("restored", {"cache": "restored"}),
-                              ("missing", None)):
-            with self.subTest(label=label):
-                receipt = self.native_receipt("msi")
-                if change is None:
-                    receipt["build"].pop("cache")
-                else:
-                    receipt["build"].update(change)
-                self.replace(MSI_RECEIPT_NAME, MSI_RECEIPT_ARTIFACT, archive({
-                    "receipt.json": encode(receipt),
-                }))
-                with self.assertRaisesRegex(package_inputs.Refused, "compiler cache"):
-                    self.load()
-                shutil.rmtree(self.work, ignore_errors=True)
-
-    def test_reader_refuses_routes_outside_the_fixed_release_endpoints(self):
-        reader = package_inputs.GitHubReader("synthetic-token")
-        for path in (
-            "repos/intgral-ai/intcad-client/actions/runs/1/logs",
-            "repos/intgral-ai/other/actions/runs/1",
-            "repos/intgral-ai/intcad-client/actions/runs/1/attempts/2/jobs?per_page=100",
-            "repos/intgral-ai/intcad-client/actions/runs/1/pending_deployments?x=1",
-        ):
-            with self.subTest(path=path), self.refusal():
-                reader.fetch(path, 1024)
-        self.assertTrue(package_inputs._ROUTE.fullmatch(
-            "repos/intgral-ai/intcad-client/actions/runs/1/pending_deployments"))
-
-    def test_loader_refuses_a_windows_runner(self):
-        reader = FakeReader(self.routes())
-        with patch.object(package_inputs.sys, "platform", "win32"), self.refusal():
-            package_inputs.load_release(
-                RUN_ID, reader, self.work, control=self.control,
-                trusted_control_sha=self.head_sha, now=NOW,
-            )
 
 
 class ExportCandidateTests(ReleaseFixture):
@@ -1035,7 +518,7 @@ class ExportCandidateTests(ReleaseFixture):
         )
 
     def test_export_materialises_committed_bytes_despite_working_tree_state(self):
-        release = self.load()
+        release = self.context()
         git(self.source, "update-index", "--assume-unchanged",
             "desktop/Cargo.toml")
         (self.source / "desktop/Cargo.toml").write_bytes(b"[workspace]\n# local\n")
@@ -1051,7 +534,7 @@ class ExportCandidateTests(ReleaseFixture):
         self.assertFalse((destination / ".gitignore").exists())
 
     def test_export_disables_git_replacement_objects(self):
-        release = self.load()
+        release = self.context()
         original = release.binding["sourceRevision"]
         (self.source / "desktop/Cargo.toml").write_bytes(b"# replacement\n")
         git(self.source, "add", ".")
@@ -1065,7 +548,7 @@ class ExportCandidateTests(ReleaseFixture):
                          b"[workspace]\n")
 
     def test_in_repo_attributes_do_not_omit_or_rewrite_files(self):
-        release = self.load()
+        release = self.context()
         (self.source / ".gitattributes").write_bytes(
             b"desktop/Cargo.toml export-ignore\n"
             b"desktop/stamped.txt export-subst\n"
@@ -1094,7 +577,7 @@ class ExportCandidateTests(ReleaseFixture):
                          & 0o777, 0o644)
 
     def test_global_attributes_cannot_omit_exported_files(self):
-        release = self.load()
+        release = self.context()
         attributes = self.directory / "global-attributes"
         attributes.write_bytes(b"desktop/Cargo.toml export-ignore\n")
         config = self.directory / "global-config"
@@ -1107,7 +590,7 @@ class ExportCandidateTests(ReleaseFixture):
                          b"[workspace]\n")
 
     def test_user_attributes_file_cannot_omit_exported_files(self):
-        release = self.load()
+        release = self.context()
         home = self.directory / "fake-home"
         (home / ".config/git").mkdir(parents=True)
         (home / ".config/git/attributes").write_bytes(
@@ -1119,7 +602,7 @@ class ExportCandidateTests(ReleaseFixture):
                          linux_fixture.LOCK)
 
     def test_symlink_tree_entry_is_refused(self):
-        release = self.load()
+        release = self.context()
         (self.source / "link").symlink_to("desktop/Cargo.lock")
         release = self.commit_and_rebind(release)
         with self.assertRaisesRegex(package_inputs.Refused,
@@ -1127,7 +610,7 @@ class ExportCandidateTests(ReleaseFixture):
             self.export(release)
 
     def test_gitlink_tree_entry_is_refused(self):
-        release = self.load()
+        release = self.context()
         git(self.source, "update-index", "--add", "--cacheinfo",
             f"160000,{release.binding['sourceRevision']},vendor")
         git(self.source, "commit", "-qm", "gitlink")
@@ -1140,7 +623,7 @@ class ExportCandidateTests(ReleaseFixture):
             self.export(release)
 
     def test_export_inventory_rejects_a_tampered_file(self):
-        release = self.load()
+        release = self.context()
         real = package_inputs._write_blobs
 
         def corrupt(repository, home, listing, destination):
@@ -1155,7 +638,7 @@ class ExportCandidateTests(ReleaseFixture):
                 self.export(release)
 
     def test_wrong_commit_is_refused(self):
-        release = self.load()
+        release = self.context()
         drifted = replace(release, binding=release.binding | {
             "sourceRevision": "9" * 40,
         })
@@ -1163,7 +646,7 @@ class ExportCandidateTests(ReleaseFixture):
             self.export(drifted)
 
     def test_wrong_tree_is_refused(self):
-        release = self.load()
+        release = self.context()
         drifted = replace(release, binding=release.binding | {
             "sourceTree": "9" * 40,
         })
@@ -1171,7 +654,7 @@ class ExportCandidateTests(ReleaseFixture):
             self.export(drifted)
 
     def test_wrong_lock_is_refused(self):
-        release = self.load()
+        release = self.context()
         drifted = replace(release, binding=release.binding | {
             "lockSha256": "sha256:" + "0" * 64,
         })
@@ -1179,7 +662,7 @@ class ExportCandidateTests(ReleaseFixture):
             self.export(drifted)
 
     def test_non_empty_destination_is_refused(self):
-        release = self.load()
+        release = self.context()
         destination = self.directory / "export"
         destination.mkdir()
         (destination / "stale").write_bytes(b"stale\n")
@@ -1187,7 +670,7 @@ class ExportCandidateTests(ReleaseFixture):
             self.export(release, destination)
 
     def test_candidate_repository_must_exist(self):
-        release = self.load()
+        release = self.context()
         with self.assertRaisesRegex(package_inputs.Refused, "repository is missing"):
             self.export(release, repository=self.directory / "absent")
 
@@ -1200,7 +683,7 @@ class ReadCandidateTests(ReleaseFixture):
     commit_and_rebind = ExportCandidateTests.commit_and_rebind
 
     def exported(self):
-        release = self.load()
+        release = self.context()
         # Names whose Git order differs from plain path order, an executable
         # file, an empty file and a nested folder.
         for name, raw in (("a/x", b"x"), ("a-b", b"dash"), ("a.b", b"dot"),
@@ -1536,7 +1019,6 @@ class LoadInputsTests(SameRunFixture):
                 job["status"] = "in_progress"
                 job["conclusion"] = None
         routes = self.routes()
-        del routes[f"{self.prefix()}/runs/{RUN_ID}/pending_deployments"]
         result = self.load_inputs("linux", routes=routes, work=self.work)
         self.assertIsInstance(result, package_inputs.LinuxInputs)
         shared = result.shared
@@ -1709,6 +1191,25 @@ class LoadInputsTests(SameRunFixture):
                 locators[section][field] = value
                 with self.refusal():
                     self.load_inputs(lane, locators=locators)
+
+    def test_listing_artifact_expiry_is_checked_while_by_id_metadata_is_valid(self):
+        cases = {
+            "missing": lambda record: record.pop("expires_at"),
+            "malformed": lambda record: record.__setitem__(
+                "expires_at", "2026-12-20"),
+            "expired": lambda record: record.__setitem__(
+                "expires_at", "2026-12-14T11:00:00Z"),
+            "too soon": lambda record: record.__setitem__(
+                "expires_at", "2026-12-16T12:00:00Z"),
+        }
+        for label, mutate in cases.items():
+            with self.subTest(label=label):
+                self.setUp()
+                self.metadata_overrides[LINUX_NAME] = dict(
+                    self.records[LINUX_NAME])
+                mutate(self.records[LINUX_NAME])
+                with self.refusal():
+                    self.load_inputs("linux")
 
     def test_by_id_metadata_and_downloaded_bytes_are_checked(self):
         self.metadata_overrides[LINUX_NAME] = deepcopy(
@@ -2332,6 +1833,17 @@ class LoadInputsTests(SameRunFixture):
                 with self.refusal():
                     self.load_inputs("linux")
 
+    def test_native_receipt_run_attempt_must_be_a_strict_int_one(self):
+        for lane in ("msi", "dmg"):
+            for value in (True, 1.0, "1", 2, None):
+                with self.subTest(lane=lane, value=value):
+                    self.setUp()
+                    receipt = self.mutate_receipt(lane)
+                    receipt["run"]["run_attempt"] = value
+                    self.replace_native_receipt(lane, receipt)
+                    with self.refusal():
+                        self.load_inputs(lane)
+
     def test_run_record_attempt_stays_strict_at_start_and_end(self):
         for value in (2, True, "1", None):
             with self.subTest(start=value):
@@ -2348,6 +1860,172 @@ class LoadInputsTests(SameRunFixture):
                 routes[run_route] = [encode(self.run), encode(changed)]
                 with self.refusal():
                     self.load_inputs("linux", routes=routes)
+
+    def test_release_run_must_be_dispatched_by_the_protected_actor(self):
+        self.run["actor"]["id"] = 1
+        with self.refusal():
+            self.load_inputs("linux")
+
+    def test_release_run_must_be_on_protected_main(self):
+        self.run["head_branch"] = "release/other"
+        with self.refusal():
+            self.load_inputs("linux")
+
+    def test_release_must_call_the_desktop_build_at_its_own_sha(self):
+        for case in ("path", "sha", "ref"):
+            with self.subTest(case=case):
+                self.setUp()
+                if case == "path":
+                    path = f"{package_inputs.CALLED_WORKFLOW}@{'f' * 40}"
+                    sha_value, ref = "f" * 40, "refs/heads/main"
+                    self.assertNotEqual(
+                        path, f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}")
+                elif case == "sha":
+                    path = f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}"
+                    sha_value, ref = "f" * 40, "refs/heads/main"
+                    self.assertNotEqual(sha_value, self.head_sha)
+                else:
+                    path = f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}"
+                    sha_value, ref = self.head_sha, "refs/heads/other"
+                    self.assertEqual(sha_value, self.head_sha)
+                    self.assertNotEqual(ref, "refs/heads/main")
+                self.run["referenced_workflows"] = [{
+                    "path": path, "sha": sha_value, "ref": ref,
+                }]
+                with self.refusal():
+                    self.load_inputs("linux")
+
+    def test_no_referenced_workflow_is_refused(self):
+        self.run["referenced_workflows"] = []
+        with self.refusal():
+            self.load_inputs("linux")
+
+    def test_control_files_come_from_the_commit_not_the_working_tree(self):
+        pollution = {
+            package_inputs.CONTROL_POLICY: self.policy_override(
+                "ENGINE_REV", "7" * 40),
+            package_inputs.CONTROL_APPROVALS: encode({
+                "schemaVersion": 1,
+                "kind": "intcad-client-platform-eligibility-approvals",
+                "approvals": [],
+            }),
+            package_inputs.CONTROL_CONTRACT: b'{"working tree":"pollution"}\n',
+            package_inputs.CONTROL_QUALIFICATION: b'{"working tree":"pollution"}\n',
+        }
+        for relative, raw in pollution.items():
+            (self.control / relative).write_bytes(raw)
+        result = self.load_inputs("linux")
+        self.assertEqual(result.shared.workflow_sha, self.head_sha)
+
+    def test_policy_constant_must_be_a_literal_assignment(self):
+        broken = self.good_policy.replace(
+            f'SOURCE_TREE = "{self.source_tree}"'.encode(),
+            b"SOURCE_TREE = compute_tree()\n",
+        )
+        self.rebuild(writes={package_inputs.CONTROL_POLICY: broken})
+        with self.assertRaisesRegex(package_inputs.Refused, "not a literal"):
+            self.load_inputs("linux")
+
+    def test_policy_constant_must_be_assigned_once(self):
+        broken = self.good_policy + f'SOURCE_TREE = "{self.source_tree}"\n'.encode()
+        self.rebuild(writes={package_inputs.CONTROL_POLICY: broken})
+        with self.assertRaisesRegex(package_inputs.Refused,
+                                    "one literal assignment"):
+            self.load_inputs("linux")
+
+    def test_policy_must_declare_every_needed_constant(self):
+        broken = b"\n".join(
+            line for line in self.good_policy.splitlines()
+            if not line.startswith(b"SOURCE_TREE = ")
+        ) + b"\n"
+        self.rebuild(writes={package_inputs.CONTROL_POLICY: broken})
+        with self.assertRaisesRegex(package_inputs.Refused, "SOURCE_TREE"):
+            self.load_inputs("linux")
+
+    def test_control_policy_is_never_executed(self):
+        marker = self.directory / "policy-ran"
+        hostile = (
+            '"""Fixture policy with import-time side effects."""\n'
+            "import pathlib\n"
+            "import module_that_does_not_exist\n"
+            f'pathlib.Path({str(marker)!r}).write_text("ran")\n'
+            'raise SystemExit("must not run")\n'
+        ).encode() + self.good_policy
+        self.rebuild(writes={package_inputs.CONTROL_POLICY: hostile})
+        result = self.load_inputs("linux")
+        self.assertEqual(result.shared.workflow_sha, self.head_sha)
+        self.assertFalse(marker.exists())
+
+    def test_control_file_missing_from_the_commit_is_refused(self):
+        for relative in (package_inputs.CONTROL_APPROVALS,
+                         package_inputs.CONTROL_CONTRACT,
+                         package_inputs.CONTROL_QUALIFICATION,
+                         package_inputs.CONTROL_POLICY):
+            with self.subTest(relative=str(relative)):
+                self.setUp()
+                self.rebuild(removed=(relative,))
+                with self.assertRaisesRegex(package_inputs.Refused,
+                                            "unavailable"):
+                    self.load_inputs("linux")
+
+    def test_approvals_must_name_the_control_source(self):
+        approval = self.approval() | {"source": {
+            "ref": SOURCE_REF, "revision": "9" * 40,
+            "tree": self.source_tree,
+            "lockSha256": "sha256:" + self.lock_sha256,
+        }}
+        self.rebuild(writes={package_inputs.CONTROL_APPROVALS: encode({
+            "schemaVersion": 1,
+            "kind": "intcad-client-platform-eligibility-approvals",
+            "approvals": [approval],
+        })})
+        with self.assertRaisesRegex(package_inputs.Refused, "no approved"):
+            self.load_inputs("linux")
+
+    def test_control_policy_must_equal_the_approval(self):
+        for field, value, message in (
+            ("SOURCE_TREE", "8" * 40, "Client sources"),
+            ("ENGINE_REV", "7" * 40, "Engine revisions"),
+            ("QUALIFICATION_SHA256", "6" * 64, "qualification record"),
+        ):
+            with self.subTest(field=field):
+                self.setUp()
+                self.rebuild(writes={
+                    package_inputs.CONTROL_POLICY:
+                        self.policy_override(field, value),
+                })
+                with self.assertRaisesRegex(package_inputs.Refused, message):
+                    self.load_inputs("linux")
+
+    def test_contract_bytes_must_equal_the_approved_digest(self):
+        self.rebuild(writes={
+            package_inputs.CONTROL_CONTRACT: b'{"fixture":"another contract"}\n',
+        })
+        with self.assertRaisesRegex(package_inputs.Refused, "contract"):
+            self.load_inputs("linux")
+
+    def test_reader_refuses_routes_outside_the_fixed_release_endpoints(self):
+        reader = package_inputs.GitHubReader("synthetic-token")
+        for path in (
+            "repos/intgral-ai/intcad-client/actions/runs/1/logs",
+            "repos/intgral-ai/other/actions/runs/1",
+            "repos/intgral-ai/intcad-client/actions/runs/1/attempts/2/jobs?per_page=100",
+            "repos/intgral-ai/intcad-client/actions/runs/1/pending_deployments",
+            "repos/intgral-ai/intcad-client/actions/runs/1/pending_deployments?x=1",
+        ):
+            with self.subTest(path=path), self.refusal():
+                reader.fetch(path, 1024)
+        self.assertIsNone(package_inputs._ROUTE.fullmatch(
+            "repos/intgral-ai/intcad-client/actions/runs/1/pending_deployments"))
+        for path in (
+            "repos/intgral-ai/intcad-client/actions/runs/1",
+            "repos/intgral-ai/intcad-client/actions/runs/1/attempts/1/jobs?per_page=100",
+            "repos/intgral-ai/intcad-client/actions/runs/1/artifacts?per_page=100&page=1",
+            "repos/intgral-ai/intcad-client/actions/artifacts/17",
+            "repos/intgral-ai/intcad-client/actions/artifacts/17/zip",
+        ):
+            with self.subTest(allowed=path):
+                self.assertIsNotNone(package_inputs._ROUTE.fullmatch(path))
 
 
 class WorkflowOutputContractTests(unittest.TestCase):
@@ -2422,6 +2100,20 @@ class WorkflowOutputContractTests(unittest.TestCase):
         self.assertIn("        id: native_receipt\n", anchored)
         self.assertNotIn("sha256:sha256:", self.text)
         self.assertNotIn("receipt_artifact_digest", self.top)
+
+
+class RetiredWaitingRunApiTests(unittest.TestCase):
+    """The waiting-run intake and its approval gate are gone."""
+
+    def test_waiting_run_and_approval_gate_api_is_removed(self):
+        for name in ("ReleaseInputs", "load_release", "GATE_ENVIRONMENT",
+                     "PENDING_ROUTE"):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(package_inputs, name))
+        with self.assertRaisesRegex(package_inputs.Refused, "invalid release inputs"):
+            package_inputs.export_candidate(self.source
+                                            if hasattr(self, "source") else Path("/tmp"),
+                                            object(), Path("/tmp/out"))
 
 
 if __name__ == "__main__":

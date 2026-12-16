@@ -90,6 +90,7 @@ Refused = intake.Refused
 
 ARCHIVE_NAME = "agent-tree.zip"
 RECORD_NAME = "agent-record.json"
+ARTIFACT_TOKEN_ENV = "INTCAD_AGENT_ARTIFACT_TOKEN"
 SMOKE_RECORD_NAME = "agent-smoke.json"
 RECORD_KIND = "intcad-client-agent-tree"
 SMOKE_KIND = "intcad-client-agent-smoke"
@@ -901,9 +902,27 @@ def _job_paths(environ):
     revision = environ.get("INTCAD_AGENT_SOURCE_COMMIT")
     intake._require(intake._matches(intake.COMMIT, revision),
                     "invalid INTCAD_AGENT_SOURCE_COMMIT")
-    lock = package_tools.load_tool_lock(Path(environ.get("INTCAD_AGENT_TOOL_LOCK")
-                                             or TOOL_LOCK))
+    lock_path = Path(environ.get("INTCAD_AGENT_TOOL_LOCK") or TOOL_LOCK).resolve()
+    relative = ".github/release-drafts/package_tools.lock.json"
+    intake._require(
+        lock_path.parts[-3:] == (".github", "release-drafts", "package_tools.lock.json"),
+        "invalid agent tool lock control path")
+    control = lock_path.parents[2]
+    lock = package_tools.load_tool_lock(
+        lock_path, control=control,
+        workflow_sha=environ.get("GITHUB_WORKFLOW_SHA"), relative=relative)
     return Path(temp), Path(workspace) / "candidate", revision, lock
+
+
+def _take_token(environ):
+    """Remove the artifact read token from both environments before any child."""
+    token = environ.get(ARTIFACT_TOKEN_ENV)
+    if token is None:
+        token = os.environ.get(ARTIFACT_TOKEN_ENV)
+    if environ is not os.environ:
+        environ.pop(ARTIFACT_TOKEN_ENV, None)
+    os.environ.pop(ARTIFACT_TOKEN_ENV, None)
+    return token
 
 
 def _write_outputs(environ, values):
@@ -934,12 +953,13 @@ def _build(platform, environ):
 
 def _fetch(platform, environ):
     """Control code only: no candidate code has run in the job before this."""
+    token = _take_token(environ)
     temp, _, _, _ = _job_paths(environ)
     context = intake._current_context(environ)
     identifier = environ.get("INTCAD_AGENT_ARTIFACT_ID", "")
     intake._require(intake._matches(intake.POSITIVE, identifier),
                     "invalid INTCAD_AGENT_ARTIFACT_ID")
-    reader = native_workflow.Reader(environ.get("INTCAD_AGENT_ARTIFACT_TOKEN"))
+    reader = native_workflow.Reader(token)
     archive, record = fetch_handoff(
         reader, int(identifier), environ.get("INTCAD_AGENT_ARTIFACT_SHA256"), platform,
         temp / "intcad-agent-handoff", context)
@@ -1020,6 +1040,8 @@ def main(argv=None, environ=None):
     parser.add_argument("--platform", choices=sorted(PLATFORMS), required=True)
     args = parser.parse_args(argv)
     environ = os.environ if environ is None else environ
+    if args.phase != "fetch":
+        _take_token(environ)
     code, text, console = 0, io.StringIO(), sys.stdout
     # Nothing is written to the job log until every command has returned.
     with contextlib.redirect_stdout(text), contextlib.redirect_stderr(text):

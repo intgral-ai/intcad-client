@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import unittest
 from unittest.mock import patch
@@ -537,10 +538,17 @@ class JammyRealVerifierToConsumersTests(FanoutFixture):
 
 class RegisteredFanoutWorkflowTests(unittest.TestCase):
     def test_three_independent_consumer_jobs_are_registered(self):
-        for job in ("linux_tar", "linux_arch", "linux_flatpak"):
+        expected = {
+            "linux_tar": ["linux_tar_input", "release_admission"],
+            "linux_arch": ["linux_tar_input", "release_admission",
+                           "inputs_linux"],
+            "linux_flatpak": ["linux_tar_input", "release_admission",
+                              "inputs_flatpak"],
+        }
+        for job, dependencies in expected.items():
             with self.subTest(job=job):
                 self.assertIn(job, JOBS)
-                self.assertEqual(base.needs(job), ["linux_tar_input", "release_admission"])
+                self.assertEqual(base.needs(job), dependencies)
 
     def test_consumers_depend_only_on_the_verified_tar_and_release_binding(self):
         def closure(job, seen=None):
@@ -568,12 +576,9 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                     self.assertNotIn(command, JOBS[job])
 
     def test_each_consumer_gate_uses_the_same_run_tar_readback_identity(self):
-        gate = base.JOBS["linux_tar"]
-        self.assertIn("    if: &fanout_gate >-", gate)
         for job in ("linux_tar", "linux_arch", "linux_flatpak"):
             with self.subTest(job=job):
-                if job != "linux_tar":
-                    self.assertIn("    if: *fanout_gate", base.JOBS[job])
+                body = base.JOBS[job]
                 for token in (
                     "needs.linux_tar_input.result == 'success'",
                     "needs.linux_tar_input.outputs.verified == 'true'",
@@ -596,11 +601,114 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                     "needs.linux_tar_input.outputs.handoff_bytes != ''",
                 ):
                     with self.subTest(token=token):
-                        self.assertIn(token, gate)
+                        self.assertIn(token, body)
                 self.assertIn(
                     "github.workflow_ref == 'intgral-ai/intcad-client/.github/"
-                    "workflows/desktop-release.yml@refs/heads/main'", gate,
+                    "workflows/desktop-release.yml@refs/heads/main'", body,
                 )
+                if job == "linux_arch":
+                    self.assertIn(
+                        "needs.inputs_linux.result == 'success'", body)
+                    self.assertIn(
+                        "needs.inputs_linux.outputs.pins != ''", body)
+                if job == "linux_flatpak":
+                    self.assertIn(
+                        "needs.inputs_flatpak.result == 'success'", body)
+                    self.assertIn(
+                        "needs.inputs_flatpak.outputs.pins != ''", body)
+
+    FANOUT_COMMON_PREFIX = (
+        "(github.event_name == 'workflow_dispatch' || "
+        "github.event_name == 'workflow_call')",
+        "github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/"
+        "desktop-release.yml@refs/heads/main'",
+        "github.repository == 'intgral-ai/intcad-client'",
+        "github.repository_id == '1472230509'",
+        "github.ref == 'refs/heads/main' && github.ref_protected",
+        "github.actor_id == '61653609' && github.run_attempt == '1'",
+        "needs.linux_tar_input.result == 'success'",
+        "needs.release_admission.result == 'success'",
+        "needs.linux_tar_input.outputs.verified == 'true'",
+        "needs.release_admission.outputs.approved == 'true'",
+        "needs.linux_tar_input.outputs.run_id == github.run_id",
+        "needs.linux_tar_input.outputs.run_attempt == github.run_attempt",
+        "needs.linux_tar_input.outputs.workflow_sha == "
+        "github.workflow_sha",
+        "needs.release_admission.outputs.run_id == github.run_id",
+        "needs.release_admission.outputs.run_attempt == "
+        "github.run_attempt",
+        "needs.release_admission.outputs.workflow_sha == "
+        "github.workflow_sha",
+        "needs.linux_tar_input.outputs.binding_sha256 == "
+        "needs.release_admission.outputs.binding_sha256",
+        "needs.linux_tar_input.outputs.artifact_id != ''",
+        "needs.linux_tar_input.outputs.archive_sha256 != ''",
+        "needs.linux_tar_input.outputs.archive_bytes != ''",
+        "needs.linux_tar_input.outputs.tarball_name != ''",
+        "needs.linux_tar_input.outputs.tarball_sha256 != ''",
+        "needs.linux_tar_input.outputs.tarball_bytes != ''",
+        "needs.linux_tar_input.outputs.handoff_sha256 != ''",
+        "needs.linux_tar_input.outputs.handoff_bytes != ''",
+        "needs.release_admission.outputs.artifact_id != ''",
+        "needs.release_admission.outputs.artifact_digest != ''",
+    )
+
+    def fanout_gate(self, inputs_name):
+        return self.FANOUT_COMMON_PREFIX + (
+            f"needs.{inputs_name}.result == 'success'",
+            f"needs.{inputs_name}.outputs.pins != ''",
+        )
+
+    def test_arch_and_flatpak_have_no_environment_or_secrets_and_explicit_pins(self):
+        for job, inputs_name in (("linux_arch", "inputs_linux"),
+                                 ("linux_flatpak", "inputs_flatpak")):
+            with self.subTest(job=job):
+                body = JOBS[job]
+                self.assertEqual(base.gate_conditions(job),
+                                 self.fanout_gate(inputs_name))
+                for forbidden in (
+                    "environment:", "secrets.", "secrets[", "FORMAT_PIN_NAME",
+                    "FORMAT_RUNTIME_PIN", "ENVIRONMENT_PIN",
+                    "ENVIRONMENT_SECRET", "RUNTIME_PIN", "toJSON(needs)",
+                ):
+                    self.assertNotIn(forbidden, body)
+                self.assertEqual(
+                    body.count(f"needs.{inputs_name}.outputs.pins"), 2)
+                for line in body.splitlines():
+                    if f"needs.{inputs_name}.outputs.pins" in line:
+                        self.assertTrue(
+                            re.fullmatch(
+                                r"\s+FORMAT_INPUT_PINS: "
+                                rf"\$\{{\{{ needs\.{inputs_name}\.outputs\.pins \}}\}}",
+                                line)
+                            or re.fullmatch(
+                                rf"\s+needs\.{inputs_name}\.outputs\.pins != ''(?: &&)?",
+                                line),
+                            line,
+                        )
+                kit = base.step_block(
+                    job, "Acquire approved format tools by ID and hash")
+                self.assertIn(
+                    f"          FORMAT_INPUT_PINS: "
+                    f"${{{{ needs.{inputs_name}.outputs.pins }}}}", kit)
+                self.assertEqual(
+                    kit.count(f"needs.{inputs_name}.outputs.pins"), 1)
+                self.assertNotIn(
+                    f"needs.{inputs_name}.outputs.pins",
+                    kit.split("run:", 1)[1])
+                self.assertIn(
+                    "          FORMAT_ARTIFACT_TOKEN: ${{ github.token }}", kit)
+                self.assertIn(
+                    "          INTCAD_LINUX_TAR_GH_PATH: "
+                    "${{ steps.provision_gh.outputs.path }}", kit)
+                self.assertIn("linux_tarball_policy.json", kit)
+                produce = base.step_block(
+                    job, "Produce and verify from the same Linux tar")
+                self.assertNotIn("github.token", produce)
+                self.assertNotIn("FORMAT_INPUT_PINS", produce)
+                self.assertEqual(
+                    base.needs(job),
+                    ["linux_tar_input", "release_admission", inputs_name])
 
     def test_flatpak_job_outlasts_its_command_limits_and_transfers(self):
         import re
@@ -614,14 +722,11 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
         # its readback (R1: the whole lane took 289 s on a 16-core host).
         self.assertGreaterEqual(int(found[0]) * 60, commands + 20 * 60)
 
-    def test_three_consumer_gates_share_one_anchor(self):
-        text = WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(text.count("&fanout_gate"), 1)
-        self.assertEqual(text.count("if: *fanout_gate"), 2)
+    def test_consumer_gates_keep_all_conditions_with_one_if_each(self):
         for job in ("linux_tar", "linux_arch", "linux_flatpak"):
             with self.subTest(job=job):
                 body = JOBS[job]
-                self.assertEqual(body.count("if: "), 1)
+                self.assertEqual(body.count("    if: "), 1)
 
     def test_consumer_intake_binds_remote_output_identities_and_local_inputs(self):
         common = JOBS["linux_tar"].split("    env: &fanout_inputs\n", 1)[1].split(
@@ -679,7 +784,8 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                 track = base.step_block(job, "Verify the installed tar offline" if job == "linux_tar"
                                         else "Produce and verify from the same Linux tar")
                 for forbidden in ("github.token", "INTCAD_LINUX_TAR_GH_TOKEN",
-                                  "INTCAD_LINUX_TAR_GH_PATH", "secrets."):
+                                  "INTCAD_LINUX_TAR_GH_PATH",
+                                  "secrets.", "secrets["):
                     self.assertNotIn(forbidden, track)
                 self.assertIn("linux_tarball_workflow.py smoke" if job == "linux_tar"
                               else "linux_tar_formats.py " + job[6:] + " build", track)
@@ -715,7 +821,8 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                         "linux_tar_smoke_host.py provision\n",
                         host,
                     )
-                    for forbidden in ("github.token", "secrets.", "GH_TOKEN",
+                    for forbidden in ("github.token", "secrets.", "secrets[",
+                                      "GH_TOKEN",
                                       "candidate", "steps."):
                         self.assertNotIn(forbidden, host)
                     self.assertLess(body.index(host), body.index(intake))
@@ -723,12 +830,18 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                 else:
                     self.assertIn("verified: ${{ steps.readback.outputs.verified }}", body)
                     self.assertIn("FORMAT_PACKAGE_ID: ${{ steps.upload.outputs.artifact-id }}", body)
-                    self.assertIn("needs: [linux_tar_input, release_admission]", body)
+                    self.assertIn(
+                        "needs: [linux_tar_input, release_admission, "
+                        + ("inputs_linux]" if job == "linux_arch"
+                           else "inputs_flatpak]"), body)
                     self.assertNotIn("cargo", body)
                 for forbidden in ("qualified:", "eligible:", "evidence_sha256:"):
                     self.assertNotIn(forbidden, body)
-                self.assertEqual("environment:" in body, job != "linux_tar")
-                self.assertEqual("linux_tarball_policy.json" in body, job != "linux_tar")
+                self.assertNotIn("environment:", body)
+                for forbidden in ("secrets.", "secrets["):
+                    self.assertNotIn(forbidden, body)
+                self.assertEqual(
+                    "linux_tarball_policy.json" in body, job != "linux_tar")
 
     def test_track_receives_and_checks_the_intake_receipt_digest(self):
         for job in ("linux_tar", "linux_arch", "linux_flatpak"):

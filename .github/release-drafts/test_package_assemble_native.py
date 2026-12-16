@@ -28,10 +28,12 @@ from xml.etree import ElementTree
 from xml.sax.saxutils import quoteattr
 from zipfile import ZipFile
 
+import agent_inputs
 import native_package_readback as native
 import native_package_workflow as workflow
 import package_assemble as assemble_module
 import package_assemble_native as native_assemble
+import package_inputs
 import package_tools as tools
 from test_native_package_readback import CodesignStandIn
 from test_package_assemble import Case, SOURCE_FILES, lock_entries, tree_digest, write_tree
@@ -123,9 +125,10 @@ TARGETS = {"msi": WINDOWS, "dmg": MACOS}
 RECORD = info.record(version="99.0.0", commit="2" * 40)
 BINARIES = {
     # The MSI lane reads the executables' import tables, so they are real images.
-    "msi": {"intcad.exe": pe_image(marker=b"fixture intcad.exe" + RECORD),
+    "msi": {"intcad.exe": info.pe(RECORD),
             "intcad-cli.exe": pe_image(marker=b"fixture cli")},
-    "dmg": {"intcad": MACHO + b" fixture intcad" + RECORD, "intcad-cli": MACHO + b" fixture cli"},
+    "dmg": {"intcad": info.macho(RECORD),
+            "intcad-cli": info.macho(b"fixture cli")},
 }
 WIX_TREE = {
     "wix.exe": b"MZ wix apphost", "wix.dll": b"MZ wix", "wix.runtimeconfig.json": b"{}",
@@ -281,18 +284,41 @@ class NativeCase(Case):
             self.native_bodies[rows[-1]["url"]] = raw
         self.lock_rows = rows
         self.native_lock = self.lock_with()
-        payloads, facts = {}, {}
+        self.rebind()
+        self.native_payloads, self.native_facts, self.native_releases = {}, {}, {}
         for kind, binaries in BINARIES.items():
             path = self.root / f"native-payload-{kind}.zip"
             path.write_bytes(zip_bytes([(name, raw, 0o100755) for name, raw in binaries.items()]))
-            payloads[kind] = path
-            facts[kind] = {name: {"sha256": sha(raw), "bytes": len(raw)}
-                           for name, raw in binaries.items()}
-        self.release = dataclasses.replace(self.release, native_payloads=payloads,
-                                           native_facts=facts)
-        self.rebind()
+            facts = {name: {"sha256": sha(raw), "bytes": len(raw)}
+                     for name, raw in binaries.items()}
+            self.native_payloads[kind] = path
+            self.native_facts[kind] = facts
+            label = "windows-2025" if kind == "msi" else "macos-15"
+            self.native_releases[kind] = package_inputs.NativeInputs(
+                shared=self.shared_inputs, kind=kind, payload=path,
+                payload_artifact=package_inputs.ArtifactPin(
+                    f"intcad-native-package-payload-{label}",
+                    7302 if kind == "msi" else 7402,
+                    sha(path.read_bytes()), path.stat().st_size),
+                facts=facts, build_info=({"slice": kind},),
+                receipt=package_inputs.ArtifactPin(
+                    f"intcad-desktop-native-{label}",
+                    7301 if kind == "msi" else 7401,
+                    sha(f"receipt {kind}".encode()), 32))
         self.counter = 0
         self.lane_environment = {}
+
+    def rebind(self):
+        """Make the fixture source, as it is now, the admitted tree."""
+        super().rebind()
+        if hasattr(self, "native_releases"):
+            self.native_releases = {
+                kind: dataclasses.replace(
+                    release, shared=self.shared_inputs)
+                for kind, release in self.native_releases.items()}
+
+    def native_release(self, kind, **changes):
+        return dataclasses.replace(self.native_releases[kind], **changes)
 
     def lock_with(self, **changes):
         rows = [changes.get(row["name"], row) for row in self.lock_rows]
@@ -316,7 +342,23 @@ class NativeCase(Case):
             check={"status": "PASS", "report": {"files": len(inventory)},
                    "log": self.root / "check.log", "logSha256": sha(b"check")},
             smoke=smoke, host_image=JAMMY if kind == "msi" else SEQUOIA)
-        return dataclasses.replace(build, **changes)
+        build = dataclasses.replace(build, **changes)
+        platform, target = assemble_module.LANE_PLATFORMS[kind]
+        tree_bytes = f"agent-tree-{kind}".encode()
+        smoke_bytes = f"agent-smoke-{kind}".encode()
+        return agent_inputs.AgentInputs(
+            lane=kind, platform=platform, target=target,
+            shared=self.native_releases[kind].shared, agent=build,
+            tree_artifact=package_inputs.ArtifactPin(
+                assemble_module.AGENT_TREE_PREFIX + platform,
+                8802 if kind == "msi" else 8803,
+                sha(tree_bytes), len(tree_bytes)),
+            smoke_artifact=package_inputs.ArtifactPin(
+                assemble_module.AGENT_SMOKE_PREFIX + platform,
+                8902 if kind == "msi" else 8903,
+                sha(smoke_bytes), len(smoke_bytes)),
+            tree_sha256=sha(b"agent tree"), record_sha256=sha(b"record"),
+            smoke_sha256=sha(b"smoke"))
 
     def native(self, kind, work=None, rebind=True, **changes):
         if rebind and "release" not in changes:
@@ -324,13 +366,22 @@ class NativeCase(Case):
         self.counter += 1
         options = {"source": self.source, "opener": Opener(self.native_bodies),
                    "image": JAMMY if kind == "msi" else SEQUOIA}
-        arguments = {"release": self.release, "agent": None, "tools": self.native_lock}
+        arguments = {"release": self.native_releases[kind], "agent": None,
+                     "tools": self.native_lock}
         for key, value in changes.items():
             (arguments if key in arguments else options)[key] = value
         agent = arguments["agent"] or self.native_agent(kind)
+        target = self.root / (work or f"native-{self.counter}")
+        if kind == "dmg":
+            staged = native_assemble.stage_dmg(
+                arguments["release"], agent, arguments["tools"],
+                target / "dmg-stage", source=options["source"])
+            return native_assemble.assemble_dmg(
+                staged.manifest, arguments["release"], agent, arguments["tools"],
+                target, source=options["source"], opener=options["opener"],
+                image=options["image"])
         return assemble_module.assemble(
-            kind, arguments["release"], agent, arguments["tools"],
-            self.root / (work or f"native-{self.counter}"), **options)
+            kind, arguments["release"], agent, arguments["tools"], target, **options)
 
     def refused(self, message, kind, **changes):
         with self.assertRaisesRegex(assemble_module.Refused, message):
@@ -344,9 +395,9 @@ class NativeCase(Case):
         kit.mkdir()
         approval = workflow.extract_materials(artifacts.archive, artifacts.approval_sha256,
                                               self.binding, artifacts.kind, stage, kit)
-        payload = self.release.native_payloads[artifacts.kind]
+        payload = self.native_payloads[artifacts.kind]
         native.stage_native_payload(artifacts.kind, payload, sha(payload.read_bytes()),
-                                    self.release.native_facts[artifacts.kind], stage)
+                                    self.native_facts[artifacts.kind], stage)
         native.verify_installer_tree(stage, approval["files"])
         native.verify_installer_tree(kit, approval["kit"])
         return approval, stage, kit
@@ -357,19 +408,32 @@ class NativeCase(Case):
         work = self.root / f"lane-{kind}-{self.counter}"
         work.mkdir()
         binding = json.dumps(self.binding).encode()
-        with ZipFile(work / "admission.zip", "w") as archive:
+        payload = self.native_payloads[kind]
+        if kind == "dmg":
+            inputs = work / "lane-inputs"
+            inputs.mkdir()
+            prepared = work / "dmg"
+            prepared.mkdir()
+            admission = inputs / "admission.zip"
+            payload_path = inputs / "native-payload-dmg.zip"
+            shutil.copyfile(artifacts.approval, prepared / "approval.json")
+            shutil.copytree(artifacts.stage, prepared / "stage")
+            shutil.copytree(artifacts.kit, prepared / "kit")
+        else:
+            admission = work / "admission.zip"
+            payload_path = work / "payload.zip"
+            shutil.copyfile(artifacts.archive, work / "approval.zip")
+        with ZipFile(admission, "w") as archive:
             archive.writestr("binding.json", binding)
             archive.writestr("admission.json", b"{}")
-        shutil.copyfile(artifacts.archive, work / "approval.zip")
-        payload = self.release.native_payloads[kind]
-        shutil.copyfile(payload, work / "payload.zip")
+        shutil.copyfile(payload, payload_path)
         output = self.root / f"outputs-{kind}-{self.counter}"
         output.touch()
-        env = {"ADMISSION_SHA256": sha((work / "admission.zip").read_bytes()),
+        env = {"ADMISSION_SHA256": sha(admission.read_bytes()),
                "RELEASE_BINDING_SHA256": sha(binding),
                "NATIVE_APPROVAL_SHA256": artifacts.approval_sha256,
                "PAYLOAD_SHA256": sha(payload.read_bytes()),
-               "PAYLOAD_BINARY_PINS": json.dumps(self.release.native_facts[kind]),
+               "PAYLOAD_BINARY_PINS": json.dumps(self.native_facts[kind]),
                "RELEASE_SOURCE_DATE_EPOCH": str(info.SOURCE_DATE_EPOCH),
                "INTCAD_LINUX_TAR_OUTPUT": str(output)}
         env.update(self.lane_environment)
@@ -628,17 +692,17 @@ class MsiTests(NativeCase):
         self.refused("agent check", "msi", agent=self.native_agent(
             "msi", check={"status": "FAIL"}))
         self.refused("smoke did not run", "msi", agent=self.native_agent("msi", smoke=not_run))
-        reference = self.native("msi", agent=self.native_agent("msi", smoke=not_run),
-                                local_reference=True)
-        disposition = json.loads(reference.evidence["agentDisposition"].read_bytes())
-        self.assertIs(disposition["localReference"], True)
-        self.assertIn("not a release build", disposition["localReferenceNotice"])
+        self.refused("local_reference", "msi",
+                     agent=self.native_agent("msi", smoke=not_run),
+                     local_reference=True)
         smoke = {"status": "PASS", "summary": {"summary": "all passed"}, "log": None,
                  "logSha256": sha(b"smoke")}
         self.refused("VCRUNTIME140.dll loads from the agent folder", "msi",
                      agent=self.native_agent("msi", smoke=smoke))
-        self.refused("agent target", "msi", agent=self.native_agent("dmg"))
-        self.refused("agent target", "dmg", agent=self.native_agent("msi"))
+        self.refused("agent target|another package lane|target", "msi",
+                     agent=self.native_agent("dmg"))
+        self.refused("agent target|another package lane|target", "dmg",
+                     agent=self.native_agent("msi"))
         build = self.native_agent("msi")
         self.write_agent("msi", "agent/main.mjs", b"changed\n")
         self.refused("differs from its build", "msi", agent=build)
@@ -650,11 +714,11 @@ class MsiTests(NativeCase):
         self.refused("collides", "msi")
 
     def test_release_and_source_refusals(self):
-        facts = {**self.release.native_facts, "msi": {
-            **self.release.native_facts["msi"],
-            "intcad.exe": {"sha256": sha(b"other"), "bytes": 5}}}
+        release = self.native_release("msi")
+        facts = {**release.facts,
+                 "intcad.exe": {"sha256": sha(b"other"), "bytes": 5}}
         self.refused("native payload", "msi",
-                     release=dataclasses.replace(self.release, native_facts=facts))
+                     release=dataclasses.replace(release, facts=facts))
         self.rebind()
         (self.source / "desktop/assets/platforms/windows/solidcraft.en-us.wxl").write_bytes(
             b"<changed/>")
@@ -665,12 +729,16 @@ class MsiTests(NativeCase):
     def test_an_executable_on_the_dynamic_c_runtime_is_refused(self):
         binaries = {**BINARIES["msi"], "intcad.exe": pe_image(("KERNEL32.dll", "VCRUNTIME140.dll"))}
         path = self.root / "native-payload-msi-dynamic-crt.zip"
-        path.write_bytes(zip_bytes([(name, raw, 0o100755) for name, raw in binaries.items()]))
+        raw = zip_bytes([(name, data, 0o100755) for name, data in binaries.items()])
+        path.write_bytes(raw)
+        base_release = self.native_release("msi")
+        facts = {name: {"sha256": sha(data), "bytes": len(data)}
+                 for name, data in binaries.items()}
+        pin = package_inputs.ArtifactPin(
+            base_release.payload_artifact.name,
+            base_release.payload_artifact.artifact_id, sha(raw), len(raw))
         release = dataclasses.replace(
-            self.release,
-            native_payloads={**self.release.native_payloads, "msi": path},
-            native_facts={**self.release.native_facts, "msi": {
-                name: {"sha256": sha(raw), "bytes": len(raw)} for name, raw in binaries.items()}})
+            base_release, payload=path, payload_artifact=pin, facts=facts)
         self.refused("intcad.exe loads VCRUNTIME140.dll", "msi", release=release)
 
 

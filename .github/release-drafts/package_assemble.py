@@ -1,10 +1,12 @@
 """Assemble the inputs of the four Linux package lanes: tar, DEB, RPM, AppImage.
 
-``assemble`` turns the verified release inputs (``package_inputs.load_release``),
-the admitted source tree (``package_inputs.export_candidate``) and the built
-agent (``package_tools.build_agent``) into what one lane reads today, in the
+``assemble`` turns the verified same-run release inputs
+(``package_inputs.load_inputs``), the admitted source tree
+(``package_inputs.export_candidate``) and the verified agent
+(``agent_inputs.load_agent_inputs``) into what one lane reads today, in the
 exact shape its validator accepts. Nothing here is written by a person and no
-validator is changed: every run-bound value comes from ``ReleaseInputs``.
+validator is changed: every run-bound value comes from the verified lane and
+agent inputs.
 
 Everything lands in the new directory ``work/<kind>``:
 
@@ -205,15 +207,14 @@ class Artifacts:
 
 @dataclass(frozen=True)
 class ReleaseContext:
-    """The shared release identity normalized from ``ReleaseInputs`` or a lane.
+    """The shared release identity normalized from a verified same-run lane.
 
     ``binding`` has been checked by the producer/control validator; the
-    context also carries the measured admission pin and the optional
-    same-run source date used for the build-info recheck. Linux facts stay
-    outside this type: a native lane never has to invent them.
+    context also carries the measured admission pin and the same-run source
+    date used for the build-info recheck. Linux facts stay outside this type:
+    a native lane never has to invent them.
     """
 
-    same_run: bool
     run_id: int
     run_attempt: int
     workflow_sha: str
@@ -222,10 +223,9 @@ class ReleaseContext:
     binding_sha256: str
     admission: dict
     version: str
-    source_date_epoch: str | None
-    shared: package_inputs.SharedInputs | None
-    lane: package_inputs.LinuxInputs | package_inputs.NativeInputs | None
-    legacy: package_inputs.ReleaseInputs | None
+    source_date_epoch: str
+    shared: package_inputs.SharedInputs
+    lane: package_inputs.LinuxInputs | package_inputs.NativeInputs
 
 
 @dataclass(frozen=True)
@@ -242,21 +242,19 @@ class Staged:
     identity: str
 
 
-def stage(release: package_inputs.ReleaseInputs
-          | package_inputs.LinuxInputs,
-          agent: package_tools.AgentBuild | agent_inputs.AgentInputs,
+def stage(release: package_inputs.LinuxInputs,
+          agent: agent_inputs.AgentInputs,
           work: Path, *, source: Path,
           local_reference: bool = False) -> Staged:
     """Stage the installed tree once, for ``assemble(..., staged=...)``.
 
     The four lanes install the same files, so one tree and one auxiliary
     archive serve them all. Everything is written to the new directory
-    ``work``: ``stage/`` and ``auxiliary.zip``. ``release``/``agent`` may be
-    the waiting-run ``ReleaseInputs``/``AgentBuild`` pair or the same-run
-    verified ``LinuxInputs``/``AgentInputs`` pair. ``local_reference`` is as
-    for ``assemble`` and is refused on the same-run path.
+    ``work``: ``stage/`` and ``auxiliary.zip``. ``release``/``agent`` are the
+    verified same-run ``LinuxInputs``/``AgentInputs`` pair.
+    ``local_reference`` is as for ``assemble`` and is refused.
     """
-    same_run = _arguments(release, agent, work, source)
+    _arguments(release, agent, work, source)
     context = _context(release)
     _require_selected_lane(context, "linux")
     facts = _linux_facts(release, context)
@@ -268,13 +266,12 @@ def stage(release: package_inputs.ReleaseInputs
     _new_directory(work)
     return _stage_tree(
         plan, work, context, facts, agent_build, rows, candidate,
-        local_reference, pins=pins,
-        payload=_payload_path(release, context))
+        local_reference, pins=pins, payload=release.payload)
 
 
-def assemble(kind: str, release: package_inputs.ReleaseInputs
-             | package_inputs.LinuxInputs | package_inputs.NativeInputs,
-             agent: package_tools.AgentBuild | agent_inputs.AgentInputs,
+def assemble(kind: str,
+             release: package_inputs.LinuxInputs | package_inputs.NativeInputs,
+             agent: agent_inputs.AgentInputs,
              tools: package_tools.ToolLock,
              work: Path, *, source: Path, staged: Staged | None = None,
              opener=None, image: package_tools.HostImage | None = None,
@@ -283,14 +280,12 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs
              git_tree=None, dmg_manifest: Path | None = None):
     """Write one lane's document, kit and evidence for a staged package.
 
-    ``release`` and ``agent`` are either the waiting-run ``ReleaseInputs``
-    and ``AgentBuild`` pair, or the verified same-run ``LinuxInputs`` /
-    ``NativeInputs`` and ``AgentInputs`` pair from T7a/T7.2. The same-run
-    path requires the lane selected by ``kind``, the same shared binding and
-    run, and the measured artifact pins; ``local_reference`` is refused there.
-    The staged tree is compared with the re-hashed candidate source and the
-    GUI build-info record is checked again from staged bytes before any
-    approval is written.
+    ``release`` and ``agent`` are the verified same-run ``LinuxInputs`` /
+    ``NativeInputs`` and ``AgentInputs`` pair from T7a/T7.2. The path requires
+    the lane selected by ``kind``, the same shared binding and run, and the
+    measured artifact pins; ``local_reference`` is refused. The staged tree is
+    compared with the re-hashed candidate source and the GUI build-info record
+    is checked again from staged bytes before any approval is written.
 
     The fan-out kinds, ``arch`` and ``flatpak``, repackage the Linux tarball:
     they need ``staged`` and ``tarball``, what
@@ -341,7 +336,7 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs
     intake._require(tarball is None and runtime_check is None and git_tree is None,
                     "only a fan-out lane takes a tarball, a runtime check or a Git tree")
     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
-    same_run = _arguments(release, agent, work, source)
+    _arguments(release, agent, work, source)
     context = _context(release)
     _require_selected_lane(context, "linux")
     intake._require(staged is None or type(staged) is Staged,
@@ -364,8 +359,7 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs
         _new_directory(root)
         staged = _stage_tree(
             plan, root, context, facts, agent_build, rows, candidate,
-            local_reference, pins=pins,
-            payload=_payload_path(release, context))
+            local_reference, pins=pins, payload=release.payload)
     else:
         _verify_staged(staged, _identity(
             context, agent_build, rows, candidate, local_reference, pins,
@@ -452,23 +446,18 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs
 
 
 def _arguments(release, agent, work, source):
-    if type(release) is package_inputs.ReleaseInputs:
-        intake._require(type(agent) is package_tools.AgentBuild,
-                        "invalid agent build")
-        same_run = False
-    elif type(release) in (package_inputs.LinuxInputs, package_inputs.NativeInputs):
-        intake._require(type(agent) is agent_inputs.AgentInputs,
-                        "invalid agent build: same-run assembly needs the "
-                        "verified AgentInputs")
-        same_run = True
-    else:
-        raise Refused("invalid release inputs")
+    intake._require(
+        type(release) in (package_inputs.LinuxInputs,
+                          package_inputs.NativeInputs),
+        "invalid release inputs")
+    intake._require(type(agent) is agent_inputs.AgentInputs,
+                    "invalid agent build: same-run assembly needs the "
+                    "verified AgentInputs")
     intake._require(isinstance(work, Path) and work.is_absolute(),
                     "package work directory must be absolute")
     intake._require(isinstance(source, Path) and source.is_absolute()
                     and source.is_dir() and not source.is_symlink(),
                     "candidate source tree is missing")
-    return same_run
 
 
 def _validate_pin(pin, label):
@@ -515,32 +504,6 @@ def _require_pin_independence(*pins):
 
 def _context(release):
     """Validate the shared binding context without looking at Linux facts."""
-    if type(release) is package_inputs.ReleaseInputs:
-        binding = release.binding
-        intake._require(type(binding) is dict, "invalid release inputs")
-        try:
-            producer._validate_binding(binding)
-        except producer.Refused as error:
-            raise Refused(f"release binding is refused: {error}") from None
-        intake._require(
-            (release.run_id, release.run_attempt, release.workflow_sha)
-            == (binding["runId"], binding["runAttempt"], binding["workflowSha"]),
-            "release binding names another run")
-        intake._require(intake._matches(intake.SHA, release.binding_sha256),
-                        "invalid release binding digest")
-        intake._require(intake._matches(package_inputs._TIMESTAMP,
-                                       release.created_at),
-                        "invalid release run creation time")
-        intake._require(type(release.admission) is dict,
-                        "invalid release admission")
-        return ReleaseContext(
-            same_run=False, run_id=release.run_id,
-            run_attempt=release.run_attempt,
-            workflow_sha=release.workflow_sha,
-            created_at=release.created_at, binding=binding,
-            binding_sha256=release.binding_sha256,
-            admission=release.admission, version=binding["version"],
-            source_date_epoch=None, shared=None, lane=None, legacy=release)
     if type(release) not in (package_inputs.LinuxInputs,
                              package_inputs.NativeInputs):
         raise Refused("invalid release inputs")
@@ -605,18 +568,15 @@ def _context(release):
         getattr(release, "payload_artifact", None),
         getattr(release, "receipt", None))
     return ReleaseContext(
-        same_run=True, run_id=shared.run_id,
-        run_attempt=shared.run_attempt,
+        run_id=shared.run_id, run_attempt=shared.run_attempt,
         workflow_sha=shared.workflow_sha, created_at=shared.created_at,
         binding=binding, binding_sha256=shared.binding_sha256,
         admission=admission, version=shared.version,
-        source_date_epoch=epoch, shared=shared, lane=release, legacy=None)
+        source_date_epoch=epoch, shared=shared, lane=release)
 
 
 def _require_selected_lane(context, kind):
     """Require exactly the lane selected by the package ``kind``."""
-    if not context.same_run:
-        return None
     if kind == "linux":
         intake._require(type(context.lane) is package_inputs.LinuxInputs,
                         "the package lane needs the verified LinuxInputs lane")
@@ -632,14 +592,6 @@ def _require_selected_lane(context, kind):
 
 def _linux_facts(release, context=None):
     """Return the verified Linux facts; never fabricate them for native lanes."""
-    if type(release) is package_inputs.ReleaseInputs:
-        binding, facts = release.binding, release.linux_facts
-        try:
-            producer._validate_facts(facts)
-            producer._facts_match_binding(facts, binding)
-        except producer.Refused as error:
-            raise Refused(str(error)) from None
-        return facts
     if type(release) is not package_inputs.LinuxInputs:
         raise Refused("the lane does not carry verified Linux facts")
     context = _context(release) if context is None else context
@@ -681,15 +633,7 @@ def _linux_facts(release, context=None):
     return facts
 
 
-def _payload_path(release, context):
-    if context.same_run:
-        return context.lane.payload
-    return release.linux_payload
-
-
 def _artifact_pins(context, agent=None):
-    if not context.same_run:
-        return None
     pins = {
         "admission": _pin_dict(context.shared.admission_artifact,
                                label="admission artifact pin"),
@@ -709,12 +653,6 @@ def _artifact_pins(context, agent=None):
 
 def _prepare_agent(agent, context, *, lane, local_reference):
     """Validate the agent input pair and return (AgentBuild, artifact pins)."""
-    if not context.same_run:
-        intake._require(type(agent) is package_tools.AgentBuild,
-                        "invalid agent build")
-        intake._require(type(local_reference) is bool,
-                        "local_reference must be True or False")
-        return agent, None
     intake._require(type(agent) is agent_inputs.AgentInputs,
                     "invalid agent build: same-run assembly needs AgentInputs")
     intake._require(type(local_reference) is bool,
@@ -760,8 +698,6 @@ def _prepare_agent(agent, context, *, lane, local_reference):
 
 def _check_stage_build_info(context, kind, stage):
     """Recheck the shipped GUI record from staged bytes with committed identity."""
-    if not context.same_run:
-        return None
     try:
         expected = native.release_build_info(
             context.binding, context.source_date_epoch)
@@ -825,18 +761,15 @@ def _identity(context, agent, rows, candidate, local_reference, pins=None,
     ``candidate`` is the source after it hashed to the admitted Git tree, so
     a staged tree is bound to that tree and can only be used with it.
     """
-    if facts is None and context.legacy is not None:
-        facts = context.legacy.linux_facts
     document = {
         "sourceTree": candidate.tree, "localReference": local_reference,
         "binding": context.binding, "bindingSha256": context.binding_sha256,
         "createdAt": context.created_at, "linuxFacts": facts,
         "agentJsonSha256": agent.agent_json_sha256,
         "inventory": list(rows),
+        "sourceDateEpoch": context.source_date_epoch,
+        "artifactPins": pins,
     }
-    if context.same_run:
-        document["sourceDateEpoch"] = context.source_date_epoch
-        document["artifactPins"] = pins
     return intake._sha(_encode(document))
 
 
@@ -844,8 +777,6 @@ def _stage_tree(plan, root, context, facts, agent, rows, candidate,
                 local_reference, *, pins=None, payload=None):
     """Write ``root/stage`` and ``root/auxiliary.zip`` from a finished plan."""
     tree, archive = root / "stage", root / "auxiliary.zip"
-    if payload is None:
-        payload = context.legacy.linux_payload if context.legacy else None
     files, origins = _stage(plan, tree, agent.root, payload, facts)
     _check_stage_build_info(context, "linux", tree)
     _fix_times(tree)

@@ -103,6 +103,13 @@ class FanoutCase(Case):
         version.start()
         self.addCleanup(version.stop)
         (self.source / NFPM).write_bytes(recipe())
+        manifest_path = self.agent_root / "agent.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest["node"] = "22.23.4"
+        manifest_path.write_bytes(json.dumps(manifest).encode())
+        addon = self.agent_root / "node_modules/fixture/binding.node"
+        addon.parent.mkdir(parents=True, exist_ok=True)
+        addon.write_bytes(b"\x7fELF fixture addon")
         self.rebind()
         self.staged = assemble_module.stage(self.release, self.agent(),
                                             self.root / "shared", source=self.source)
@@ -112,6 +119,30 @@ class FanoutCase(Case):
         pin = patch.object(git_module, "GIT_FILES", dict(self.git_tree.files))
         pin.start()
         self.addCleanup(pin.stop)
+
+    def runtime_record(self, staged=None, git_tree=None, **changes):
+        staged = self.staged if staged is None else staged
+        git_tree = self.git_tree if git_tree is None else git_tree
+        agent_root = staged.stage / assemble_module.AGENT.rstrip("/")
+        manifest = json.loads((agent_root / "agent.json").read_bytes())
+        addons = sum(
+            1 for name in staged.files
+            if name.startswith(assemble_module.AGENT + "node_modules/")
+            and name.endswith(".node"))
+        values = {
+            "subject": "staged-tree",
+            "staged_identity": staged.identity,
+            "runtime_commit": fanout_module.FLATPAK_RUNTIME_COMMITS["runtime"],
+            "node_version": "v" + manifest["node"],
+            "native_addons": addons,
+            "flatpak_sha256": sha(TOOL_BYTES["flatpak"]),
+            "bundle_sha256": None,
+            "sdk_commit": fanout_module.FLATPAK_RUNTIME_COMMITS["sdk"],
+            "git_version": git_module.GIT_VERSION,
+            "git_archive_sha256": git_tree.archive_sha256,
+        }
+        values.update(changes)
+        return fanout_module.RuntimeCheck(**values)
 
     def write_git_tree(self, name, files=GIT_TREE):
         root = self.root / name / "tree"
@@ -141,6 +172,11 @@ class FanoutCase(Case):
         if kind == "flatpak":
             options["git_tree"] = self.git_tree
         options.update(changes)
+        if (kind == "flatpak" and "runtime_check" not in changes
+                and type(options.get("git_tree")) is git_module.GitTree
+                and type(options.get("staged")) is assemble_module.Staged):
+            options["runtime_check"] = self.runtime_record(
+                staged=options["staged"], git_tree=options["git_tree"])
         return self.assemble(kind, work, **options)
 
     def refuses(self, message, kind="arch", **changes):
@@ -159,7 +195,7 @@ class FanoutCase(Case):
         work.mkdir()
         approval = intake._write_input(work, "approval.json", members["approval.json"])
         pins = formats._approval(kind, approval, artifacts.approval_sha256, {
-            "RELEASE_BINDING_SHA256": self.release.binding_sha256,
+            "RELEASE_BINDING_SHA256": self.binding_sha256,
             "INTCAD_LINUX_TAR_TARBALL_SHA256": self.tarball.sha256})
         for name in formats.TOOLS[kind]:
             self.assertEqual(sha(members[name]), pins["tools"][name])
@@ -175,7 +211,7 @@ class FanoutTests(FanoutCase):
                 pins, work = self.lane(artifacts)
                 self.assertEqual(artifacts.root, self.root / f"work-{kind}" / kind)
                 self.assertEqual(artifacts.approval_artifact, f"intcad-{kind}-approval")
-                self.assertEqual(pins["bindingSha256"], self.release.binding_sha256)
+                self.assertEqual(pins["bindingSha256"], self.binding_sha256)
                 self.assertEqual(pins["tarballSha256"], self.tarball.sha256)
                 self.assertEqual(artifacts.tarball, self.tarball)
                 self.assertEqual(dict(artifacts.files), dict(self.staged.files))
@@ -287,8 +323,8 @@ class FanoutTests(FanoutCase):
                                          "collection": "org.flathub.Stable"})
         self.assertEqual(abi["agentInstalledAt"], "/app/lib/intcad/mastra-agent")
         self.assertEqual(abi["checks"], {
-            "nodeRunsInRuntime": "NOT_RUN", "nativeAddonsLoadInRuntime": "NOT_RUN",
-            "agentSmokeInRuntime": "NOT_RUN"})
+            "nodeRunsInRuntime": "PASS", "nativeAddonsLoadInRuntime": "PASS",
+            "agentSmokeInRuntime": "NOT_RUN", "gitRunsInRuntime": "PASS"})
 
     def test_output_is_byte_identical_across_runs(self):
         for kind in FANOUT:
@@ -352,9 +388,14 @@ class FanoutTests(FanoutCase):
                              agent=self.agent(check={"status": "FAIL"}))
                 self.refuses("smoke did not run", kind=kind, agent=self.agent(
                     smoke={"status": "NOT_RUN", "reason": "not run here"}))
-                self.refuses("another release or agent", kind=kind,
-                             release=dataclasses.replace(
-                                 self.release, created_at="2026-12-15T10:00:00Z"))
+                changed_shared = dataclasses.replace(
+                    self.shared_inputs, created_at="2026-12-15T10:00:00Z")
+                self.refuses(
+                    "another release or agent", kind=kind,
+                    release=dataclasses.replace(
+                        self.release, shared=changed_shared),
+                    agent=dataclasses.replace(
+                        self.agent(), shared=changed_shared))
                 self.refuses("unknown package kind", kind="snap")
         recipe = self.source / "desktop/packaging/linux/nfpm.yaml"
         recipe.write_bytes(recipe.read_bytes() + b"# changed\n")
@@ -475,8 +516,6 @@ class RuntimeCheckTests(FanoutCase):
             flatpak=options.pop("flatpak", self.flatpak), **options)
 
     def staged_with_addon(self):
-        (self.agent_root / "node_modules/x").mkdir(parents=True)
-        (self.agent_root / "node_modules/x/binding.node").write_bytes(b"\x7fELF addon")
         (self.agent_root / "agent.json").write_bytes(
             json.dumps({"target": "x86_64-unknown-linux-gnu", "node": "22.23.4"}).encode())
         return assemble_module.stage(self.release, self.agent(), self.root / "with-addon",
@@ -585,23 +624,27 @@ class RuntimeCheckTests(FanoutCase):
         path.write_bytes(raw)
         tarball = fanout_module.Tarball(path=path, name=path.name, sha256=sha(raw),
                                         bytes=len(raw))
-        record = self.check(FakeFlatpak(self), staged=staged)
+        record = self.check(FakeFlatpak(self), staged=staged,
+                            git_tree=self.git_tree)
         artifacts = self.fanout("flatpak", "checked", staged=staged, tarball=tarball,
                                 runtime_check=record)
         abi = json.loads(artifacts.evidence["runtimeAbi"].read_bytes())
         self.assertEqual(abi["checks"], {
             "nodeRunsInRuntime": "PASS", "nativeAddonsLoadInRuntime": "PASS",
-            "agentSmokeInRuntime": "NOT_RUN"})
+            "agentSmokeInRuntime": "NOT_RUN", "gitRunsInRuntime": "PASS"})
         self.assertEqual(abi["measured"], {
             "runtimeCommit": PIN, "nodeVersion": "v22.23.4", "nativeAddons": 1,
-            "flatpakSha256": sha(TOOL_BYTES["flatpak"])})
-        plain = json.loads(self.fanout("flatpak", "unchecked", staged=staged,
-                                       tarball=tarball).evidence["runtimeAbi"].read_bytes())
-        self.assertEqual(set(plain["checks"].values()), {"NOT_RUN"})
-        self.assertIn("not run", plain["checksReason"])
-        self.assertNotIn("measured", plain)
-        # A record of another staged tree, or for a lane without a runtime.
-        self.refuses("runtime check", kind="flatpak", runtime_check=record)
+            "flatpakSha256": sha(TOOL_BYTES["flatpak"]),
+            "sdkCommit": fanout_module.FLATPAK_RUNTIME_COMMITS["sdk"],
+            "gitVersion": git_module.GIT_VERSION,
+            "gitArchiveSha256": self.git_tree.archive_sha256})
+        # The same-run path requires a matching staged-tree record; no
+        # unchecked assembly is accepted.
+        self.refuses("runtime check", kind="flatpak", staged=staged,
+                     tarball=tarball, runtime_check=None)
+        wrong = self.runtime_record(staged=self.staged, git_tree=self.git_tree,
+                                    staged_identity="0" * 64)
+        self.refuses("runtime check", kind="flatpak", runtime_check=wrong)
         self.refuses("runtime check", kind="flatpak", runtime_check={"checks": "PASS"})
         self.refuses("runtime check", kind="arch", staged=staged, tarball=tarball,
                      runtime_check=record)

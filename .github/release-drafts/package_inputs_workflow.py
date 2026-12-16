@@ -102,12 +102,18 @@ CALLER_WORKFLOW_REF = (
     f"{payload.REPOSITORY}/.github/workflows/"
     "desktop-release.yml@refs/heads/main")
 LANES = ("linux", "msi", "dmg")
+PINS_LANES = (*LANES, "flatpak")
 LINUX_FORMATS = ("tar", "deb", "rpm", "appimage", "arch")
 ARTIFACT_NAMES = MappingProxyType({
     "linux": "intcad-package-inputs-linux",
     "msi": "intcad-package-inputs-msi",
     "dmg": "intcad-package-inputs-dmg",
+    "flatpak": "intcad-package-inputs-flatpak",
 })
+FLATPAK_EVIDENCE_KEYS = ("runtimeAbi", "toolchain")
+FLATPAK_RUNTIME_ARTIFACT = "intcad-flatpak-runtime-check"
+FLATPAK_GIT_SOURCE_ARTIFACT = "intcad-git-source"
+FLATPAK_RUNTIME_MEMBERS = frozenset({"runtime.json", "extra.tar"})
 AUXILIARY_MEMBER = "auxiliary.zip"
 MANIFEST_MEMBER = "stage-manifest.json"
 EVIDENCE_LIMIT = 64 * 1024 * 1024
@@ -184,7 +190,11 @@ def _require(condition, message):
 
 def member_set(lane):
     """Return the exact inner member allowlist for one lane's outer upload."""
-    _require(lane in LANES, "invalid package input lane")
+    _require(lane in PINS_LANES, "invalid package input lane")
+    if lane == "flatpak":
+        return {approval_member("flatpak"),
+                evidence_member("flatpak", "runtimeAbi"),
+                evidence_member("flatpak", "toolchain")}
     if lane == "linux":
         members = {AUXILIARY_MEMBER}
         for kind in LINUX_FORMATS:
@@ -212,7 +222,7 @@ def member_limits(lane):
     ``approval.json``, DMG manifest and evidence documents keep their own
     unchanged limits.
     """
-    _require(lane in LANES, "invalid package input lane")
+    _require(lane in PINS_LANES, "invalid package input lane")
     limits = {}
     for name in member_set(lane):
         if name.startswith("approval-"):
@@ -232,6 +242,260 @@ def upload_limit(lane):
     """Return the outer upload bound derived from the lane member limits."""
     limits = member_limits(lane)
     return sum(limits.values()) + 1024 * 1024
+
+
+def _validate_flatpak_pins(document, tools_lock):
+    import flatpak_git
+
+    upload = document["upload"]
+    source_tool = tools_lock.tool(flatpak_git.SOURCE_TOOL)
+    _require(intake._matches(intake.SHA, document["bindingSha256"])
+             and type(document["version"]) is str
+             and STABLE.fullmatch(document["version"]) is not None
+             and type(document["sourceDateEpoch"]) is str
+             and DECIMAL.fullmatch(document["sourceDateEpoch"]) is not None
+             and intake._matches(intake.SHA, document["toolLockSha256"]),
+             "invalid Flatpak inputs pins version or digest")
+    source = document["source"]
+    _require(type(source) is dict
+             and set(source) == {"revision", "tree", "lockSha256"}
+             and intake._matches(intake.COMMIT, source["revision"])
+             and intake._matches(intake.COMMIT, source["tree"])
+             and intake._matches(intake.SHA, source["lockSha256"]),
+             "invalid Flatpak inputs pins source")
+    artifacts = document["artifacts"]
+    _require(type(artifacts) is dict
+             and set(artifacts) == {"admission", "payload", "receipt",
+                                    "agentTree"},
+             "invalid Flatpak inputs pins artifact pins")
+    for label, pin in artifacts.items():
+        _pin_dict(pin, label)
+    agent = document["agent"]
+    _require(type(agent) is dict
+             and set(agent) == {"lane", "platform", "target", "treeSha256",
+                                "recordSha256"}
+             and agent["lane"] == "linux"
+             and (agent["platform"], agent["target"])
+             == package_assemble.LANE_PLATFORMS["linux"]
+             and intake._matches(intake.SHA, agent["treeSha256"])
+             and intake._matches(intake.SHA, agent["recordSha256"]),
+             "invalid Flatpak inputs pins agent")
+    members = document["members"]
+    _require(type(members) is dict
+             and set(members) == member_set("flatpak")
+             and all(type(name) is str and intake._matches(intake.SHA, digest)
+                     for name, digest in members.items()),
+             "invalid Flatpak inputs pins members")
+    formats = document["formats"]
+    _require(type(formats) is dict and set(formats) == {"flatpak"},
+             "invalid Flatpak inputs pins formats")
+    record = formats["flatpak"]
+    _require(type(record) is dict
+             and set(record) == {
+                 "approvalMember", "approvalArchiveSha256", "approvalSha256",
+                 "approvalArtifact", "evidence"}
+             and record["approvalMember"] == approval_member("flatpak")
+             and record["approvalArchiveSha256"]
+             == members.get(record["approvalMember"])
+             and intake._matches(intake.SHA, record["approvalSha256"])
+             and record["approvalArtifact"] == "intcad-flatpak-approval",
+             "invalid Flatpak inputs pins format record")
+    evidence = record["evidence"]
+    _require(type(evidence) is dict
+             and set(evidence) == set(FLATPAK_EVIDENCE_KEYS),
+             "invalid Flatpak inputs pins evidence record")
+    for key, row in evidence.items():
+        _require(type(row) is dict and set(row) == {"member", "sha256"}
+                 and row["member"] == evidence_member("flatpak", key)
+                 and row["sha256"] == members.get(row["member"]),
+                 "invalid Flatpak inputs pins evidence member")
+    _require(({record["approvalMember"]}
+              | {row["member"] for row in evidence.values()})
+             == set(members),
+             "Flatpak inputs pins members differ from their allowlist")
+    linux = document["linux"]
+    _require(type(linux) is dict
+             and set(linux) == {"pinsSha256", "upload", "stage"}
+             and intake._matches(intake.SHA, linux["pinsSha256"]),
+             "invalid Flatpak inputs pins Linux identity")
+    linux_upload = linux["upload"]
+    _require(type(linux_upload) is dict
+             and set(linux_upload) == {"artifactName", "artifactId", "digest"}
+             and linux_upload["artifactName"] == ARTIFACT_NAMES["linux"]
+             and type(linux_upload["artifactId"]) is int
+             and 0 < linux_upload["artifactId"] < 10**20
+             and intake._matches(intake.SHA, linux_upload["digest"]),
+             "invalid Flatpak inputs pins Linux upload identity")
+    stage = linux["stage"]
+    _require(type(stage) is dict
+             and set(stage) == {"identity", "auxiliaryMember",
+                                "auxiliarySha256", "predictedTarball"}
+             and intake._matches(intake.SHA, stage["identity"])
+             and stage["auxiliaryMember"] == AUXILIARY_MEMBER
+             and intake._matches(intake.SHA, stage["auxiliarySha256"]),
+             "invalid Flatpak inputs pins Linux stage")
+    predicted = stage["predictedTarball"]
+    _require(type(predicted) is dict
+             and set(predicted) == {"name", "sha256", "bytes"}
+             and type(predicted["name"]) is str
+             and predicted["name"]
+             == f"intcad-{document['version']}-linux-x86_64.tar.gz"
+             and intake._matches(intake.SHA, predicted["sha256"])
+             and type(predicted["bytes"]) is int
+             and 0 < predicted["bytes"] < 10**20,
+             "invalid Flatpak inputs pins predicted tarball")
+    runtime = document["runtimeCheck"]
+    _require(type(runtime) is dict
+             and set(runtime) == {"artifactName", "artifactId", "digest",
+                                  "members"}
+             and runtime["artifactName"] == FLATPAK_RUNTIME_ARTIFACT
+             and type(runtime["artifactId"]) is int
+             and 0 < runtime["artifactId"] < 10**20
+             and intake._matches(intake.SHA, runtime["digest"])
+             and type(runtime["members"]) is dict
+             and set(runtime["members"]) == FLATPAK_RUNTIME_MEMBERS
+             and all(intake._matches(intake.SHA, value)
+                     for value in runtime["members"].values()),
+             "invalid Flatpak inputs pins runtime check identity")
+    git_source = document["gitSource"]
+    _require(type(git_source) is dict
+             and set(git_source) == {
+                 "tool", "version", "member", "memberSha256", "bytes",
+                 "upload"}
+             and git_source["tool"] == flatpak_git.SOURCE_TOOL
+             and git_source["version"] == flatpak_git.GIT_VERSION
+             and git_source["version"] == source_tool.version
+             and git_source["member"]
+             == f"{flatpak_git.SOURCE_ROOT}.tar.xz"
+             and git_source["memberSha256"] == source_tool.sha256
+             and type(git_source["bytes"]) is int
+             and git_source["bytes"] == source_tool.bytes,
+             "invalid Flatpak inputs pins Git source")
+    git_upload = git_source["upload"]
+    _require(type(git_upload) is dict
+             and set(git_upload) == {"artifactName", "artifactId", "digest"}
+             and git_upload["artifactName"] == FLATPAK_GIT_SOURCE_ARTIFACT
+             and type(git_upload["artifactId"]) is int
+             and 0 < git_upload["artifactId"] < 10**20
+             and intake._matches(intake.SHA, git_upload["digest"])
+             and git_upload["artifactId"] != upload["artifactId"],
+             "invalid Flatpak inputs pins Git source upload identity")
+    return document
+
+
+def parse_input_pins(raw_text, lane, context, tools_lock):
+    """Parse and strictly validate one same-run lane inputs pins document.
+
+    The pins text is compact deterministic JSON with the exact lane field set,
+    the production ``PINS_KIND`` string, this protected run's identity, the
+    committed control tool lock and an exact outer upload identity.  Linux,
+    MSI and DMG handoff structure and member pins are validated through
+    :func:`_validate_handoff`; the Flatpak lane validates its own exact fields
+    and member set.  Lane semantics against measured release inputs stay in
+    the consuming lane code.  Returns ``(document, raw, sha256)``.
+    """
+    _require(lane in PINS_LANES, "invalid package input lane")
+    _require(type(tools_lock) is package_tools.ToolLock, "invalid tool lock")
+    _require(type(raw_text) is str and bool(raw_text),
+             f"missing trusted {lane} inputs pins")
+    raw = raw_text.encode("utf-8")
+    _require(0 < len(raw) <= MAX_HANDOFF_BYTES,
+             f"trusted {lane} inputs pins exceed their size limit")
+    document = intake._json(raw, f"trusted {lane} inputs pins")
+    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
+    _require(raw_text == canonical,
+             f"trusted {lane} inputs pins are not canonical compact JSON")
+    if lane == "flatpak":
+        keys = {
+            "schemaVersion", "kind", "lane", "run", "version",
+            "bindingSha256", "source", "sourceDateEpoch",
+            "toolLockSha256", "artifacts", "agent", "members",
+            "formats", "upload", "linux", "runtimeCheck", "gitSource",
+        }
+    else:
+        keys = {"schemaVersion", "kind", "lane", "run", "version",
+                "bindingSha256", "source", "sourceDateEpoch",
+                "toolLockSha256", "artifacts", "agent", "members",
+                "formats", "upload"}
+        if lane == "linux":
+            keys.add("stage")
+    _require(type(document) is dict and set(document) == keys,
+             f"invalid trusted {lane} inputs pins fields")
+    _require(type(document["schemaVersion"]) is int
+             and document["schemaVersion"] == 1
+             and type(document["kind"]) is str
+             and document["kind"] == PINS_KIND
+             and document["lane"] == lane,
+             f"trusted {lane} inputs pins identity is invalid")
+    upload = document["upload"]
+    _require(type(upload) is dict
+             and set(upload) == {"artifactName", "artifactId", "digest"}
+             and upload["artifactName"] == ARTIFACT_NAMES[lane]
+             and type(upload["artifactId"]) is int
+             and 0 < upload["artifactId"] < 10**20
+             and intake._matches(intake.SHA, upload["digest"]),
+             f"invalid trusted {lane} inputs upload identity")
+    run = document["run"]
+    _require(type(run) is dict
+             and set(run) == {"id", "attempt", "workflowSha"}
+             and type(run["id"]) is int and type(run["attempt"]) is int
+             and type(run["workflowSha"]) is str
+             and run["id"] == context["run_id"]
+             and run["attempt"] == context["attempt"]
+             and run["workflowSha"] == context["workflow_sha"],
+             f"trusted {lane} inputs pins name another run")
+    if lane == "flatpak":
+        _validate_flatpak_pins(document, tools_lock)
+    else:
+        handoff = {key: value for key, value in document.items()
+                   if key != "upload"}
+        handoff["artifactName"] = upload["artifactName"]
+        handoff["kind"] = PLACEHOLDER
+        _validate_handoff(handoff, lane)
+    _require(document["toolLockSha256"] == tools_lock.sha256,
+             f"trusted {lane} inputs pins name another tool lock")
+    return document, raw, intake._sha(raw)
+
+
+def verify_input_upload(reader, context, document, destination, *, now,
+                        min_lifetime):
+    """Measure one pinned outer inputs upload by ID and match every member.
+
+    The live listing record must uniquely match the pinned name, ID, digest
+    and run.  The archive is downloaded by ID with :func:`upload_limit` and
+    its exact inner members are streamed through
+    :func:`intake._measure_zip_entries` under :func:`member_limits` and matched
+    to the pinned member digests.  Returns the measured ``ArtifactPin``.
+    """
+    lane = document["lane"]
+    _require(lane in PINS_LANES, "invalid package input lane")
+    upload = document["upload"]
+    _require(type(upload) is dict
+             and set(upload) == {"artifactName", "artifactId", "digest"}
+             and upload["artifactName"] == ARTIFACT_NAMES[lane]
+             and type(upload["artifactId"]) is int
+             and 0 < upload["artifactId"] < 10**20
+             and intake._matches(intake.SHA, upload["digest"]),
+             f"invalid trusted {lane} inputs upload identity")
+    records = package_inputs._artifact_listing(reader, context["run_id"])
+    record = package_inputs._located_artifact(
+        records, upload["artifactName"], artifact_id=upload["artifactId"],
+        digest=upload["digest"], run_id=context["run_id"],
+        workflow_sha=context["workflow_sha"])
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    _, actual = package_inputs._download_checked(
+        reader, record, upload["artifactName"], upload_limit(lane),
+        destination, context, now=now, min_lifetime=min_lifetime)
+    limits = member_limits(lane)
+    _require(type(document["members"]) is dict
+             and set(document["members"]) == set(limits),
+             f"trusted {lane} inputs members differ from their pins")
+    measured = intake._measure_zip_entries(
+        destination, limits, label=f"trusted {lane} inputs outer archive")
+    _require(measured == document["members"],
+             f"trusted {lane} inputs outer members differ from their pins")
+    return package_inputs._artifact_pin(actual)
 
 
 def _lane(environ):

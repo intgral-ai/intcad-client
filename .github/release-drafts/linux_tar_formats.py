@@ -397,9 +397,10 @@ def produce_flatpak(stage, inventory, *, assets, pins, output, version, extra=No
 TOOLS = {"arch": ("zstd",), "flatpak": ("flatpak", "ostree", "metadata", EXTRA_MEMBER)}
 # What produce_flatpak takes as its tools; the extra tree is installed apart.
 FLATPAK_ASSETS = ("flatpak", "ostree", "metadata")
+INPUT_PINS_ENV = "FORMAT_INPUT_PINS"
 
 
-def _approval(kind, path, digest, env):
+def _approval(kind, path, digest, env, *, predicted_tarball_sha256=None):
     raw = intake._read_regular(path, 64 * 1024, "format approval")
     intake._require(intake._sha(raw) == digest, "format approval digest mismatch")
     approved = intake._json(raw, "format approval")
@@ -412,6 +413,9 @@ def _approval(kind, path, digest, env):
                     type(approved["tools"]) is dict and set(approved["tools"]) == set(TOOLS[kind]) and
                     all(intake._matches(intake.SHA, value) for value in approved["tools"].values()),
                     "approval is not bound to this format and tar")
+    if predicted_tarball_sha256 is not None:
+        intake._require(approved["tarballSha256"] == predicted_tarball_sha256,
+                        "approval tarball differs from the pinned prediction")
     if kind == "flatpak":
         intake._require(intake._matches(intake.SHA, approved["runtimeAbiSha256"]),
                         "missing Flatpak ABI approval")
@@ -419,31 +423,89 @@ def _approval(kind, path, digest, env):
     return approved
 
 
-def prepare_format(kind, env, work):
-    pin = intake._json(env["FORMAT_RUNTIME_PIN"].encode(), "format runtime pin")
-    fields = {"format", "runId", "runAttempt", "workflowSha", "bindingSha256",
-              "artifactId", "archiveSha256", "approvalSha256"}
+def prepare_format(kind, env, work, *, now=None):
+    import package_inputs
+    import package_inputs_workflow as inputs_workflow
+
+    intake._require(kind in TOOLS, "invalid tar packaging format")
     context = intake._current_context(env)
-    intake._require(type(pin) is dict and set(pin) == fields and pin["format"] == kind and
-                    pin["runId"] == context["run_id"] and pin["runAttempt"] == context["attempt"] and
-                    pin["workflowSha"] == context["workflow_sha"] and
-                    pin["bindingSha256"] == env["RELEASE_BINDING_SHA256"] and
-                    intake._positive(pin["artifactId"]) and
-                    all(intake._matches(intake.SHA, pin[key]) for key in ("archiveSha256", "approvalSha256")),
-                    "format runtime pin is not for this protected attempt")
+    lane = "linux" if kind == "arch" else "flatpak"
+    tools_lock = intake._load_tool_lock(env)
+    pins, pins_raw, pins_sha = inputs_workflow.parse_input_pins(
+        env.get(INPUT_PINS_ENV), lane, context, tools_lock)
+    binding = intake._environment_text(
+        env, "RELEASE_BINDING_SHA256", intake.SHA)
+    intake._require(pins["bindingSha256"] == binding,
+                    "format inputs pins binding differs from the release admission")
+    source = {
+        "revision": intake._environment_text(
+            env, "RELEASE_SOURCE_REVISION", intake.COMMIT),
+        "tree": intake._environment_text(
+            env, "RELEASE_SOURCE_TREE", intake.COMMIT),
+        "lockSha256": intake._environment_text(
+            env, "RELEASE_LOCK_SHA256", intake.SHA),
+    }
+    intake._require(pins["source"] == source,
+                    "format inputs pins source differs from the release admission")
+    if kind == "arch":
+        predicted = pins["stage"]["predictedTarball"]
+        record = pins["formats"]["arch"]
+    else:
+        predicted = pins["linux"]["stage"]["predictedTarball"]
+        record = pins["formats"]["flatpak"]
+    readback_sha = intake._environment_text(
+        env, "INTCAD_LINUX_TAR_TARBALL_SHA256", intake.SHA)
+    intake._require(predicted["sha256"] == readback_sha,
+                    "pinned predicted tarball differs from the verified tar readback")
     work.mkdir(mode=0o700)
+    reader = intake.transport.make_reader(
+        gh_path=env.get("INTCAD_LINUX_TAR_GH_PATH"),
+        token=env.get("FORMAT_ARTIFACT_TOKEN"),
+        allow_run_artifacts=True,
+        max_zip_bytes=inputs_workflow.upload_limit(lane),
+    )
+    sampled, min_lifetime = package_inputs._sampled_time(
+        now, package_inputs.MIN_LIFETIME)
+    upload = work / "inputs-upload.zip"
+    inputs_workflow.verify_input_upload(
+        reader, context, pins, upload, now=sampled,
+        min_lifetime=min_lifetime)
+    limits = inputs_workflow.member_limits(lane)
+    member = record["approvalMember"]
     archive = work / "kit.zip"
-    download(Reader(env["FORMAT_ARTIFACT_TOKEN"]), pin["artifactId"], f"intcad-{kind}-approval",
-             pin["archiveSha256"], archive)
+    intake._extract_outer_member(
+        upload, member, record["approvalArchiveSha256"], limits[member],
+        archive)
     members = intake._read_zip_entries(
         archive, {"approval.json": 64 * 1024} |
-        {name: 64 * 1024 if name == "metadata" else 128 * 1024 * 1024 for name in TOOLS[kind]})
-    approval = intake._write_input(work, "approval.json", members["approval.json"])
-    pins = _approval(kind, approval, pin["approvalSha256"], env)
+        {name: 64 * 1024 if name == "metadata" else 128 * 1024 * 1024
+         for name in TOOLS[kind]})
+    approval_path = intake._write_input(
+        work, "approval.json", members["approval.json"])
+    approval = _approval(
+        kind, approval_path, record["approvalSha256"], env,
+        predicted_tarball_sha256=predicted["sha256"])
+    if kind == "flatpak":
+        intake._require(
+            approval["tools"][EXTRA_MEMBER]
+            == pins["runtimeCheck"]["members"]["extra.tar"],
+            "Flatpak extra tree differs from the runtime check pin")
+        intake._require(
+            approval["runtimeAbiSha256"]
+            == pins["members"]["evidence-flatpak-runtimeAbi.json"]
+            == record["evidence"]["runtimeAbi"]["sha256"],
+            "Flatpak runtime ABI approval differs from the pins")
     for name in TOOLS[kind]:
-        intake._require(intake._sha(members[name]) == pins["tools"][name], "format tool digest mismatch")
-        intake._write_input(work, name, members[name])
-    intake._write_output(env, {"approval_sha256": pin["approvalSha256"]})
+        raw = members[name]
+        intake._require(intake._sha(raw) == approval["tools"][name],
+                        "format tool digest mismatch")
+        intake._write_input(work, name, raw)
+    if kind == "flatpak":
+        with tempfile.TemporaryDirectory(dir=work) as temporary:
+            install_extra_tree(
+                work / EXTRA_MEMBER, Path(temporary) / "extra",
+                approval["extraFiles"])
+    intake._write_output(env, {"approval_sha256": record["approvalSha256"]})
 
 
 def build_format(kind, env, work):

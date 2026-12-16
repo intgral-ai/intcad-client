@@ -26,6 +26,12 @@ The rules (design W, sections 3 and 4):
   ``workflow_call`` trigger.
 - ``cache_jobs``: the jobs that restore or save through a GitHub Actions
   cache: ``actions/cache``, ``rust-cache``, or a ``setup-*`` action's cache.
+- ``environment_jobs``: every job that declares an environment (one literal
+  name); no build or release caller job may declare one.
+- ``retired_approval_mentions``: workflows whose text mentions the retired
+  approval environment, an owner environment pin or the acceptance pin.
+- ``secret_reads``: the secret expressions each job reads (``secrets.NAME``
+  or ``secrets[...]``), so the sole admitted credential can be pinned.
 """
 
 from dataclasses import dataclass, field, replace
@@ -65,6 +71,24 @@ _CACHE = re.compile(r"(?:actions/cache|swatinem/rust-cache)(?:[/@]|$)", re.IGNOR
 _SETUP = re.compile(r"[A-Za-z0-9_.-]+/setup-([A-Za-z0-9_-]+)(?:[/@]|$)", re.IGNORECASE)
 _SIGNING_FILE = re.compile(
     r"(?:^|/)\.github/workflows/(verify-release-secrets|release-publish)\.ya?ml(?:@|$)")
+# Retired with the waiting-run approval environment (T8d).
+RETIRED_APPROVAL = re.compile(
+    r"intcad-linux-tarball-approval|INTCAD_RELEASE_ACCEPTANCE_PIN"
+    r"|[A-Za-z0-9_]*_ENVIRONMENT_PIN\b", re.IGNORECASE)
+# The release build and caller may reference only this admitted credential.
+SECRET_WORKFLOWS = frozenset({
+    "workflows/desktop-build.yml",
+    "workflows/desktop-release.yml",
+})
+SECRET_READ_ALLOWED = frozenset({
+    ("workflows/desktop-build.yml", "release_admission",
+     "secrets.PLATFORM_EVIDENCE_TOKEN"),
+    ("workflows/desktop-release.yml", "qualify",
+     "secrets.PLATFORM_EVIDENCE_TOKEN"),
+})
+_SECRET_PROPERTY = re.compile(
+    r"\s*(?:\.\s*(?P<dot>[A-Za-z_][A-Za-z0-9_]*)"
+    r"|\[\s*(?P<quote>['\"])(?P<bracket>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)\s*\])")
 
 
 class Refused(ValueError):
@@ -428,6 +452,208 @@ def signing_jobs(docs):
                                              or "workflow_call" in node.text):
                     doc.refuse(node, "a signing workflow can be called")
     return found
+
+
+def environment_jobs(docs):
+    """Return the (workflow, job) pairs that declare a literal environment."""
+    found = set()
+    for name, doc in docs.items():
+        for job in job_names(doc):
+            if _environment(doc, job) is not None:
+                found.add((name, job))
+    return found
+
+
+def retired_approval_mentions(texts):
+    """Return workflows whose text mentions a retired approval environment or pin."""
+    return {name for name, text in texts.items()
+            if RETIRED_APPROVAL.search(text) is not None}
+
+
+def _validate_expression_fragment(text, *, name, line):
+    """Validate the string parts of a bare (implicit-if) expression body."""
+    index, length = 0, len(text)
+    while index < length:
+        char = text[index]
+        if char == '"':
+            raise Refused(
+                f"{name}:{line}: double quotes are not valid in GitHub expressions")
+        if char == "'":
+            index += 1
+            while True:
+                if index >= length:
+                    raise Refused(
+                        f"{name}:{line}: unterminated GitHub expression string")
+                if text[index] == '"':
+                    raise Refused(
+                        f"{name}:{line}: double quotes are not valid in GitHub expressions")
+                if text[index] == "'":
+                    if index + 1 < length and text[index + 1] == "'":
+                        index += 2
+                        continue
+                    index += 1
+                    break
+                index += 1
+            continue
+        index += 1
+
+
+def _scan_expressions(text, *, name, line):
+    """Return each complete ${{ ... }} body, refusing malformed expressions.
+
+    GitHub expressions use single-quoted strings ('' escapes); double quotes
+    are refused. ``}}`` and ``${{`` inside a string never close or nest an
+    expression. An unterminated expression or string and a nested ``${{`` are
+    refused. A stray ``}}`` outside ``${{`` is ordinary text and is allowed.
+    """
+    bodies = []
+    index, length = 0, len(text)
+    while index < length:
+        start = text.find("${{", index)
+        if start == -1:
+            break
+        index = start + 3
+        body_start = index
+        closed = False
+        while index < length:
+            char = text[index]
+            if char == '"':
+                raise Refused(
+                    f"{name}:{line}: double quotes are not valid in GitHub expressions")
+            if char == "'":
+                index += 1
+                while True:
+                    if index >= length:
+                        raise Refused(
+                            f"{name}:{line}: unterminated GitHub expression string")
+                    if text[index] == '"':
+                        raise Refused(
+                            f"{name}:{line}: double quotes are not valid in GitHub expressions")
+                    if text[index] == "'":
+                        if index + 1 < length and text[index + 1] == "'":
+                            index += 2
+                            continue
+                        index += 1
+                        break
+                    index += 1
+                continue
+            if text.startswith("${{", index):
+                raise Refused(f"{name}:{line}: nested ${{{{ inside GitHub expression")
+            if char == "}" and index + 1 < length and text[index + 1] == "}":
+                bodies.append(text[body_start:index])
+                index += 2
+                closed = True
+                break
+            index += 1
+        if not closed:
+            raise Refused(f"{name}:{line}: unterminated GitHub expression")
+    return bodies
+
+
+def _expressions(name, node):
+    """Yield each GitHub expression in a node; an if condition may omit ${{ }}."""
+    text = node.text
+    if not text:
+        return
+    bodies = _scan_expressions(text, name=name, line=node.line)
+    if bodies:
+        yield from bodies
+    elif node.path and node.path[-1] == "if":
+        _validate_expression_fragment(text, name=name, line=node.line)
+        yield text
+
+
+def _secret_context_refs(expression):
+    """Return canonical secrets-context references in one expression body.
+
+    Context names are case-insensitive and GitHub allows whitespace around the
+    property access. A whole-context reference (for example toJSON(secrets))
+    has no property and is reported as ``secrets``.
+    """
+    refs = set()
+    index, length = 0, len(expression)
+    while index < length:
+        char = expression[index]
+        if char in ("'", '"'):
+            quote = char
+            index += 1
+            while index < length:
+                if expression[index] == quote:
+                    if (quote == "'" and index + 1 < length
+                            and expression[index + 1] == "'"):
+                        index += 2
+                        continue
+                    index += 1
+                    break
+                if (quote == '"' and expression[index] == "\\"
+                        and index + 1 < length):
+                    index += 2
+                    continue
+                index += 1
+            continue
+        if char.isalpha() or char == "_":
+            start = index
+            while (index < length
+                   and (expression[index].isalnum() or expression[index] == "_")):
+                index += 1
+            word = expression[start:index]
+            before = expression[:start].rstrip()
+            previous = before[-1] if before else ""
+            if word.lower() == "secrets" and previous != ".":
+                match = _SECRET_PROPERTY.match(expression, index)
+                if match is None:
+                    refs.add("secrets")
+                else:
+                    prop = match.group("dot") or match.group("bracket")
+                    refs.add("secrets." + prop.upper())
+                    index = match.end()
+            continue
+        index += 1
+    return refs
+
+
+def secret_reads(docs):
+    """Map each (workflow, job) location to its canonical secrets references.
+
+    ``job`` is None for a workflow-level location such as top-level ``env``.
+    Every GitHub expression location is read: workflow/job/step env, if, with,
+    run and the caller's secrets mapping. Context lookup is case-insensitive
+    and tolerates whitespace around property access.
+    """
+    found = {}
+    for name, doc in docs.items():
+        for node in doc.nodes:
+            job = (node.path[1]
+                   if node.path[:1] == ("jobs",) and len(node.path) > 1
+                   else None)
+            for expression in _expressions(name, node):
+                refs = _secret_context_refs(expression)
+                if refs:
+                    found.setdefault((name, job), set()).update(refs)
+    return found
+
+
+def unclassified_secret_reads(docs):
+    """Return (workflow, job, reference) entries outside the admitted allowlist."""
+    return {
+        (name, job, ref)
+        for (name, job), refs in secret_reads(docs).items()
+        if name in SECRET_WORKFLOWS
+        for ref in refs
+        if (name, job, ref) not in SECRET_READ_ALLOWED
+    }
+
+
+def check_secret_reads(docs):
+    """Refuse any unclassified secrets-context reference in release workflows."""
+    violations = sorted(
+        unclassified_secret_reads(docs),
+        key=lambda item: (item[0], "" if item[1] is None else item[1], item[2]))
+    if violations:
+        raise Refused("unclassified secrets context reference: " + ", ".join(
+            f"{name}:{job if job is not None else '<workflow>'}:{ref}"
+            for name, job, ref in violations))
+    return secret_reads(docs)
 
 
 def cache_jobs(docs):

@@ -22,8 +22,8 @@ the independently measured DLL bytes in the verified tree. The Windows
 runtime plan is read only from an admitted candidate export that was re-hashed
 by ``read_candidate``.
 
-No candidate code is executed, nothing is uploaded or approved, and the
-waiting-run ``load_release`` path is untouched.
+No candidate code is executed, nothing is uploaded or approved, and no
+approval environment or waiting run is involved.
 """
 
 from dataclasses import dataclass

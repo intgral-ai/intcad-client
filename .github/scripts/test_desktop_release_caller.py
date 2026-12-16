@@ -347,25 +347,216 @@ class ProtectedBuildGateTests(unittest.TestCase):
     def setUp(self):
         self.text, self.top, self.jobs = split_workflow(BUILD)
 
-    def test_only_release_readiness_waits_for_all_eight_packages(self):
-        formats = {"windows_msi", "macos_dmg", "linux_deb", "linux_rpm",
-                   "linux_appimage", "linux_tar", "linux_arch", "linux_flatpak"}
-        gate = self.jobs["release_readiness"]
-        self.assertEqual(set(needs(gate)), formats | {"linux_tar_policy", "release_admission"})
-        self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", gate)
-        self.assertIn("INTCAD_RELEASE_ACCEPTANCE_PIN", gate)
-        self.assertIn("active_release_aggregate.py", gate)
-        self.assertNotIn("upload-artifact", gate)
-        for name in formats:
-            self.assertFalse(set(needs(self.jobs[name])) & formats)
+    MSI_GATE = (
+        "needs.linux_tar_policy.result == 'success'",
+        "needs.linux_tar_policy.outputs.enabled == 'true'",
+        "needs.release_admission.result == 'success'",
+        "needs.release_admission.outputs.approved == 'true'",
+        "needs.release_admission.outputs.run_id == github.run_id",
+        "needs.release_admission.outputs.run_attempt == github.run_attempt",
+        "needs.release_admission.outputs.workflow_sha == github.workflow_sha",
+        "needs.release_admission.outputs.source_date_epoch != ''",
+        "needs.windows.result == 'success'",
+        "needs.windows.outputs.package_payload_id != ''",
+        "needs.windows.outputs.package_binary_pins != ''",
+        "needs.inputs_windows.result == 'success'",
+        "needs.inputs_windows.outputs.pins != ''",
+    )
+
+    def test_windows_msi_consumes_inputs_windows_without_environment_or_secrets(self):
+        job = self.jobs["windows_msi"]
+        self.assertEqual(gate_value(self.jobs, "windows_msi"),
+                         " && ".join(self.MSI_GATE))
+        for forbidden in (
+            "environment:", "NATIVE_PIN_NAME", "NATIVE_APPROVAL_PIN",
+            "secrets.", "secrets[", "toJSON(needs)", "RUNTIME_PIN",
+            "INTCAD_MSI_ENVIRONMENT_PIN",
+        ):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, job)
+        self.assertEqual(job.count("needs.inputs_windows.outputs.pins"), 2)
+        for line in job.splitlines():
+            if "needs.inputs_windows.outputs.pins" in line:
+                self.assertTrue(
+                    re.fullmatch(
+                        r"\s+NATIVE_INPUT_PINS: "
+                        r"\$\{\{ needs\.inputs_windows\.outputs\.pins \}\}",
+                        line)
+                    or re.fullmatch(
+                        r"\s+needs\.inputs_windows\.outputs\.pins != ''(?: &&)?",
+                        line),
+                    line,
+                )
+        prepare = step_block(job, "prepare")
+        self.assertIn(
+            "          NATIVE_INPUT_PINS: "
+            "${{ needs.inputs_windows.outputs.pins }}", prepare)
+        self.assertEqual(prepare.count("needs.inputs_windows.outputs.pins"), 1)
+        self.assertNotIn(
+            "needs.inputs_windows.outputs.pins",
+            prepare.split("        run:", 1)[1])
+        self.assertIn(
+            "          NATIVE_ARTIFACT_TOKEN: ${{ github.token }}", prepare)
+        self.assertNotIn("INTCAD_LINUX_TAR_INPUT_PINS", job)
+        readback = step_block(job, "readback")
+        self.assertIn(
+            "          NATIVE_ARTIFACT_TOKEN: ${{ github.token }}", readback)
+        for step_id in ("stage", "upload"):
+            self.assertNotIn("github.token", step_block(job, step_id))
+        self.assertEqual(job.count("github.token"), 2)
+        self.assertIn("inputs_windows", needs(job))
+
+    def test_every_windows_job_control_checkout_disables_line_end_conversion(self):
+        import release_workflow_rules as rules
+
+        doc = rules.load({
+            "workflows/desktop-build.yml": BUILD.read_text(encoding="utf-8"),
+        })["workflows/desktop-build.yml"]
+        windows = []
+        for job in rules.job_names(doc):
+            runs_on = doc.get(("jobs", job, "runs-on"))
+            if runs_on is None or not runs_on.text.startswith("windows-"):
+                continue
+            windows.append(job)
+            control = [
+                step for step in rules.steps(doc, job)
+                if (doc.get(step + ("with", "path")) is not None
+                    and doc.get(step + ("with", "path")).text == "control")
+            ]
+            self.assertEqual(len(control), 1, job)
+            env = control[0] + ("env",)
+            values = {key: doc.get(env + (key,)).text
+                      for key in doc.children(env)}
+            self.assertEqual(values, {
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "core.autocrlf",
+                "GIT_CONFIG_VALUE_0": "false",
+            }, job)
+        self.assertEqual(set(windows),
+                         {"windows", "agent_windows_smoke", "windows_msi"})
+
+    DMG_GATE = (
+        "needs.linux_tar_policy.result == 'success'",
+        "needs.linux_tar_policy.outputs.enabled == 'true'",
+        "needs.release_admission.result == 'success'",
+        "needs.release_admission.outputs.approved == 'true'",
+        "needs.release_admission.outputs.run_id == github.run_id",
+        "needs.release_admission.outputs.run_attempt == github.run_attempt",
+        "needs.release_admission.outputs.workflow_sha == github.workflow_sha",
+        "needs.release_admission.outputs.source_date_epoch != ''",
+        "needs.macos.result == 'success'",
+        "needs.macos.outputs.package_payload_id != ''",
+        "needs.macos.outputs.package_binary_pins != ''",
+        "needs.inputs_macos.result == 'success'",
+        "needs.inputs_macos.outputs.pins != ''",
+        "needs.agent_macos.result == 'success'",
+        "needs.agent_macos_smoke.result == 'success'",
+    )
+
+    def test_macos_dmg_consumes_inputs_macos_agents_and_pins(self):
+        job = self.jobs["macos_dmg"]
+        self.assertEqual(needs(job), [
+            "linux_tar_policy", "release_admission", "macos",
+            "inputs_macos", "agent_macos", "agent_macos_smoke", "admit",
+        ])
+        self.assertEqual(gate_value(self.jobs, "macos_dmg"),
+                         " && ".join(self.DMG_GATE))
+        for forbidden in (
+            "environment:", "NATIVE_PIN_NAME", "NATIVE_APPROVAL_PIN",
+            "secrets.", "secrets[", "toJSON(needs)", "RUNTIME_PIN",
+            "INTCAD_DMG_ENVIRONMENT_PIN",
+        ):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, job)
+        self.assertEqual(job.count("needs.inputs_macos.outputs.pins"), 2)
+        for line in job.splitlines():
+            if "needs.inputs_macos.outputs.pins" in line:
+                self.assertTrue(
+                    re.fullmatch(
+                        r"\s+NATIVE_INPUT_PINS: "
+                        r"\$\{\{ needs\.inputs_macos\.outputs\.pins \}\}",
+                        line)
+                    or re.fullmatch(
+                        r"\s+needs\.inputs_macos\.outputs\.pins != ''(?: &&)?",
+                        line),
+                    line,
+                )
+        prepare = step_block(job, "prepare")
+        self.assertIn(
+            "          NATIVE_INPUT_PINS: "
+            "${{ needs.inputs_macos.outputs.pins }}", prepare)
+        self.assertEqual(prepare.count("needs.inputs_macos.outputs.pins"), 1)
+        self.assertNotIn(
+            "needs.inputs_macos.outputs.pins",
+            prepare.split("        run:", 1)[1])
+        self.assertIn("python3 -B control/.github/release-drafts/"
+                      "native_package_workflow.py dmg prepare", prepare)
+        self.assertIn(
+            "          NATIVE_ARTIFACT_TOKEN: ${{ github.token }}", prepare)
+        self.assertIn("      - *native-source\n", job)
+        for line in (
+            "          ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}",
+            "          ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}",
+            "          ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}",
+            "          NATIVE_PACKAGE_PAYLOAD_ID: ${{ needs.macos.outputs.package_payload_id }}",
+            "          NATIVE_RECEIPT_ARTIFACT_ID: ${{ needs.macos.outputs.receipt_artifact_id }}",
+            "          AGENT_ARTIFACT_ID: ${{ needs.agent_macos.outputs.artifact_id }}",
+            "          SMOKE_ARTIFACT_ID: ${{ needs.agent_macos_smoke.outputs.artifact_id }}",
+        ):
+            self.assertIn(line, prepare)
+        readback = step_block(job, "readback")
+        self.assertIn(
+            "          NATIVE_ARTIFACT_TOKEN: ${{ github.token }}", readback)
+        for step_id in ("stage", "upload"):
+            self.assertNotIn("github.token", step_block(job, step_id))
+        self.assertEqual(job.count("github.token"), 2)
+
+    def test_no_job_declares_environment_or_uses_a_secret_index(self):
+        import release_workflow_rules as rules
+
+        doc = rules.load({
+            "workflows/desktop-build.yml": BUILD.read_text(encoding="utf-8"),
+        })["workflows/desktop-build.yml"]
+        with_environment = [
+            job for job in rules.job_names(doc)
+            if doc.get(("jobs", job, "environment")) is not None
+        ]
+        self.assertEqual(with_environment, [])
+        self.assertEqual(BUILD.read_text(encoding="utf-8").count("secrets["), 0)
+        for job, body in self.jobs.items():
+            with self.subTest(job=job):
+                self.assertNotIn("secrets[", body)
+                if job == "release_admission":
+                    self.assertIn(
+                        "PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}",
+                        body)
+                    self.assertEqual(body.count("secrets."), 1)
+                else:
+                    self.assertNotIn("secrets.", body)
+        for retired in ("intcad-linux-tarball-approval",
+                        "INTCAD_RELEASE_ACCEPTANCE_PIN",
+                        "_ENVIRONMENT_PIN", "release_readiness"):
+            with self.subTest(retired=retired):
+                self.assertNotIn(retired, BUILD.read_text(encoding="utf-8"))
 
     def test_native_installer_jobs_only_wait_for_their_own_build(self):
-        for name, build, kind in (("windows_msi", "windows", "msi"), ("macos_dmg", "macos", "dmg")):
+        for name, build, kind, dependencies in (
+                ("windows_msi", "windows", "msi",
+                 ["linux_tar_policy", "release_admission", "windows",
+                  "inputs_windows"]),
+                ("macos_dmg", "macos", "dmg",
+                 ["linux_tar_policy", "release_admission", "macos",
+                  "inputs_macos", "agent_macos", "agent_macos_smoke",
+                  "admit"])):
             job = self.jobs[name]
-            self.assertEqual(needs(job), ["linux_tar_policy", "release_admission", build])
+            self.assertEqual(needs(job), dependencies)
             self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", gate_value(self.jobs, name))
             self.assertIn(f"PAYLOAD_ID: ${{{{ needs.{build}.outputs.package_payload_id }}}}", job)
-            self.assertIn(f"NATIVE_PIN_NAME: INTCAD_{kind.upper()}_ENVIRONMENT_PIN", job)
+            self.assertNotIn("NATIVE_PIN_NAME", job)
+            self.assertNotIn("NATIVE_APPROVAL_PIN", job)
+            self.assertNotIn("environment:", job)
+            for forbidden in ("secrets.", "secrets["):
+                self.assertNotIn(forbidden, job)
             self.assertIn(f"native_package_workflow.py {kind} readback", job)
             self.assertNotIn("github.token", step_block(job, "stage"))
             self.assertNotIn("cargo", job)

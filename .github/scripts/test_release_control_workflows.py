@@ -79,6 +79,47 @@ class RepositoryTests(unittest.TestCase):
                          "release runs build cold; list a non-release exception in CACHE_JOBS")
         self.assertEqual(rules.CACHE_JOBS, frozenset(), "an exception must not name a release job")
 
+    def test_release_build_and_caller_declare_no_environment(self):
+        declared = rules.environment_jobs(self.docs)
+        for workflow in ("workflows/desktop-build.yml",
+                         "workflows/desktop-release.yml"):
+            with self.subTest(workflow=workflow):
+                self.assertEqual(
+                    {job for name, job in declared if name == workflow}, set())
+        self.assertEqual(
+            {name for name, _ in declared} - {
+                "workflows/verify-release-secrets.yml",
+                "workflows/release-publish.yml",
+            }, set())
+
+    def test_no_workflow_mentions_the_retired_approval_gate(self):
+        self.assertEqual(rules.retired_approval_mentions(self.texts), set())
+
+    def test_signing_allowlist_is_exactly_the_two_design_pairs(self):
+        self.assertEqual(rules.SIGNING_JOBS, frozenset({
+            (VERIFY, "verify"),
+            ("workflows/release-publish.yml", "publish"),
+        }))
+        self.assertLessEqual(rules.signing_jobs(self.docs), rules.SIGNING_JOBS)
+
+    def test_desktop_build_and_caller_read_only_the_admitted_platform_secret(self):
+        rules.check_secret_reads(self.docs)
+        reads = rules.secret_reads(self.docs)
+        build = "workflows/desktop-build.yml"
+        caller = "workflows/desktop-release.yml"
+        self.assertEqual(
+            reads[build, "release_admission"],
+            {"secrets.PLATFORM_EVIDENCE_TOKEN"})
+        self.assertEqual(
+            reads[caller, "qualify"],
+            {"secrets.PLATFORM_EVIDENCE_TOKEN"})
+        self.assertEqual(
+            {name for name, _ in reads if name in (build, caller)},
+            {build, caller})
+        self.assertEqual(rules.unclassified_secret_reads(self.docs), set())
+        self.assertNotIn("secrets[", self.texts[build])
+        self.assertNotIn("secrets[", self.texts[caller])
+
 
 class SigningRuleTests(unittest.TestCase):
     def assert_refused(self, texts):
@@ -175,6 +216,313 @@ class SigningRuleTests(unittest.TestCase):
     def test_unlisted_signing_job_is_reported_not_hidden(self):
         found = signing({PROBE: workflow(job("runs-on: x\nenvironment: release-signing"))})
         self.assertFalse(found <= rules.SIGNING_JOBS)
+
+    def test_environment_jobs_are_read_for_every_job(self):
+        text = workflow(
+            job("runs-on: x\nenvironment: build-env", name="first"),
+            job("runs-on: x\nsteps:\n  - run: true", name="second"))
+        self.assertEqual(rules.environment_jobs(rules.load({PROBE: text})),
+                         {(PROBE, "first")})
+
+    def test_retired_approval_mentions_are_found_case_insensitively(self):
+        for text in (
+            workflow(job("runs-on: x\nenvironment: intcad-linux-tarball-approval")),
+            workflow(job("runs-on: x\nenvironment: INTCAD-LINUX-TARBALL-APPROVAL")),
+            workflow(job("runs-on: x\nsteps:\n  - run: echo Intcad-Linux-Tarball-Approval")),
+            workflow(job("runs-on: x\nenv:\n  PIN: INTCAD_MSI_ENVIRONMENT_PIN")),
+            workflow(job("runs-on: x\nenv:\n  PIN: intcad_msi_environment_pin")),
+            workflow(job("runs-on: x\nsteps:\n  - run: echo INTCAD_RELEASE_ACCEPTANCE_PIN")),
+            workflow(job("runs-on: x\nsteps:\n  - run: echo intcad_release_acceptance_pin")),
+            # intcad-linux-tarball-approval\n
+            "# Intcad-Linux-Tarball-Approval\n" + workflow(job("runs-on: x")),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(rules.retired_approval_mentions({PROBE: text}),
+                                 {PROBE})
+
+    def test_secret_reads_are_found_in_every_expression_position(self):
+        text = workflow(
+            job(
+                "runs-on: x\n"
+                "env:\n"
+                "  TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}\n"
+                "steps:\n"
+                "  - run: true\n"
+                "    env:\n"
+                "      OTHER: ${{ secrets[env.NAME] }}",
+                name="other"),
+            top="env:\n  TOP: ${{ secrets.TOP_TOKEN }}\n")
+        self.assertEqual(rules.secret_reads(rules.load({PROBE: text})),
+                         {(PROBE, "other"): {
+                             "secrets.PLATFORM_EVIDENCE_TOKEN",
+                             "secrets"},
+                          (PROBE, None): {"secrets.TOP_TOKEN"}})
+
+
+class SecretRuleTests(unittest.TestCase):
+    BUILD = "workflows/desktop-build.yml"
+    CALLER = "workflows/desktop-release.yml"
+
+    def assert_refused(self, workflow_name, text):
+        with self.assertRaises(Refused):
+            rules.check_secret_reads(rules.load({workflow_name: text}))
+
+    def test_any_secrets_context_reference_outside_the_allowlist_is_refused(self):
+        bad_expressions = {
+            "uppercase": "${{ SECRETS.PLATFORM_EVIDENCE_TOKEN }}",
+            "mixed case": "${{ SeCrEtS.OTHER_TOKEN }}",
+            "spaced dot": "${{ SECRETS . OTHER_TOKEN }}",
+            "spaced brackets": "${{ secrets [ 'PLATFORM_EVIDENCE_TOKEN' ] }}",
+            "whole context": "${{ toJSON(secrets) }}",
+            "function argument": "${{ format('{0}', secrets) }}",
+            "bare context": "${{ secrets }}",
+            "dynamic index": "${{ secrets[env.SECRET_NAME] }}",
+        }
+        for label, expression in bad_expressions.items():
+            with self.subTest(form=label):
+                text = workflow(job(
+                    "runs-on: x\n"
+                    "env:\n"
+                    f"  TOKEN: {expression}\n"
+                    "steps:\n"
+                    "  - run: true",
+                    name="other"))
+                reads = rules.secret_reads(rules.load({self.BUILD: text}))
+                self.assertEqual(
+                    reads, {(self.BUILD, "other"): self.expected_ref(label)})
+                self.assert_refused(self.BUILD, text)
+
+    def test_expression_strings_may_contain_braces_without_hiding_secrets(self):
+        for expression in (
+                "${{ format('}}', secrets.OTHER) }}",
+                "${{ '}}' && secrets.OTHER }}",
+                "${{ format('${{ }}', secrets.OTHER) }}",
+                "${{ 'it''s }} ok' && secrets.OTHER }}"):
+            with self.subTest(expression=expression):
+                text = workflow(job(
+                    "runs-on: x\nenv:\n  TOKEN: " + expression))
+                reads = rules.secret_reads(rules.load({self.BUILD: text}))
+                self.assertIn((self.BUILD, "other"), reads)
+                self.assertIn("secrets.OTHER", reads[(self.BUILD, "other")])
+                self.assert_refused(self.BUILD, text)
+
+    def test_malformed_expressions_and_strings_are_refused_not_skipped(self):
+        for label, value in {
+            "unclosed expression": "${{ secrets.OTHER",
+            "unclosed single string": "${{ 'unclosed }}",
+            "unclosed double string": '${{ "unclosed }}',
+            "nested open": "${{ format(${{ secrets.OTHER) }}",
+        }.items():
+            with self.subTest(form=label):
+                text = workflow(job(
+                    "runs-on: x\nenv:\n  TOKEN: " + value))
+                with self.assertRaises(Refused):
+                    rules.secret_reads(rules.load({self.BUILD: text}))
+                with self.assertRaises(Refused):
+                    rules.check_secret_reads(rules.load({self.BUILD: text}))
+
+    def test_whitespace_property_access_is_not_misread_as_secrets_context(self):
+        for expression in (
+                "${{ github . secrets }}",
+                "${{ github . SECRETS }}",
+                "${{ steps.x.outputs . secrets }}",
+                "${{ github.secrets }}",
+                "${{ toJSON(github . secrets) }}"):
+            with self.subTest(expression=expression):
+                text = workflow(job(
+                    "runs-on: x\nenv:\n  TOKEN: " + expression))
+                docs = rules.load({self.BUILD: text})
+                self.assertEqual(rules.secret_reads(docs), {})
+                rules.check_secret_reads(docs)
+        # A real secrets context in the same job is still refused.
+        text = workflow(job(
+            "runs-on: x\nenv:\n"
+            "  SAFE: ${{ github . secrets }}\n"
+            "  TOKEN: ${{ secrets.OTHER }}"))
+        self.assert_refused(self.BUILD, text)
+
+    def test_workflow_and_job_violations_sort_and_report_deterministically(self):
+        text = workflow(
+            job("runs-on: x\nenv:\n  TOKEN: ${{ secrets.JOB }}",
+                name="other"),
+            top="env:\n  TOKEN: ${{ secrets.TOP }}\n")
+        docs = rules.load({self.BUILD: text})
+        messages = []
+        for _ in range(2):
+            with self.assertRaises(Refused) as caught:
+                rules.check_secret_reads(docs)
+            messages.append(str(caught.exception))
+        self.assertEqual(messages[0], messages[1])
+        self.assertIn("secrets.TOP", messages[0])
+        self.assertIn("secrets.JOB", messages[0])
+        self.assertIn("<workflow>", messages[0])
+
+    def test_double_quotes_inside_expressions_are_refused(self):
+        for label, value in {
+            "double quoted literal": '${{ "OTHER" }}',
+            "double quoted bracket index": '${{ secrets["OTHER"] }}',
+            "double quote in function": '${{ format("x") }}',
+            "double quote inside single string": "${{ 'a\"b' }}",
+        }.items():
+            with self.subTest(form=label):
+                text = workflow(job(
+                    "runs-on: x\nenv:\n  TOKEN: " + value))
+                for rule in (rules.secret_reads, rules.check_secret_reads):
+                    with self.assertRaises(Refused):
+                        rule(rules.load({self.BUILD: text}))
+        for label, condition in {
+            "implicit if bracket": 'secrets["OTHER"]',
+            "implicit if literal": '"OTHER" == github.ref',
+        }.items():
+            with self.subTest(form=label):
+                text = workflow(job("runs-on: x\nif: " + condition))
+                with self.assertRaises(Refused):
+                    rules.secret_reads(rules.load({self.BUILD: text}))
+
+    def test_yaml_outer_double_quotes_are_not_expression_double_quotes(self):
+        text = workflow(job(
+            "runs-on: x\n"
+            "if: \"${{ github.event_name == 'push' }}\"\n"
+            "env:\n"
+            '  SAFE: "${{ github.sha }}"\n'
+            "steps:\n"
+            "  - run: true"))
+        docs = rules.load({self.BUILD: text})
+        self.assertEqual(rules.secret_reads(docs), {})
+        rules.check_secret_reads(docs)
+        allowed = workflow(job(
+            "runs-on: x\nenv:\n"
+            '  TOKEN: "${{ secrets.PLATFORM_EVIDENCE_TOKEN }}"',
+            name="release_admission"))
+        docs = rules.load({self.BUILD: allowed})
+        rules.check_secret_reads(docs)
+        self.assertEqual(
+            rules.secret_reads(docs),
+            {(self.BUILD, "release_admission"):
+                {"secrets.PLATFORM_EVIDENCE_TOKEN"}})
+
+    def test_stray_closing_braces_outside_expressions_are_allowed(self):
+        text = workflow(job(
+            "runs-on: x\n"
+            "steps:\n"
+            "  - run: echo '}}' && printf '{{}}'\n"
+            "    name: plain }} text\n"))
+        docs = rules.load({self.BUILD: text})
+        self.assertEqual(rules.secret_reads(docs), {})
+        rules.check_secret_reads(docs)
+
+    def test_expression_single_quote_boundaries_are_valid_and_closed(self):
+        for expression in (
+                "${{ '}}' }}",
+                "${{ '${{' }}",
+                "${{ 'it''s }}' }}"):
+            with self.subTest(expression=expression):
+                text = workflow(job(
+                    "runs-on: x\nenv:\n  TOKEN: " + expression))
+                docs = rules.load({self.BUILD: text})
+                self.assertEqual(rules.secret_reads(docs), {})
+                rules.check_secret_reads(docs)
+
+    def expected_ref(self, label):
+        return {
+            "uppercase": {"secrets.PLATFORM_EVIDENCE_TOKEN"},
+            "mixed case": {"secrets.OTHER_TOKEN"},
+            "spaced dot": {"secrets.OTHER_TOKEN"},
+            "spaced brackets": {"secrets.PLATFORM_EVIDENCE_TOKEN"},
+            "whole context": {"secrets"},
+            "function argument": {"secrets"},
+            "bare context": {"secrets"},
+            "dynamic index": {"secrets"},
+        }[label]
+
+    def test_secret_context_is_refused_in_all_job_and_workflow_levels(self):
+        cases = {
+            "top level env": (workflow(
+                job("runs-on: x"),
+                top="env:\n  TOKEN: ${{ secrets.TOP }}\n"), None),
+            "job if": (workflow(job(
+                "runs-on: x\nif: ${{ secrets.CONDITION }}")), "other"),
+            "step with": (workflow(job(
+                "runs-on: x\nsteps:\n"
+                "  - uses: actions/checkout@v4\n"
+                "    with:\n"
+                "      token: ${{ SECRETS . WITH_TOKEN }}")), "other"),
+            "step if": (workflow(job(
+                "runs-on: x\nsteps:\n"
+                "  - run: true\n"
+                "    if: ${{ secrets.STEP_CONDITION }}")), "other"),
+            "job if implicit": (workflow(job(
+                "runs-on: x\nif: secrets.CONDITION")), "other"),
+            "step run": (workflow(job(
+                "runs-on: x\nsteps:\n"
+                "  - run: echo ${{ toJSON(secrets) }}")), "other"),
+            "job env": (workflow(job(
+                "runs-on: x\nenv:\n  TOKEN: ${{ secrets.JOB_TOKEN }}")), "other"),
+            "step env": (workflow(job(
+                "runs-on: x\nsteps:\n"
+                "  - run: true\n"
+                "    env:\n"
+                "      TOKEN: ${{ secrets.STEP_TOKEN }}")), "other"),
+        }
+        for workflow_name in (self.BUILD, self.CALLER):
+            for label, (text, job_name) in cases.items():
+                with self.subTest(workflow=workflow_name, position=label):
+                    reads = rules.secret_reads(
+                        rules.load({workflow_name: text}))
+                    self.assertIn((workflow_name, job_name), reads)
+                    self.assert_refused(workflow_name, text)
+                    self.assertTrue(rules.unclassified_secret_reads(
+                        rules.load({workflow_name: text})))
+
+    def test_only_the_admitted_reads_pass_case_and_whitespace_insensitively(self):
+        for expression in (
+                "${{ secrets.PLATFORM_EVIDENCE_TOKEN }}",
+                "${{ SECRETS.platform_evidence_token }}",
+                "${{ SeCrEtS . PLATFORM_EVIDENCE_TOKEN }}",
+                "${{ secrets [ 'PLATFORM_EVIDENCE_TOKEN' ] }}"):
+            with self.subTest(expression=expression):
+                build_text = workflow(job(
+                    "runs-on: x\nsteps:\n"
+                    "  - uses: actions/checkout@v4\n"
+                    "    with:\n"
+                    f"      token: {expression}", name="release_admission"))
+                caller_text = workflow(job(
+                    "runs-on: x\nuses: ./.github/workflows/desktop-build.yml\n"
+                    "secrets:\n"
+                    f"  PLATFORM_EVIDENCE_TOKEN: {expression}", name="qualify"))
+                docs = rules.load({self.BUILD: build_text,
+                                   self.CALLER: caller_text})
+                rules.check_secret_reads(docs)
+                self.assertEqual(rules.unclassified_secret_reads(docs), set())
+                self.assertEqual(rules.secret_reads(docs), {
+                    (self.BUILD, "release_admission"):
+                        {"secrets.PLATFORM_EVIDENCE_TOKEN"},
+                    (self.CALLER, "qualify"):
+                        {"secrets.PLATFORM_EVIDENCE_TOKEN"},
+                })
+
+    def test_caller_side_secret_reference_must_be_the_same_credential(self):
+        for name, expression in (
+                ("wrong secret", "${{ secrets.OTHER_TOKEN }}"),
+                ("whole context", "${{ toJSON(secrets) }}"),
+                ("wrong job", None)):
+            with self.subTest(case=name):
+                if expression is None:
+                    text = workflow(
+                        job("runs-on: x\nuses: ./.github/workflows/"
+                            "desktop-build.yml\nsecrets:\n"
+                            "  PLATFORM_EVIDENCE_TOKEN: "
+                            "${{ secrets.PLATFORM_EVIDENCE_TOKEN }}",
+                            name="qualify"),
+                        job("runs-on: x\nenv:\n"
+                            "  TOKEN: ${{ secrets.OTHER }}", name="other"))
+                else:
+                    text = workflow(job(
+                        "runs-on: x\nuses: ./.github/workflows/"
+                        "desktop-build.yml\nsecrets:\n"
+                        f"  PLATFORM_EVIDENCE_TOKEN: {expression}",
+                        name="qualify"))
+                self.assert_refused(self.CALLER, text)
 
 
 class CacheRuleTests(unittest.TestCase):
