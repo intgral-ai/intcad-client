@@ -41,8 +41,18 @@ const MAX_KEY_BYTES: usize = 200;
 // expansion. The index is split over `credentials/index/chunk/<n>` entries with a small
 // `credentials/index/head` commit marker written last.
 const MAX_INDEX_CHUNK_BYTES: usize = 900;
-const MAX_INDEX_CHUNKS: usize = MAX_TRACKED_KEYS;
 const MAX_INDEX_BYTES: usize = MAX_TRACKED_KEYS * (MAX_KEY_BYTES + 1);
+// A non-final chunk is filled greedily: adding one more key (at most MAX_KEY_BYTES plus one
+// separator) would exceed MAX_INDEX_CHUNK_BYTES, so it holds at least
+// MAX_INDEX_CHUNK_BYTES - MAX_KEY_BYTES = 700 bytes. With a non-empty final chunk and one
+// separator between chunks, the joined content is at least 701*(chunks-1)+1 bytes, which bounds
+// the chunk count at 1175 for the index size cap.
+const MIN_FULL_INDEX_CHUNK_BYTES: usize = MAX_INDEX_CHUNK_BYTES - MAX_KEY_BYTES;
+const MAX_INDEX_CHUNKS: usize = (MAX_INDEX_BYTES - 1) / (MIN_FULL_INDEX_CHUNK_BYTES + 1) + 1;
+// Cleanup scans committed slots and then probes this many consecutive absent slots beyond the
+// last known slot (or beyond slot 0 when the head is unreadable); stale tail chunks are deleted
+// from the highest slot down so they stay contiguous above the committed count.
+const CLEANUP_ABSENT_SLOT_RUN: usize = 16;
 const MAX_LEGACY_INDEX_BYTES: usize = 64 * 1024;
 const INDEX_SEPARATOR: &str = ",";
 const INDEX_HEAD_PREFIX: &str = "intcad-credential-index/1/";
@@ -477,6 +487,10 @@ pub struct CredentialSession {
 struct SessionState {
     store: Box<dyn CredentialStore + Send>,
     index: BTreeSet<String>,
+    /// Stored insertion order of the index; new keys append to the last chunk or a new chunk.
+    index_order: Vec<String>,
+    /// Number of index chunks currently stored under the committed head.
+    index_stored_chunks: usize,
     /// The Intcad product account. `None` until a trusted product exchange has activated a session.
     account: Option<String>,
     installation: Option<String>,
@@ -524,6 +538,8 @@ impl CredentialSession {
             inner: Arc::new(Mutex::new(SessionState {
                 store,
                 index: BTreeSet::new(),
+                index_order: Vec::new(),
+                index_stored_chunks: 0,
                 account: None,
                 installation: None,
                 provider_account: None,
@@ -1391,6 +1407,8 @@ fn clear_product_authority_inner(state: &mut SessionState) -> Result<(), Credent
         return Err(unavailable());
     }
     state.index.clear();
+    state.index_order.clear();
+    state.index_stored_chunks = 0;
     state.account = None;
     state.installation = None;
     Ok(())
@@ -1481,12 +1499,21 @@ fn clear_dynamic_prefix(state: &mut SessionState, prefix: &str) -> Result<(), Cr
     Ok(())
 }
 
+fn record_index_key(order: &mut Vec<String>, seen: &mut BTreeSet<String>, key: &str) {
+    if seen.insert(key.to_owned()) {
+        order.push(key.to_owned());
+    }
+}
+
 fn load_index(state: &mut SessionState) -> Result<BTreeSet<String>, CredentialError> {
-    let mut keys = state.index.clone();
     let legacy = state.store.get(INDEX_KEY).map_err(|_| unavailable())?;
     let head = state.store.get(INDEX_HEAD_KEY).map_err(|_| unavailable())?;
+    let mut order = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut stored_chunks = 0usize;
     if let Some(raw) = head {
         let (count, digest) = parse_index_head(&raw)?;
+        stored_chunks = count;
         let mut chunks = Vec::with_capacity(count);
         for index in 0..count {
             let chunk = state.store.get(&index_chunk_key(index)).map_err(|_| unavailable())?.ok_or_else(unavailable)?;
@@ -1503,20 +1530,24 @@ fn load_index(state: &mut SessionState) -> Result<BTreeSet<String>, CredentialEr
             if !valid_stored_key(key) {
                 return Err(unavailable());
             }
-            keys.insert(key.to_owned());
+            record_index_key(&mut order, &mut seen, key);
         }
     }
     if let Some(raw) = legacy {
         for key in parse_legacy_index(&raw)? {
-            keys.insert(key);
+            record_index_key(&mut order, &mut seen, &key);
         }
     }
+    let mut keys = state.index.clone();
+    keys.extend(order.iter().cloned());
     if keys.len() > MAX_TRACKED_KEYS {
         return Err(unavailable());
     }
-    // Keep the loaded keys so the next index write does not silently forget a credential left by
-    // an earlier process.
+    // Keep cached keys so the next index write does not silently forget a credential left by an
+    // earlier process; the stored order is what append-only writes extend.
     state.index = keys.clone();
+    state.index_order = order;
+    state.index_stored_chunks = stored_chunks;
     Ok(keys)
 }
 
@@ -1618,50 +1649,80 @@ fn remember_key(state: &mut SessionState, key: &str) -> Result<(), CredentialErr
 }
 
 fn write_index(state: &mut SessionState) -> Result<(), CredentialError> {
-    let keys: Vec<String> = state.index.iter().cloned().collect();
-    if keys.is_empty() {
+    let old_order = state.index_order.clone();
+    let mut new_order = Vec::new();
+    let mut seen = BTreeSet::new();
+    for key in &old_order {
+        if state.index.contains(key) && seen.insert(key.clone()) {
+            new_order.push(key.clone());
+        }
+    }
+    for key in &state.index {
+        if seen.insert(key.clone()) {
+            new_order.push(key.clone());
+        }
+    }
+    if new_order.is_empty() {
         let cleanup = enumerate_index_for_cleanup(state);
         let mut failed = false;
         delete_index_storage_cleanup(state, &cleanup, &mut failed);
         if failed {
             return Err(store_failure(state, unavailable()));
         }
+        state.index_order.clear();
+        state.index_stored_chunks = 0;
         return Ok(());
     }
-    let chunks = match split_index_chunks(&keys) {
+    let new_chunks = match split_index_chunks(&new_order) {
         Ok(chunks) => chunks,
         Err(error) => return Err(store_failure(state, error)),
     };
-    let joined = chunks.join(INDEX_SEPARATOR);
+    let joined = new_chunks.join(INDEX_SEPARATOR);
     if joined.len() > MAX_INDEX_BYTES {
         return Err(store_failure(state, unavailable()));
     }
     let digest = hex_sha256(&joined);
-    let old_count = match state.store.get(INDEX_HEAD_KEY) {
-        Ok(Some(raw)) => match parse_index_head(&raw) {
-            Ok((count, _)) => count,
-            Err(error) => return Err(store_failure(state, error)),
-        },
-        Ok(None) => 0,
+    let old_count = state.index_stored_chunks;
+    let legacy_present = match state.store.get(INDEX_KEY) {
+        Ok(Some(_)) => true,
+        Ok(None) => false,
         Err(error) => return Err(store_failure(state, error)),
     };
-    for (index, chunk) in chunks.iter().enumerate() {
+    let old_chunks = if legacy_present || old_count == 0 {
+        Vec::new()
+    } else {
+        match split_index_chunks(&old_order) {
+            Ok(chunks) => chunks,
+            Err(error) => return Err(store_failure(state, error)),
+        }
+    };
+    let mut first_diff = 0usize;
+    while first_diff < old_chunks.len() && first_diff < new_chunks.len() && old_chunks[first_diff] == new_chunks[first_diff] {
+        first_diff += 1;
+    }
+    for (index, chunk) in new_chunks.iter().enumerate().skip(first_diff) {
         if let Err(error) = state.store.set(&index_chunk_key(index), chunk) {
             return Err(store_failure(state, error));
         }
     }
-    for index in chunks.len()..old_count {
+    // Delete stale tail chunks from the highest slot down so any stale chunks stay contiguous
+    // above the committed count for the bounded cleanup probe.
+    let mut index = old_count;
+    while index > new_chunks.len() {
+        index -= 1;
         if let Err(error) = state.store.delete(&index_chunk_key(index)) {
             return Err(store_failure(state, error));
         }
     }
-    let head = format!("{INDEX_HEAD_PREFIX}{}/{}", chunks.len(), digest);
+    let head = format!("{INDEX_HEAD_PREFIX}{}/{}", new_chunks.len(), digest);
     if let Err(error) = state.store.set(INDEX_HEAD_KEY, &head) {
         return Err(store_failure(state, error));
     }
     if let Err(error) = state.store.delete(INDEX_KEY) {
         return Err(store_failure(state, error));
     }
+    state.index_order = new_order;
+    state.index_stored_chunks = new_chunks.len();
     Ok(())
 }
 
@@ -1684,11 +1745,11 @@ struct IndexCleanup {
     named_keys: BTreeSet<String>,
 }
 
-/// The single lenient enumeration used for cleanup. It probes every possible slot number
-/// (bounded by `MAX_INDEX_CHUNKS`, the maximum chunk count the index size cap permits, so no
-/// stray chunk can exist beyond it), continues past gaps and unreadable slots, and treats a
-/// read error as a present-but-unreadable chunk that must still be deleted. Only well-formed
-/// chunks and legacy values contribute key names, filtered by `valid_stored_key`.
+/// The single lenient enumeration used for cleanup. It scans committed slots from the head and
+/// then probes `CLEANUP_ABSENT_SLOT_RUN` consecutive absent slots beyond the last known slot
+/// (slot 0 when the head is unreadable), always bounded by `MAX_INDEX_CHUNKS`. Gaps inside the
+/// committed range are passed, unreadable slots count as present, and only well-formed chunks
+/// and legacy values contribute key names filtered by `valid_stored_key`.
 fn enumerate_index_for_cleanup(state: &SessionState) -> IndexCleanup {
     let mut named_keys = BTreeSet::new();
     if let Ok(Some(raw)) = state.store.get(INDEX_KEY) {
@@ -1698,17 +1759,29 @@ fn enumerate_index_for_cleanup(state: &SessionState) -> IndexCleanup {
         Ok(Some(raw)) => parse_index_head(&raw).ok().map(|(count, _)| count),
         _ => None,
     };
-    let bound = MAX_INDEX_CHUNKS.max(committed.unwrap_or(0));
+    let last_known = committed.map(|count| count.saturating_sub(1)).unwrap_or(0);
     let mut present_chunks = Vec::new();
-    for index in 0..bound {
+    let mut absent_run = 0usize;
+    for index in 0..MAX_INDEX_CHUNKS {
         let key = index_chunk_key(index);
         match state.store.get(&key) {
             Ok(Some(raw)) => {
                 present_chunks.push(key);
                 named_keys.extend(cleanup_keys_from_chunk(&raw));
+                absent_run = 0;
             }
-            Ok(None) => {}
-            Err(_) => present_chunks.push(key),
+            Err(_) => {
+                present_chunks.push(key);
+                absent_run = 0;
+            }
+            Ok(None) => {
+                if index > last_known {
+                    absent_run += 1;
+                    if absent_run >= CLEANUP_ABSENT_SLOT_RUN {
+                        break;
+                    }
+                }
+            }
         }
     }
     IndexCleanup { present_chunks, named_keys }
@@ -2889,6 +2962,7 @@ mod tests {
         drop(state);
 
         let mut session = CredentialSession::new(Box::new(store.clone()));
+        assert!(session.authenticated_scope().is_some());
         store.reset_counts();
         CredentialHandoff::initial_lease_proof(&mut session, &grant_id(40), Capability::Mcp, Secret::new("lease_proof_0040")).unwrap();
         assert!(store.set_call_count() <= 3, "the first appended key must write a constant number of entries");
