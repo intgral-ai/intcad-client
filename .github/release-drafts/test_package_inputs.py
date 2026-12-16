@@ -1872,16 +1872,23 @@ class LoadInputsTests(SameRunFixture):
             self.load_inputs("linux")
 
     def test_release_must_call_the_desktop_build_at_its_own_sha(self):
-        for path, sha_value, ref in (
-            (f"{package_inputs.CALLED_WORKFLOW}@{'f' * 40}", "f" * 40,
-             "refs/heads/main"),
-            (f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}", "f" * 40,
-             "refs/heads/main"),
-            (f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}", self.head_sha,
-             "refs/heads/other"),
-        ):
-            with self.subTest(path=path, sha=sha_value, ref=ref):
+        for case in ("path", "sha", "ref"):
+            with self.subTest(case=case):
                 self.setUp()
+                if case == "path":
+                    path = f"{package_inputs.CALLED_WORKFLOW}@{'f' * 40}"
+                    sha_value, ref = "f" * 40, "refs/heads/main"
+                    self.assertNotEqual(
+                        path, f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}")
+                elif case == "sha":
+                    path = f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}"
+                    sha_value, ref = "f" * 40, "refs/heads/main"
+                    self.assertNotEqual(sha_value, self.head_sha)
+                else:
+                    path = f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}"
+                    sha_value, ref = self.head_sha, "refs/heads/other"
+                    self.assertEqual(sha_value, self.head_sha)
+                    self.assertNotEqual(ref, "refs/heads/main")
                 self.run["referenced_workflows"] = [{
                     "path": path, "sha": sha_value, "ref": ref,
                 }]

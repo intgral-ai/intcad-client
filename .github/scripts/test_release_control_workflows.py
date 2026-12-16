@@ -293,6 +293,72 @@ class SecretRuleTests(unittest.TestCase):
                     reads, {(self.BUILD, "other"): self.expected_ref(label)})
                 self.assert_refused(self.BUILD, text)
 
+    def test_expression_strings_may_contain_braces_without_hiding_secrets(self):
+        for expression in (
+                "${{ format('}}', secrets.OTHER) }}",
+                "${{ '}}' && secrets.OTHER }}",
+                "${{ format('${{ }}', secrets.OTHER) }}",
+                "${{ 'it''s }} ok' && secrets.OTHER }}"):
+            with self.subTest(expression=expression):
+                text = workflow(job(
+                    "runs-on: x\nenv:\n  TOKEN: " + expression))
+                reads = rules.secret_reads(rules.load({self.BUILD: text}))
+                self.assertIn((self.BUILD, "other"), reads)
+                self.assertIn("secrets.OTHER", reads[(self.BUILD, "other")])
+                self.assert_refused(self.BUILD, text)
+
+    def test_malformed_expressions_and_strings_are_refused_not_skipped(self):
+        for label, value in {
+            "unclosed expression": "${{ secrets.OTHER",
+            "unclosed single string": "${{ 'unclosed }}",
+            "unclosed double string": '${{ "unclosed }}',
+            "unmatched close": "prefix }} ${{ secrets.OTHER }}",
+            "nested open": "${{ format(${{ secrets.OTHER) }}",
+        }.items():
+            with self.subTest(form=label):
+                text = workflow(job(
+                    "runs-on: x\nenv:\n  TOKEN: " + value))
+                with self.assertRaises(Refused):
+                    rules.secret_reads(rules.load({self.BUILD: text}))
+                with self.assertRaises(Refused):
+                    rules.check_secret_reads(rules.load({self.BUILD: text}))
+
+    def test_whitespace_property_access_is_not_misread_as_secrets_context(self):
+        for expression in (
+                "${{ github . secrets }}",
+                "${{ github . SECRETS }}",
+                "${{ steps.x.outputs . secrets }}",
+                "${{ github.secrets }}",
+                "${{ toJSON(github . secrets) }}"):
+            with self.subTest(expression=expression):
+                text = workflow(job(
+                    "runs-on: x\nenv:\n  TOKEN: " + expression))
+                docs = rules.load({self.BUILD: text})
+                self.assertEqual(rules.secret_reads(docs), {})
+                rules.check_secret_reads(docs)
+        # A real secrets context in the same job is still refused.
+        text = workflow(job(
+            "runs-on: x\nenv:\n"
+            "  SAFE: ${{ github . secrets }}\n"
+            "  TOKEN: ${{ secrets.OTHER }}"))
+        self.assert_refused(self.BUILD, text)
+
+    def test_workflow_and_job_violations_sort_and_report_deterministically(self):
+        text = workflow(
+            job("runs-on: x\nenv:\n  TOKEN: ${{ secrets.JOB }}",
+                name="other"),
+            top="env:\n  TOKEN: ${{ secrets.TOP }}\n")
+        docs = rules.load({self.BUILD: text})
+        messages = []
+        for _ in range(2):
+            with self.assertRaises(Refused) as caught:
+                rules.check_secret_reads(docs)
+            messages.append(str(caught.exception))
+        self.assertEqual(messages[0], messages[1])
+        self.assertIn("secrets.TOP", messages[0])
+        self.assertIn("secrets.JOB", messages[0])
+        self.assertIn("<workflow>", messages[0])
+
     def expected_ref(self, label):
         return {
             "uppercase": {"secrets.PLATFORM_EVIDENCE_TOKEN"},

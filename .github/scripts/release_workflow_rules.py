@@ -86,7 +86,6 @@ SECRET_READ_ALLOWED = frozenset({
     ("workflows/desktop-release.yml", "qualify",
      "secrets.PLATFORM_EVIDENCE_TOKEN"),
 })
-_EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
 _SECRET_PROPERTY = re.compile(
     r"\s*(?:\.\s*(?P<dot>[A-Za-z_][A-Za-z0-9_]*)"
     r"|\[\s*(?P<quote>['\"])(?P<bracket>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)\s*\])")
@@ -471,19 +470,82 @@ def retired_approval_mentions(texts):
             if RETIRED_APPROVAL.search(text) is not None}
 
 
-def _expressions(node):
+def _scan_expressions(text, *, name, line):
+    """Return each complete ${{ ... }} body, refusing malformed fragments.
+
+    String literals (GitHub single quotes with '' escapes, and double quotes
+    for the forms this repository writes) are skipped, so ``}}`` or ``${{``
+    inside a string never closes or nests an expression. An unterminated
+    expression or string, a nested open, or an unmatched ``}}`` is refused.
+    """
+    bodies = []
+    index, length = 0, len(text)
+    while index < length:
+        start = text.find("${{", index)
+        stray = text.find("}}", index)
+        if stray != -1 and (start == -1 or stray < start):
+            raise Refused(f"{name}:{line}: unmatched }} outside a GitHub expression")
+        if start == -1:
+            break
+        index = start + 3
+        body_start = index
+        closed = False
+        while index < length:
+            char = text[index]
+            if char == "'":
+                index += 1
+                while True:
+                    if index >= length:
+                        raise Refused(
+                            f"{name}:{line}: unterminated GitHub expression string")
+                    if text[index] == "'":
+                        if index + 1 < length and text[index + 1] == "'":
+                            index += 2
+                            continue
+                        index += 1
+                        break
+                    index += 1
+                continue
+            if char == '"':
+                index += 1
+                while True:
+                    if index >= length:
+                        raise Refused(
+                            f"{name}:{line}: unterminated GitHub expression string")
+                    if text[index] == "\\":
+                        if index + 1 >= length:
+                            raise Refused(
+                                f"{name}:{line}: unterminated GitHub expression string")
+                        index += 2
+                        continue
+                    if text[index] == '"':
+                        index += 1
+                        break
+                    index += 1
+                continue
+            if text.startswith("${{", index):
+                raise Refused(f"{name}:{line}: nested ${{{{ inside GitHub expression")
+            if char == "}" and index + 1 < length and text[index + 1] == "}":
+                bodies.append(text[body_start:index])
+                index += 2
+                closed = True
+                break
+            index += 1
+        if not closed:
+            raise Refused(f"{name}:{line}: unterminated GitHub expression")
+    return bodies
+
+
+def _expressions(name, node):
     """Yield each GitHub expression in a node; an if condition may omit ${{ }}."""
-    texts = [node.text]
-    if node.path and node.path[-1] == "if":
-        texts.append(node.raw)
-    for text in dict.fromkeys(texts):
-        if not text:
-            continue
-        bodies = _EXPRESSION.findall(text)
-        if bodies:
-            yield from bodies
-        elif node.path and node.path[-1] == "if":
-            yield text
+    text = node.text
+    if not text:
+        return
+    bodies = _scan_expressions(text, name=name, line=node.line)
+    if bodies:
+        yield from bodies
+    elif node.path and node.path[-1] == "if":
+        yield text
 
 
 def _secret_context_refs(expression):
@@ -520,7 +582,8 @@ def _secret_context_refs(expression):
                    and (expression[index].isalnum() or expression[index] == "_")):
                 index += 1
             word = expression[start:index]
-            previous = expression[start - 1] if start > 0 else ""
+            before = expression[:start].rstrip()
+            previous = before[-1] if before else ""
             if word.lower() == "secrets" and previous != ".":
                 match = _SECRET_PROPERTY.match(expression, index)
                 if match is None:
@@ -548,7 +611,7 @@ def secret_reads(docs):
             job = (node.path[1]
                    if node.path[:1] == ("jobs",) and len(node.path) > 1
                    else None)
-            for expression in _expressions(node):
+            for expression in _expressions(name, node):
                 refs = _secret_context_refs(expression)
                 if refs:
                     found.setdefault((name, job), set()).update(refs)
@@ -568,10 +631,13 @@ def unclassified_secret_reads(docs):
 
 def check_secret_reads(docs):
     """Refuse any unclassified secrets-context reference in release workflows."""
-    violations = sorted(unclassified_secret_reads(docs))
+    violations = sorted(
+        unclassified_secret_reads(docs),
+        key=lambda item: (item[0], "" if item[1] is None else item[1], item[2]))
     if violations:
         raise Refused("unclassified secrets context reference: " + ", ".join(
-            f"{name}:{job}:{ref}" for name, job, ref in violations))
+            f"{name}:{job if job is not None else '<workflow>'}:{ref}"
+            for name, job, ref in violations))
     return secret_reads(docs)
 
 
