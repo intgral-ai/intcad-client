@@ -1890,6 +1890,93 @@ awk -v rec="$rec" '
     backend
 }
 
+/// A packaged Assistant that runs one `execute` call whose arguments are read from `arguments`
+/// when the call is made, then saves the Work Items design in the same turn: for a call whose
+/// explicit precondition is the design revision at that moment.
+#[cfg(all(unix, feature = "test-support"))]
+pub(super) fn test_packaged_chat_explicit_then_save(
+    record: &std::path::Path, tools: Sender<crate::ControlRequest>, wake: Arc<dyn Fn() + Send + Sync>,
+    arguments: &std::path::Path,
+) -> AcpBackend {
+    let script = r#"
+rec="$1"
+argsfile="$2"
+: > "$rec"
+awk -v rec="$rec" -v argsfile="$argsfile" '
+{ print $0 >> rec; fflush(rec)
+  if (expect > 0 && index($0, "\"id\":" expect) > 0 && ($0 ~ /"result"/ || $0 ~ /"error"/)) {
+    if (expect == 901) {
+      system("sleep 0.3")
+      out = "{\"jsonrpc\":\"2.0\",\"id\":" (base + 902) ",\"method\":\"_intcad/cad/tool\",\"params\":{\"sessionId\":\"" session "\",\"turn\":\"" turn "\",\"name\":\"work_item_save\",\"arguments\":{}}}"
+      print out; print out >> rec; fflush(); fflush(rec)
+      expect = base + 902
+      next
+    }
+    if (expect == base + 902) {
+      out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"stopReason\":\"end_turn\"}}", promptid)
+      print out; print out >> rec; fflush(); fflush(rec)
+      expect = 0
+      next
+    }
+  }
+  if ($0 ~ /"method":"initialize"/) {
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"agentInfo\":{\"name\":\"fake\"}}}", id)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/new"/) {
+    sessions++
+    match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
+    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"s%d\"}}", id, sessions)
+    print out; print out >> rec; fflush(); fflush(rec)
+    next
+  }
+  if ($0 ~ /"method":"session\/prompt"/) {
+    match($0, /"sessionId":"[^"]*"/); session = substr($0, RSTART + 13, RLENGTH - 14)
+    match($0, /"cadTurn":"[^"]*"/); turn = substr($0, RSTART + 11, RLENGTH - 12)
+    match($0, /"id":[0-9]+/); promptid = substr($0, RSTART + 5, RLENGTH - 5)
+    base = prompts++ * 100
+    system("sleep 3")
+    args = ""
+    while ((getline line < argsfile) > 0) args = line
+    close(argsfile)
+    out = "{\"jsonrpc\":\"2.0\",\"id\":" (base + 901) ",\"method\":\"_intcad/cad/tool\",\"params\":{\"sessionId\":\"" session "\",\"turn\":\"" turn "\",\"name\":\"execute\",\"arguments\":" args "}}"
+    print out; print out >> rec; fflush(); fflush(rec)
+    expect = base + 901
+    next
+  }
+}'
+"#;
+    let argv = [
+        "sh".to_string(), "-c".to_string(), script.to_string(), "sh".to_string(),
+        record.to_string_lossy().into_owned(), arguments.to_string_lossy().into_owned(),
+    ];
+    let ctx = StartContext { cwd: std::env::temp_dir(), bridge: None, tools: None, wake: Box::new(|| {}) };
+    let mut backend = AcpBackend::spawn(&argv, ctx, &[], ENV_REMOVE, true).expect("the scripted agent starts");
+    backend.cad = Some(PackagedCad {
+        tools,
+        wake,
+        document: None,
+        turn_pin: Arc::new(std::sync::Mutex::new(None)),
+        follow_copy: false,
+        next_active: None,
+        next_check: None,
+        next_ready: None,
+        next_expected: None,
+        next_account: None,
+        next_expected_account: None,
+        turn: None,
+        reply: None,
+        waiting: Default::default(),
+        stale: Vec::new(),
+        last_effect: false,
+        work_tools_offered: None,
+        pending_work_tools: HashMap::new(),
+    });
+    backend
+}
+
 /// A packaged Assistant that follows a scripted plan in one turn: each entry is sent after the
 /// previous call was answered and its delay passed, so a test can act between two calls. Every
 /// line either side sends is recorded.

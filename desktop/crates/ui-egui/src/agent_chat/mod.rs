@@ -3879,6 +3879,19 @@ pub fn test_install_packaged_chat_pair(
     record
 }
 
+/// Install a packaged Assistant that runs one `execute` call with the arguments in `arguments`
+/// when the call is made, then saves the Work Items design in the same turn.
+#[cfg(all(unix, feature = "test-support"))]
+#[doc(hidden)]
+pub fn test_install_packaged_chat_explicit_then_save(
+    app: &mut SolveApp, ctx: &egui::Context, arguments: &std::path::Path,
+) -> std::path::PathBuf {
+    let (record, tools, wake) = packaged_chat_parts(app, ctx);
+    let backend = acp_client::test_packaged_chat_explicit_then_save(&record, tools, wake, arguments);
+    install_test_backend(app, Box::new(backend));
+    record
+}
+
 /// Install a packaged Assistant that follows a scripted plan of tool calls in one turn.
 #[cfg(all(unix, feature = "test-support"))]
 #[doc(hidden)]
