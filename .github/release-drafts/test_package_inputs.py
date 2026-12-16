@@ -1861,6 +1861,165 @@ class LoadInputsTests(SameRunFixture):
                 with self.refusal():
                     self.load_inputs("linux", routes=routes)
 
+    def test_release_run_must_be_dispatched_by_the_protected_actor(self):
+        self.run["actor"]["id"] = 1
+        with self.refusal():
+            self.load_inputs("linux")
+
+    def test_release_run_must_be_on_protected_main(self):
+        self.run["head_branch"] = "release/other"
+        with self.refusal():
+            self.load_inputs("linux")
+
+    def test_release_must_call_the_desktop_build_at_its_own_sha(self):
+        for path, sha_value, ref in (
+            (f"{package_inputs.CALLED_WORKFLOW}@{'f' * 40}", "f" * 40,
+             "refs/heads/main"),
+            (f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}", "f" * 40,
+             "refs/heads/main"),
+            (f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}", self.head_sha,
+             "refs/heads/other"),
+        ):
+            with self.subTest(path=path, sha=sha_value, ref=ref):
+                self.setUp()
+                self.run["referenced_workflows"] = [{
+                    "path": path, "sha": sha_value, "ref": ref,
+                }]
+                with self.refusal():
+                    self.load_inputs("linux")
+
+    def test_no_referenced_workflow_is_refused(self):
+        self.run["referenced_workflows"] = []
+        with self.refusal():
+            self.load_inputs("linux")
+
+    def test_control_files_come_from_the_commit_not_the_working_tree(self):
+        pollution = {
+            package_inputs.CONTROL_POLICY: self.policy_override(
+                "ENGINE_REV", "7" * 40),
+            package_inputs.CONTROL_APPROVALS: encode({
+                "schemaVersion": 1,
+                "kind": "intcad-client-platform-eligibility-approvals",
+                "approvals": [],
+            }),
+            package_inputs.CONTROL_CONTRACT: b'{"working tree":"pollution"}\n',
+            package_inputs.CONTROL_QUALIFICATION: b'{"working tree":"pollution"}\n',
+        }
+        for relative, raw in pollution.items():
+            (self.control / relative).write_bytes(raw)
+        result = self.load_inputs("linux")
+        self.assertEqual(result.shared.workflow_sha, self.head_sha)
+
+    def test_policy_constant_must_be_a_literal_assignment(self):
+        broken = self.good_policy.replace(
+            f'SOURCE_TREE = "{self.source_tree}"'.encode(),
+            b"SOURCE_TREE = compute_tree()\n",
+        )
+        self.rebuild(writes={package_inputs.CONTROL_POLICY: broken})
+        with self.assertRaisesRegex(package_inputs.Refused, "not a literal"):
+            self.load_inputs("linux")
+
+    def test_policy_constant_must_be_assigned_once(self):
+        broken = self.good_policy + f'SOURCE_TREE = "{self.source_tree}"\n'.encode()
+        self.rebuild(writes={package_inputs.CONTROL_POLICY: broken})
+        with self.assertRaisesRegex(package_inputs.Refused,
+                                    "one literal assignment"):
+            self.load_inputs("linux")
+
+    def test_policy_must_declare_every_needed_constant(self):
+        broken = b"\n".join(
+            line for line in self.good_policy.splitlines()
+            if not line.startswith(b"SOURCE_TREE = ")
+        ) + b"\n"
+        self.rebuild(writes={package_inputs.CONTROL_POLICY: broken})
+        with self.assertRaisesRegex(package_inputs.Refused, "SOURCE_TREE"):
+            self.load_inputs("linux")
+
+    def test_control_policy_is_never_executed(self):
+        marker = self.directory / "policy-ran"
+        hostile = (
+            '"""Fixture policy with import-time side effects."""\n'
+            "import pathlib\n"
+            "import module_that_does_not_exist\n"
+            f'pathlib.Path({str(marker)!r}).write_text("ran")\n'
+            'raise SystemExit("must not run")\n'
+        ).encode() + self.good_policy
+        self.rebuild(writes={package_inputs.CONTROL_POLICY: hostile})
+        result = self.load_inputs("linux")
+        self.assertEqual(result.shared.workflow_sha, self.head_sha)
+        self.assertFalse(marker.exists())
+
+    def test_control_file_missing_from_the_commit_is_refused(self):
+        for relative in (package_inputs.CONTROL_APPROVALS,
+                         package_inputs.CONTROL_CONTRACT,
+                         package_inputs.CONTROL_QUALIFICATION,
+                         package_inputs.CONTROL_POLICY):
+            with self.subTest(relative=str(relative)):
+                self.setUp()
+                self.rebuild(removed=(relative,))
+                with self.assertRaisesRegex(package_inputs.Refused,
+                                            "unavailable"):
+                    self.load_inputs("linux")
+
+    def test_approvals_must_name_the_control_source(self):
+        approval = self.approval() | {"source": {
+            "ref": SOURCE_REF, "revision": "9" * 40,
+            "tree": self.source_tree,
+            "lockSha256": "sha256:" + self.lock_sha256,
+        }}
+        self.rebuild(writes={package_inputs.CONTROL_APPROVALS: encode({
+            "schemaVersion": 1,
+            "kind": "intcad-client-platform-eligibility-approvals",
+            "approvals": [approval],
+        })})
+        with self.assertRaisesRegex(package_inputs.Refused, "no approved"):
+            self.load_inputs("linux")
+
+    def test_control_policy_must_equal_the_approval(self):
+        for field, value, message in (
+            ("SOURCE_TREE", "8" * 40, "Client sources"),
+            ("ENGINE_REV", "7" * 40, "Engine revisions"),
+            ("QUALIFICATION_SHA256", "6" * 64, "qualification record"),
+        ):
+            with self.subTest(field=field):
+                self.setUp()
+                self.rebuild(writes={
+                    package_inputs.CONTROL_POLICY:
+                        self.policy_override(field, value),
+                })
+                with self.assertRaisesRegex(package_inputs.Refused, message):
+                    self.load_inputs("linux")
+
+    def test_contract_bytes_must_equal_the_approved_digest(self):
+        self.rebuild(writes={
+            package_inputs.CONTROL_CONTRACT: b'{"fixture":"another contract"}\n',
+        })
+        with self.assertRaisesRegex(package_inputs.Refused, "contract"):
+            self.load_inputs("linux")
+
+    def test_reader_refuses_routes_outside_the_fixed_release_endpoints(self):
+        reader = package_inputs.GitHubReader("synthetic-token")
+        for path in (
+            "repos/intgral-ai/intcad-client/actions/runs/1/logs",
+            "repos/intgral-ai/other/actions/runs/1",
+            "repos/intgral-ai/intcad-client/actions/runs/1/attempts/2/jobs?per_page=100",
+            "repos/intgral-ai/intcad-client/actions/runs/1/pending_deployments",
+            "repos/intgral-ai/intcad-client/actions/runs/1/pending_deployments?x=1",
+        ):
+            with self.subTest(path=path), self.refusal():
+                reader.fetch(path, 1024)
+        self.assertIsNone(package_inputs._ROUTE.fullmatch(
+            "repos/intgral-ai/intcad-client/actions/runs/1/pending_deployments"))
+        for path in (
+            "repos/intgral-ai/intcad-client/actions/runs/1",
+            "repos/intgral-ai/intcad-client/actions/runs/1/attempts/1/jobs?per_page=100",
+            "repos/intgral-ai/intcad-client/actions/runs/1/artifacts?per_page=100&page=1",
+            "repos/intgral-ai/intcad-client/actions/artifacts/17",
+            "repos/intgral-ai/intcad-client/actions/artifacts/17/zip",
+        ):
+            with self.subTest(allowed=path):
+                self.assertIsNotNone(package_inputs._ROUTE.fullmatch(path))
+
 
 class WorkflowOutputContractTests(unittest.TestCase):
     """The intake's exact locator names and workflow outputs agree."""

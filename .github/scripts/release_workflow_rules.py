@@ -74,8 +74,22 @@ _SIGNING_FILE = re.compile(
 # Retired with the waiting-run approval environment (T8d).
 RETIRED_APPROVAL = re.compile(
     r"intcad-linux-tarball-approval|INTCAD_RELEASE_ACCEPTANCE_PIN"
-    r"|[A-Za-z0-9_]*_ENVIRONMENT_PIN\b")
-_SECRET_READ = re.compile(r"secrets\.[A-Za-z_][A-Za-z0-9_]*|secrets\[[^\]]+\]")
+    r"|[A-Za-z0-9_]*_ENVIRONMENT_PIN\b", re.IGNORECASE)
+# The release build and caller may reference only this admitted credential.
+SECRET_WORKFLOWS = frozenset({
+    "workflows/desktop-build.yml",
+    "workflows/desktop-release.yml",
+})
+SECRET_READ_ALLOWED = frozenset({
+    ("workflows/desktop-build.yml", "release_admission",
+     "secrets.PLATFORM_EVIDENCE_TOKEN"),
+    ("workflows/desktop-release.yml", "qualify",
+     "secrets.PLATFORM_EVIDENCE_TOKEN"),
+})
+_EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+_SECRET_PROPERTY = re.compile(
+    r"\s*(?:\.\s*(?P<dot>[A-Za-z_][A-Za-z0-9_]*)"
+    r"|\[\s*(?P<quote>['\"])(?P<bracket>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)\s*\])")
 
 
 class Refused(ValueError):
@@ -457,17 +471,108 @@ def retired_approval_mentions(texts):
             if RETIRED_APPROVAL.search(text) is not None}
 
 
+def _expressions(node):
+    """Yield each GitHub expression in a node; an if condition may omit ${{ }}."""
+    texts = [node.text]
+    if node.path and node.path[-1] == "if":
+        texts.append(node.raw)
+    for text in dict.fromkeys(texts):
+        if not text:
+            continue
+        bodies = _EXPRESSION.findall(text)
+        if bodies:
+            yield from bodies
+        elif node.path and node.path[-1] == "if":
+            yield text
+
+
+def _secret_context_refs(expression):
+    """Return canonical secrets-context references in one expression body.
+
+    Context names are case-insensitive and GitHub allows whitespace around the
+    property access. A whole-context reference (for example toJSON(secrets))
+    has no property and is reported as ``secrets``.
+    """
+    refs = set()
+    index, length = 0, len(expression)
+    while index < length:
+        char = expression[index]
+        if char in ("'", '"'):
+            quote = char
+            index += 1
+            while index < length:
+                if expression[index] == quote:
+                    if (quote == "'" and index + 1 < length
+                            and expression[index + 1] == "'"):
+                        index += 2
+                        continue
+                    index += 1
+                    break
+                if (quote == '"' and expression[index] == "\\"
+                        and index + 1 < length):
+                    index += 2
+                    continue
+                index += 1
+            continue
+        if char.isalpha() or char == "_":
+            start = index
+            while (index < length
+                   and (expression[index].isalnum() or expression[index] == "_")):
+                index += 1
+            word = expression[start:index]
+            previous = expression[start - 1] if start > 0 else ""
+            if word.lower() == "secrets" and previous != ".":
+                match = _SECRET_PROPERTY.match(expression, index)
+                if match is None:
+                    refs.add("secrets")
+                else:
+                    prop = match.group("dot") or match.group("bracket")
+                    refs.add("secrets." + prop.upper())
+                    index = match.end()
+            continue
+        index += 1
+    return refs
+
+
 def secret_reads(docs):
-    """Map each (workflow, job) that reads a secret to its secret expressions."""
+    """Map each (workflow, job) location to its canonical secrets references.
+
+    ``job`` is None for a workflow-level location such as top-level ``env``.
+    Every GitHub expression location is read: workflow/job/step env, if, with,
+    run and the caller's secrets mapping. Context lookup is case-insensitive
+    and tolerates whitespace around property access.
+    """
     found = {}
     for name, doc in docs.items():
         for node in doc.nodes:
-            if node.path[0] != "jobs" or len(node.path) < 3:
-                continue
-            expressions = set(_SECRET_READ.findall(node.text))
-            if expressions:
-                found.setdefault((name, node.path[1]), set()).update(expressions)
+            job = (node.path[1]
+                   if node.path[:1] == ("jobs",) and len(node.path) > 1
+                   else None)
+            for expression in _expressions(node):
+                refs = _secret_context_refs(expression)
+                if refs:
+                    found.setdefault((name, job), set()).update(refs)
     return found
+
+
+def unclassified_secret_reads(docs):
+    """Return (workflow, job, reference) entries outside the admitted allowlist."""
+    return {
+        (name, job, ref)
+        for (name, job), refs in secret_reads(docs).items()
+        if name in SECRET_WORKFLOWS
+        for ref in refs
+        if (name, job, ref) not in SECRET_READ_ALLOWED
+    }
+
+
+def check_secret_reads(docs):
+    """Refuse any unclassified secrets-context reference in release workflows."""
+    violations = sorted(unclassified_secret_reads(docs))
+    if violations:
+        raise Refused("unclassified secrets context reference: " + ", ".join(
+            f"{name}:{job}:{ref}" for name, job, ref in violations))
+    return secret_reads(docs)
 
 
 def cache_jobs(docs):
