@@ -1,7 +1,7 @@
 """The DEB, RPM and AppImage lanes with the real pinned packaging programs.
 
 Every other test of these lanes uses stand-ins for nfpm, dpkg-deb, rpm,
-rpm2cpio, appimagetool and unsquashfs. These run the real chain on a small
+rpm2cpio, appimagetool, unsquashfs and zsyncmake. These run the real chain on a small
 synthetic tree, and only with the exact programs ``package_tools.lock.json``
 pins: a program is looked for as ``$INTCAD_PINNED_TOOLS/<kit member>`` and
 then ``/usr/bin/<kit member>``, and is used only if its SHA-256 is the lock's.
@@ -19,6 +19,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import tarfile
@@ -28,12 +29,14 @@ from unittest.mock import patch
 import zlib
 
 import linux_appimage_producer as appimage
+import linux_appimage_zsync as appimage_zsync
 import linux_deb_producer as deb
 import linux_tar_formats as formats
 import package_assemble_fanout as fanout
 import package_tools
 import linux_format_readback as readback
 import real_tools
+from test_linux_appimage_producer import synthetic_appimage
 from test_linux_format_readback import METAINFO, RECIPE, SCRIPT
 
 HERE = Path(__file__).resolve().parent
@@ -42,6 +45,7 @@ LOCK = package_tools.load_tool_lock(HERE / "package_tools.lock.json")
 MEMBERS = {"nfpm": "nfpm", "dpkg-deb": "dpkg-deb", "rpm": "rpm",
            "rpm2cpio": "rpm2cpio", "appimagetool": "appimagetool",
            "runtime": "type2-runtime", "unsquashfs": "unsquashfs",
+           "zsyncmake": "zsyncmake",
            "zstd": "zstd", "flatpak": "flatpak", "ostree": "ostree"}
 APP = "ai.intgral.intcad"
 # The candidate recipe's own contents: two programs and two trees.
@@ -228,6 +232,39 @@ class RealToolTests(unittest.TestCase):
                 self.assertRaises(appimage.Refused):
             appimage.produce(assets=assets, output=self.root / "changed", inputs={})
         self.assertFalse((self.root / "changed").exists())
+
+    def test_zsync_through_the_pinned_zsyncmake_is_deterministic(self):
+        program = pinned("zsyncmake")
+        name = "intcad-0.1.4-linux-x86_64.AppImage"
+        source = self.root / name
+        source.write_bytes(synthetic_appimage())
+        lock = package_tools.load_tool_lock(HERE / "package_tools.lock.json")
+
+        def fetched(lock_arg, tool_name, work, opener, **kwargs):
+            self.assertEqual((lock_arg, tool_name), (lock, "zsyncmake"))
+            self.assertTrue(Path(work).is_absolute())
+            root = Path(work) / "root"
+            destination = root / "usr/bin/zsyncmake"
+            destination.parent.mkdir(parents=True)
+            shutil.copyfile(program, destination)
+            destination.chmod(0o755)
+            return root
+
+        packages = []
+        with patch.object(appimage_zsync.package_tools, "fetch_tool", side_effect=fetched):
+            for output in ("out", "again"):
+                packages.append(appimage_zsync.produce(
+                    source=source, output=self.root / output, version="0.1.4",
+                    epoch=1700000000, lock=lock))
+        self.assertEqual(packages[0].name, name + ".zsync")
+        self.assertEqual(packages[0].read_bytes(), packages[1].read_bytes(),
+                         "two zsyncmake runs on the same read-back bytes differ")
+        facts = appimage_zsync.verify_zsync(
+            packages[0].read_bytes(), name=name, length=source.stat().st_size,
+            sha1=hashlib.sha1(source.read_bytes()).hexdigest(), epoch=1700000000)
+        self.assertEqual(facts["name"], name)
+        self.assertEqual(facts["epoch"], 1700000000)
+        self.assertIn(b"Hash-Lengths: ", packages[0].read_bytes())
 
     def tree(self, name, moment):
         """Write the fixture tree, as the installed tarball, with given times."""
