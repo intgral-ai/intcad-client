@@ -331,12 +331,14 @@ pub fn begin_request(app: &mut SolveApp, mut request: Request) -> Result<(), Str
                 app.insert_path(&request.path);
                 Ok(Value::Null)
             }
-            Kind::Open => {
-                app.open_path(&request.path);
-                // Opened in place of the blank tab it made, with no switch to it.
-                crate::edit_in_place::attach(app);
-                Ok(Value::Null)
-            }
+            Kind::Open => match app.open_path(&request.path) {
+                Ok(()) => {
+                    // Opened in place of the blank tab it made, with no switch to it.
+                    crate::edit_in_place::attach(app);
+                    Ok(Value::Null)
+                }
+                Err(refusal) => Err(refusal),
+            },
             Kind::Recover { .. } => {
                 let (command, params) = request.command();
                 let r = app.run(command, params);

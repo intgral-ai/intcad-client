@@ -1602,6 +1602,11 @@ impl SolveApp {
                 return Err(crate::i18n::format(reason, &[]));
             }
         }
+        if id == "doc.open"
+            && let Some(refusal) = crate::documents::Refusal::for_window(self)
+        {
+            return Err(refusal.words());
+        }
         if self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some()
             || (!save && !navigation
                 && (crate::tickets::work_items_publication_busy(self) || crate::tickets::work_items_recovery_busy(self)))
@@ -2936,23 +2941,34 @@ impl SolveApp {
         self.status_undo = false;
     }
 
-    pub fn open_path(&mut self, path: &str) {
+    pub fn open_path(&mut self, path: &str) -> Result<(), String> {
         match documents::reuse_path(self, path) {
-            Ok(true) => return,
+            Ok(true) => return Ok(()),
             Err(e) => {
-                self.set_status(e, true);
-                return;
+                self.set_status(e.clone(), true);
+                return Err(e);
             }
             Ok(false) => {}
         }
+        if let Err(refusal) = documents::prepare_open(self) {
+            let words = refusal.words();
+            self.set_status(words.clone(), true);
+            return Err(words);
+        }
         self.home.open = false;
-        documents::prepare_open(self);
-        if let Ok(r) = self.run("doc.open", json!({ "path": path })) {
-            // An opened design comes up at the home view, not at the angle the design before it
-            // was left at: `prepare_open` keeps the camera when it reuses a blank design.
-            self.cam.set_view(StandardView::Iso);
-            self.fit_view();
-            stand_up::offer(self, path, &[], Some(&r));
+        match self.run("doc.open", json!({ "path": path })) {
+            Ok(r) => {
+                // An opened design comes up at the home view, not at the angle the design before it
+                // was left at: `prepare_open` keeps the camera when it reuses a blank design.
+                self.cam.set_view(StandardView::Iso);
+                self.fit_view();
+                stand_up::offer(self, path, &[], Some(&r));
+                Ok(())
+            }
+            Err(e) => {
+                self.set_status(e.clone(), true);
+                Err(e)
+            }
         }
     }
 

@@ -6090,7 +6090,7 @@ fn tickets_snapshot_host_keeps_open_design_save_and_assistant_target_live() {
     let live_path = live_path.to_str().unwrap();
     // Open through the real SolveApp file path, not by swapping a Panel or session.
     fixture.app.session.path = None;
-    fixture.app.open_path(live_path);
+    fixture.app.open_path(live_path).unwrap();
     fixture.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
     let stamp = fixture.app.session.document_stamp();
     let live_design = solidcraft_engine::io::write_design(&fixture.app.session.design());
@@ -12091,7 +12091,7 @@ fn a_delivery_reload_while_the_switch_is_blocked_opens_nothing() {
     assert_eq!(usable.app.session.uid, other_uid, "the active design stayed as it was");
     assert_eq!(usable.app.session.path, other_path, "the active design stayed as it was");
     let (text, error) = usable.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error)).expect("a refusal is shown");
-    assert_eq!(text, busy_words(), "the refusal carries the app's localized busy words");
+    assert_eq!(text, dialog_words(), "the refusal explains the waiting disk-change prompt");
     assert!(error, "shown as a refusal, not a success");
     assert_eq!(usable.state()["workItemsNotice"], notice_before, "the delivery's own notice stays truthful");
     usable.app.disk_prompt = false;

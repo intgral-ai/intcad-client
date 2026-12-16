@@ -450,8 +450,8 @@ pub(crate) fn reuse_path(app: &mut SolveApp, path: &str) -> Result<bool, String>
     if app.agent_chat.following_document && index != app.docs.active {
         return Err("the design is already open in another tab; select that tab to continue in its own conversation".into());
     }
-    if app.file_picker_busy() {
-        return Err(Refusal::busy().words());
+    if let Some(refusal) = Refusal::for_switch(app) {
+        return Err(refusal.words());
     }
     switch(app, index);
     Ok(true)
@@ -546,27 +546,61 @@ pub(crate) fn same_path(a: &str, b: &str) -> bool {
     false
 }
 
-/// Why a design could not be made this window's active design. It carries a phrase key the UI
-/// words in the person's own language; no technical English reaches normal text.
+/// Why a design could not be made this window's active design. It carries the cause, so the UI
+/// says a waiting dialog or prompt needs the person, while a background save or load just needs
+/// time; no technical English reaches normal text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refusal {
-    key: &'static str,
+    cause: Cause,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cause {
+    Busy,
+    WaitingForPerson,
+    Limit,
 }
 
 impl Refusal {
-    /// The window is busy with a save, a file dialog or a load: the switch can be tried again.
+    /// The window is busy with a background save or load: the switch can be tried again.
     pub fn busy() -> Self {
-        Self { key: "ui.window_work_action_busy" }
+        Self { cause: Cause::Busy }
+    }
+
+    /// A file dialog or a disk-change prompt waits for the person to finish or close it.
+    pub fn waiting_for_person() -> Self {
+        Self { cause: Cause::WaitingForPerson }
     }
 
     /// The window already has its fill of open designs.
     pub fn limit() -> Self {
-        Self { key: "ui.document_tab_limit" }
+        Self { cause: Cause::Limit }
+    }
+
+    /// What blocks switching tabs now, if anything (a loader's own load is not in the way).
+    pub fn for_switch(app: &SolveApp) -> Option<Self> {
+        if app.file_picker.is_some() || app.disk_prompt {
+            Some(Self::waiting_for_person())
+        } else if app.saving.is_some() {
+            Some(Self::busy())
+        } else {
+            None
+        }
+    }
+
+    /// What blocks opening or replacing a design in this window now, including a running load.
+    pub fn for_window(app: &SolveApp) -> Option<Self> {
+        Self::for_switch(app).or_else(|| app.file_load.busy().then(Self::busy))
     }
 
     /// The refusal in the person's language.
     pub fn words(self) -> String {
-        crate::i18n::tr_reading(self.key).to_owned()
+        let key = match self.cause {
+            Cause::Busy => "ui.window_work_action_busy",
+            Cause::WaitingForPerson => "render.ribbon_finish_dialog",
+            Cause::Limit => "ui.document_tab_limit",
+        };
+        crate::i18n::tr_reading(key).to_owned()
     }
 }
 
@@ -574,8 +608,8 @@ impl Refusal {
 /// A switch the window cannot make now is checked before anything is inserted: no tab is left
 /// behind and the caller is told to try again later.
 pub fn open_tab(app: &mut SolveApp, session: Session) -> Result<(), Refusal> {
-    if app.file_picker_busy() {
-        return Err(Refusal::busy());
+    if let Some(refusal) = Refusal::for_switch(app) {
+        return Err(refusal);
     }
     let had_slots = !app.docs.slots.is_empty();
     if !had_slots {
@@ -661,8 +695,11 @@ pub fn export(app: &mut SolveApp) -> Result<Value, String> {
 /// in the active design's place: as a design opened in a tab of its own, with that tab closed
 /// without asking. A text that does not read changes nothing.
 pub fn import(app: &mut SolveApp, p: &Value) -> Result<Value, String> {
-    if app.file_picker_busy() || app.file_load.busy() || app.docs.closing.is_some() || app.docs.quitting.is_some() || app.docs.batch.is_some() {
-        return Err("a file is being opened or saved, or designs are being closed: try again".into());
+    if let Some(refusal) = Refusal::for_window(app) {
+        return Err(refusal.words());
+    }
+    if app.docs.closing.is_some() || app.docs.quitting.is_some() || app.docs.batch.is_some() {
+        return Err(Refusal::busy().words());
     }
     let text = p.get("text").and_then(Value::as_str).ok_or("missing `text` (the design's JSON)")?;
     let mut doc = solidcraft_engine::io::read_design(text.as_bytes()).map_err(|e| e.to_string())?;
@@ -736,17 +773,18 @@ pub fn new_tab(app: &mut SolveApp) {
 /// Before opening a file: a fresh tab unless the active design is blank. The empty design,
 /// new or already showing, takes Units of new designs so a cancelled open is not millimetres
 /// when the preference says otherwise.
-pub fn prepare_open(app: &mut SolveApp) {
+pub fn prepare_open(app: &mut SolveApp) -> Result<(), Refusal> {
+    if let Some(refusal) = Refusal::for_window(app) {
+        return Err(refusal);
+    }
     if active_is_blank(app) {
         crate::prefs::apply_new_design(app);
-        return;
+        return Ok(());
     }
     let session = fresh_session(&app.session);
-    if let Err(refusal) = open_tab(app, session) {
-        app.set_status(refusal.words(), true);
-    } else {
-        crate::prefs::apply_new_design(app);
-    }
+    open_tab(app, session)?;
+    crate::prefs::apply_new_design(app);
+    Ok(())
 }
 
 /// Close tab `i`: asks first when it has unsaved changes (`force`: close anyway).
@@ -1540,7 +1578,7 @@ mod tests {
         let doc = a.session.doc.clone();
         let undo = a.session.undo.len();
         let cam = a.cam;
-        a.open_path(&path);
+        a.open_path(&path).unwrap();
         assert_eq!(a.docs.count(), 1);
         assert!(std::sync::Arc::ptr_eq(&doc, &a.session.doc));
         assert!(a.session.is_dirty());
@@ -1549,7 +1587,7 @@ mod tests {
         assert_eq!(a.session.selection.len(), 1);
         assert_eq!(a.session.visibility.hidden_profiles, vec![7]);
         super::new_tab(&mut a);
-        a.open_path(&path);
+        a.open_path(&path).unwrap();
         assert_eq!(a.docs.count(), 2);
         assert_eq!(a.docs.active, 0);
         assert!(std::sync::Arc::ptr_eq(&doc, &a.session.doc));
@@ -1559,7 +1597,7 @@ mod tests {
         assert_eq!(a.session.undo.len(), undo);
         assert!(a.session.is_dirty());
         std::fs::remove_file(&path).unwrap();
-        a.open_path(&path);
+        let _ = a.open_path(&path);
         assert_eq!(a.docs.count(), 2);
         assert!(std::sync::Arc::ptr_eq(&doc, &a.session.doc));
     }
