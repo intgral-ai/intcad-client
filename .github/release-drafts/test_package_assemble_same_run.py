@@ -267,7 +267,13 @@ class SameRunAssemblyFixture(agent_fixture.AgentFixture):
         return {"name": value.name, "artifactId": value.artifact_id,
                 "digest": value.digest, "size": value.size}
 
-    def staged_runtime_check(self, staged, **changes):
+    def git_archive_digest(self):
+        if not hasattr(self, "_git_archive_digest"):
+            self._git_archive_digest = self.git_tree(
+                name="git-identity").archive_sha256
+        return self._git_archive_digest
+
+    def staged_runtime_check(self, staged, *, git_tree=None, **changes):
         """A RuntimeCheck measured from the staged Linux tree, or a refusal case."""
         agent_root = staged.stage / assemble_module.AGENT.rstrip("/")
         manifest = json.loads((agent_root / "agent.json").read_bytes())
@@ -283,6 +289,10 @@ class SameRunAssemblyFixture(agent_fixture.AgentFixture):
             "native_addons": addons,
             "flatpak_sha256": sha(TOOL_BYTES["flatpak"]),
             "bundle_sha256": None,
+            "sdk_commit": fanout_module.FLATPAK_RUNTIME_COMMITS["sdk"],
+            "git_version": git_module.GIT_VERSION,
+            "git_archive_sha256": (git_tree.archive_sha256 if git_tree is not None
+                                   else self.git_archive_digest()),
         }
         values.update(changes)
         return fanout_module.RuntimeCheck(**values)
@@ -426,25 +436,31 @@ class SameRunLinuxTests(SameRunAssemblyFixture):
         version = patch.object(producer.payload, "PRODUCT_VERSION", "0.1.4")
         version.start()
         self.addCleanup(version.stop)
-        valid = self.staged_runtime_check(staged)
+        valid = self.staged_runtime_check(staged, git_tree=git_tree)
         cases = {
             "missing": None,
             "bundle record": self.staged_runtime_check(
-                staged, bundle_sha256=sha(b"bundle")),
+                staged, git_tree=git_tree, bundle_sha256=sha(b"bundle")),
             "wrong subject": self.staged_runtime_check(
-                staged, subject="bundle"),
+                staged, git_tree=git_tree, subject="bundle"),
             "staged identity": self.staged_runtime_check(
-                staged, staged_identity="0" * 64),
+                staged, git_tree=git_tree, staged_identity="0" * 64),
             "runtime commit": self.staged_runtime_check(
-                staged, runtime_commit="0" * 64),
+                staged, git_tree=git_tree, runtime_commit="0" * 64),
             "node version": self.staged_runtime_check(
-                staged, node_version="v0.0.0"),
+                staged, git_tree=git_tree, node_version="v0.0.0"),
             "zero addons": self.staged_runtime_check(
-                staged, native_addons=0),
+                staged, git_tree=git_tree, native_addons=0),
             "addon count": self.staged_runtime_check(
-                staged, native_addons=valid.native_addons + 1),
+                staged, git_tree=git_tree, native_addons=valid.native_addons + 1),
             "flatpak digest": self.staged_runtime_check(
-                staged, flatpak_sha256="sha256:" + "0" * 64),
+                staged, git_tree=git_tree, flatpak_sha256="sha256:" + "0" * 64),
+            "git sdk commit": self.staged_runtime_check(
+                staged, git_tree=git_tree, sdk_commit="0" * 64),
+            "git version": self.staged_runtime_check(
+                staged, git_tree=git_tree, git_version="2.56.0"),
+            "git archive": self.staged_runtime_check(
+                staged, git_tree=git_tree, git_archive_sha256="sha256:" + "0" * 64),
             "wrong type": {"checks": "PASS"},
         }
         for label, record in cases.items():

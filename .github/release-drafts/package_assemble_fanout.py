@@ -178,7 +178,12 @@ class Tarball:
 
 @dataclass(frozen=True)
 class RuntimeCheck:
-    """What ``check_flatpak_runtime`` measured in the pinned runtime."""
+    """What ``check_flatpak_runtime`` measured in the pinned runtime.
+
+    The three Git fields are optional for the old waiting-run/rehearsal path;
+    on the same-run release path they are required and bind the runtime
+    result to the verified Git tree and pinned Sdk commit.
+    """
 
     subject: str
     staged_identity: str
@@ -187,6 +192,9 @@ class RuntimeCheck:
     native_addons: int
     flatpak_sha256: str
     bundle_sha256: str | None
+    sdk_commit: str | None = None
+    git_version: str | None = None
+    git_archive_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -406,7 +414,8 @@ def build_git_tree(tools: package_tools.ToolLock, home: Path, work: Path, *,
 def check_flatpak_runtime(staged: base.Staged, tools: package_tools.ToolLock,
                           home: Path, *, bundle: Path | None = None,
                           runner=_host_run,
-                          flatpak: Path = Path("/usr/bin/flatpak")) -> RuntimeCheck:
+                          flatpak: Path = Path("/usr/bin/flatpak"),
+                          git_tree: flatpak_git.GitTree | None = None) -> RuntimeCheck:
     """Run the bundled Node and its native add-ons inside the pinned runtime.
 
     The host's ``flatpak``, which must be the tool lock's bytes, deploys the
@@ -420,10 +429,24 @@ def check_flatpak_runtime(staged: base.Staged, tools: package_tools.ToolLock,
     the produced bundle is installed and its own ``/app`` agent is run; that
     record cannot enter the evidence the bundle was made from.
 
+    When ``git_tree`` is given (the verified tree built by
+    ``build_git_tree``), the tree is also mounted read-only in the same
+    runtime and its exact ``bin/git`` binary is executed, requiring
+    ``git version 2.56.1``; the record then binds the tree archive digest,
+    the Sdk commit and the measured version. This is a staged-tree check:
+    a bundle check does not take a Git tree.
+
     This needs the network (Flathub, about 435 MB once), the Flatpak package,
     a system bus, ``dbus-run-session`` and a host where ``bwrap`` may create
     its sandbox. It does not start the application or reach a model service.
     """
+    intake._require(git_tree is None or bundle is None,
+                    "a bundle check does not take a Git tree")
+    if git_tree is not None:
+        git_archive = flatpak_git.verify_git_tree(git_tree)
+        git_archive_sha256 = intake._sha(git_archive)
+        intake._require(git_archive_sha256 == git_tree.archive_sha256,
+                        "Git tree archive differs from its recorded digest")
     intake._require(type(staged) is base.Staged, "invalid staged tree")
     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
     intake._require(isinstance(home, Path) and home.is_absolute(),
@@ -453,6 +476,8 @@ def check_flatpak_runtime(staged: base.Staged, tools: package_tools.ToolLock,
     if bundle is None:
         node, inside, target = agent / "node", agent, FLATPAK_RUNTIME
         session += (f"--filesystem={staged.stage}:ro",)
+        if git_tree is not None:
+            session += (f"--filesystem={git_tree.root}:ro",)
         bundle_digest = None
     else:
         bundle_digest = intake._hash_path(bundle)[1]
@@ -474,10 +499,29 @@ def check_flatpak_runtime(staged: base.Staged, tools: package_tools.ToolLock,
         raise Refused("native add-ons gave no answer in the runtime") from None
     intake._require(failed == [] and count == addons,
                     f"native add-ons did not all load in the runtime: {failed!r}"[:600])
+    if git_tree is not None:
+        # The verified binary is reached only through the read-only mount,
+        # never through the host's PATH or /usr/bin/git.
+        git_binary = git_tree.root / "bin" / "git"
+        reported = run(
+            "sandbox run of the verified Git binary", *session,
+            f"--command={git_binary}", target, "--version",
+            timeout=RUNTIME_RUN_TIMEOUT)
+        expected = f"git version {flatpak_git.GIT_VERSION}"
+        intake._require(reported == expected,
+                        "verified Git binary did not report git version 2.56.1 in the runtime")
+        git_fields = {
+            "sdk_commit": FLATPAK_RUNTIME_COMMITS["sdk"],
+            "git_version": flatpak_git.GIT_VERSION,
+            "git_archive_sha256": git_archive_sha256,
+        }
+    else:
+        git_fields = {}
     return RuntimeCheck(
         subject="staged-tree" if bundle is None else "bundle",
         staged_identity=staged.identity, runtime_commit=deployed, node_version=version,
-        native_addons=count, flatpak_sha256=digest, bundle_sha256=bundle_digest)
+        native_addons=count, flatpak_sha256=digest, bundle_sha256=bundle_digest,
+        **git_fields)
 
 
 def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarball,
@@ -531,7 +575,8 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
                                local_reference, pins=pins, facts=facts))
     base._check_stage_build_info(context, "linux", staged.stage)
     if same_run:
-        _require_runtime_check(kind, True, staged, tools, runtime_check)
+        _require_runtime_check(kind, True, staged, tools, runtime_check,
+                               git_tree=git_tree)
     files = dict(staged.files)
     _verify_tarball(tarball, f"intcad-{version}-linux-x86_64", files)
 
@@ -632,7 +677,8 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
         total_bytes=sum(row["size"] for row in files.values()))
 
 
-def _require_runtime_check(kind, same_run, staged, tools, runtime_check):
+def _require_runtime_check(kind, same_run, staged, tools, runtime_check,
+                           *, git_tree=None):
     """Require the Flatpak runtime evidence; same-run needs a full match."""
     if not same_run:
         # Old rehearsal/lane compatibility: a record is optional, but if
@@ -685,6 +731,13 @@ def _require_runtime_check(kind, same_run, staged, tools, runtime_check):
     intake._require(
         runtime_check.node_version == "v" + manifest["node"],
         "runtime check Node version differs from the staged agent")
+    intake._require(
+        type(git_tree) is flatpak_git.GitTree
+        and runtime_check.sdk_commit == FLATPAK_RUNTIME_COMMITS["sdk"]
+        and runtime_check.git_version == flatpak_git.GIT_VERSION
+        and intake._matches(intake.SHA, runtime_check.git_archive_sha256)
+        and runtime_check.git_archive_sha256 == git_tree.archive_sha256,
+        "runtime check does not bind the verified Git tree and pinned Sdk commit")
 
 
 def _runtime_checks(record):
@@ -694,13 +747,22 @@ def _runtime_checks(record):
                            "nativeAddonsLoadInRuntime": "NOT_RUN",
                            "agentSmokeInRuntime": "NOT_RUN"},
                 "checksReason": "the runtime check was not run for this assembly"}
-    return {"checks": {"nodeRunsInRuntime": "PASS", "nativeAddonsLoadInRuntime": "PASS",
-                       # The check runs Node and loads the add-ons; no smoke.
-                       "agentSmokeInRuntime": "NOT_RUN"},
-            "measured": {"runtimeCommit": record.runtime_commit,
-                         "nodeVersion": record.node_version,
-                         "nativeAddons": record.native_addons,
-                         "flatpakSha256": record.flatpak_sha256}}
+    checks = {"nodeRunsInRuntime": "PASS", "nativeAddonsLoadInRuntime": "PASS",
+              # The check runs Node and loads the add-ons; no smoke.
+              "agentSmokeInRuntime": "NOT_RUN"}
+    measured = {"runtimeCommit": record.runtime_commit,
+                "nodeVersion": record.node_version,
+                "nativeAddons": record.native_addons,
+                "flatpakSha256": record.flatpak_sha256}
+    if record.git_version is not None or record.git_archive_sha256 is not None \
+            or record.sdk_commit is not None:
+        checks["gitRunsInRuntime"] = "PASS"
+        measured.update({
+            "sdkCommit": record.sdk_commit,
+            "gitVersion": record.git_version,
+            "gitArchiveSha256": record.git_archive_sha256,
+        })
+    return {"checks": checks, "measured": measured}
 
 
 def _member_origin(member, tools, git_tree):
