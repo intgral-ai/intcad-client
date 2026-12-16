@@ -359,13 +359,81 @@ class ProtectedBuildGateTests(unittest.TestCase):
         for name in formats:
             self.assertFalse(set(needs(self.jobs[name])) & formats)
 
+    MSI_GATE = (
+        "needs.linux_tar_policy.result == 'success'",
+        "needs.linux_tar_policy.outputs.enabled == 'true'",
+        "needs.release_admission.result == 'success'",
+        "needs.release_admission.outputs.approved == 'true'",
+        "needs.release_admission.outputs.run_id == github.run_id",
+        "needs.release_admission.outputs.run_attempt == github.run_attempt",
+        "needs.release_admission.outputs.workflow_sha == github.workflow_sha",
+        "needs.release_admission.outputs.source_date_epoch != ''",
+        "needs.windows.result == 'success'",
+        "needs.windows.outputs.package_payload_id != ''",
+        "needs.windows.outputs.package_binary_pins != ''",
+        "needs.inputs_windows.result == 'success'",
+        "needs.inputs_windows.outputs.pins != ''",
+    )
+
+    def test_windows_msi_consumes_inputs_windows_without_environment_or_secrets(self):
+        job = self.jobs["windows_msi"]
+        self.assertEqual(gate_value(self.jobs, "windows_msi"),
+                         " && ".join(self.MSI_GATE))
+        for forbidden in (
+            "environment:", "NATIVE_PIN_NAME", "NATIVE_APPROVAL_PIN",
+            "secrets.", "secrets[", "toJSON(needs)", "RUNTIME_PIN",
+            "INTCAD_MSI_ENVIRONMENT_PIN",
+        ):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, job)
+        self.assertEqual(job.count("needs.inputs_windows.outputs.pins"), 2)
+        for line in job.splitlines():
+            if "needs.inputs_windows.outputs.pins" in line:
+                self.assertTrue(
+                    re.fullmatch(
+                        r"\s+NATIVE_INPUT_PINS: "
+                        r"\$\{\{ needs\.inputs_windows\.outputs\.pins \}\}",
+                        line)
+                    or re.fullmatch(
+                        r"\s+needs\.inputs_windows\.outputs\.pins != ''(?: &&)?",
+                        line),
+                    line,
+                )
+        prepare = step_block(job, "prepare")
+        self.assertIn(
+            "          NATIVE_INPUT_PINS: "
+            "${{ needs.inputs_windows.outputs.pins }}", prepare)
+        self.assertEqual(prepare.count("needs.inputs_windows.outputs.pins"), 1)
+        self.assertNotIn(
+            "needs.inputs_windows.outputs.pins",
+            prepare.split("        run:", 1)[1])
+        self.assertIn(
+            "          NATIVE_ARTIFACT_TOKEN: ${{ github.token }}", prepare)
+        self.assertNotIn("INTCAD_LINUX_TAR_INPUT_PINS", job)
+        readback = step_block(job, "readback")
+        self.assertIn(
+            "          NATIVE_ARTIFACT_TOKEN: ${{ github.token }}", readback)
+        for step_id in ("stage", "upload"):
+            self.assertNotIn("github.token", step_block(job, step_id))
+        self.assertEqual(job.count("github.token"), 2)
+        self.assertIn("inputs_windows", needs(job))
+
     def test_native_installer_jobs_only_wait_for_their_own_build(self):
-        for name, build, kind in (("windows_msi", "windows", "msi"), ("macos_dmg", "macos", "dmg")):
+        for name, build, kind, dependencies in (
+                ("windows_msi", "windows", "msi",
+                 ["linux_tar_policy", "release_admission", "windows",
+                  "inputs_windows"]),
+                ("macos_dmg", "macos", "dmg",
+                 ["linux_tar_policy", "release_admission", "macos"])):
             job = self.jobs[name]
-            self.assertEqual(needs(job), ["linux_tar_policy", "release_admission", build])
+            self.assertEqual(needs(job), dependencies)
             self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", gate_value(self.jobs, name))
             self.assertIn(f"PAYLOAD_ID: ${{{{ needs.{build}.outputs.package_payload_id }}}}", job)
-            self.assertIn(f"NATIVE_PIN_NAME: INTCAD_{kind.upper()}_ENVIRONMENT_PIN", job)
+            if kind == "msi":
+                self.assertNotIn("NATIVE_PIN_NAME", job)
+                self.assertNotIn("NATIVE_APPROVAL_PIN", job)
+            else:
+                self.assertIn(f"NATIVE_PIN_NAME: INTCAD_{kind.upper()}_ENVIRONMENT_PIN", job)
             self.assertIn(f"native_package_workflow.py {kind} readback", job)
             self.assertNotIn("github.token", step_block(job, "stage"))
             self.assertNotIn("cargo", job)

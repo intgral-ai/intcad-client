@@ -28,6 +28,13 @@ EMPTY_SHA256 = intake._sha(b"")
 # The DMG kit: Apple's hdiutil builds the image, and codesign seals the
 # approved bundle ad hoc before it (native_package_readback.seal_app_bundle).
 DMG_KIT = {"hdiutil", "codesign"}
+INPUT_PINS_ENV = "NATIVE_INPUT_PINS"
+# package_inputs.MAX_ARTIFACT_PAGE_BYTES; not imported here to avoid a cycle.
+_LISTING_BYTES = 4 * 1024 * 1024
+_LISTING_ROUTE = re.compile(
+    r"repos/intgral-ai/intcad-client/actions/runs/[1-9][0-9]{0,19}/"
+    r"artifacts\?per_page=100&page=[1-5]"
+)
 
 
 class ClientArtifactRedirect(HTTPRedirectHandler):
@@ -51,8 +58,13 @@ class Reader:
         self.opener = build_opener(ProxyHandler({}), ClientArtifactRedirect())
 
     def _read(self, path, limit, sink):
-        intake._require(re.fullmatch(r"repos/intgral-ai/intcad-client/actions/artifacts/[1-9][0-9]*(?:/zip)?",
-                                     path), "invalid native artifact route")
+        intake._require(
+            re.fullmatch(
+                r"repos/intgral-ai/intcad-client/actions/artifacts/"
+                r"[1-9][0-9]*(?:/zip)?", path) is not None
+            or (_LISTING_ROUTE.fullmatch(path) is not None
+                and limit == _LISTING_BYTES),
+            "invalid native artifact route")
         request = Request("https://api.github.com/" + path, headers={
             "Authorization": "Bearer " + self.token, "User-Agent": "IntCAD-private-packaging",
         })
@@ -168,7 +180,68 @@ def extract_materials(path, approval_digest, binding, kind, stage, kit):
     return approval
 
 
-def prepare(kind, env, work, context):
+def _prepare_msi(env, work, context, *, now=None):
+    import package_inputs
+    import package_inputs_workflow as inputs_workflow
+
+    tools_lock = intake._load_tool_lock(env)
+    pins, pins_raw, pins_sha = inputs_workflow.parse_input_pins(
+        env.get(INPUT_PINS_ENV), "msi", context, tools_lock)
+    binding_sha256 = intake._environment_text(
+        env, "RELEASE_BINDING_SHA256", intake.SHA)
+    intake._require(pins["bindingSha256"] == binding_sha256,
+                    "MSI inputs pins binding differs from the release admission")
+    admission_id = intake._environment_number(env, "ADMISSION_ID")
+    admission_digest = intake._environment_text(
+        env, "ADMISSION_SHA256", intake.SHA)
+    payload_id = intake._environment_number(env, "PAYLOAD_ID")
+    payload_digest = intake._environment_text(
+        env, "PAYLOAD_SHA256", intake.SHA)
+    admission = pins["artifacts"]["admission"]
+    payload = pins["artifacts"]["payload"]
+    intake._require(
+        admission["artifactId"] == admission_id
+        and admission["digest"] == admission_digest
+        and admission["name"] == intake.ADMISSION_ARTIFACT_NAME,
+        "MSI inputs pins admission differs from the release admission")
+    payload_name = "intcad-native-package-payload-" + LANES["msi"][0]
+    intake._require(
+        payload["artifactId"] == payload_id
+        and payload["digest"] == payload_digest
+        and payload["name"] == payload_name,
+        "MSI inputs pins payload differs from the windows job outputs")
+    work.mkdir(mode=0o700)
+    reader = Reader(env["NATIVE_ARTIFACT_TOKEN"])
+    sampled, min_lifetime = package_inputs._sampled_time(
+        now, package_inputs.MIN_LIFETIME)
+    outer = work / "inputs-upload.zip"
+    inputs_workflow.verify_input_upload(
+        reader, context, pins, outer, now=sampled, min_lifetime=min_lifetime)
+    limits = inputs_workflow.member_limits("msi")
+    record = pins["formats"]["msi"]
+    member = record["approvalMember"]
+    archive = work / "approval.zip"
+    intake._extract_outer_member(
+        outer, member, record["approvalArchiveSha256"], limits[member],
+        archive)
+    raw = intake._read_zip_member(
+        archive, "approval.json", inputs_workflow.MSI_APPROVAL_BYTES)
+    intake._require(intake._sha(raw) == record["approvalSha256"],
+                    "MSI approval JSON digest mismatch")
+    for identifier, name, digest, filename in (
+        (admission["artifactId"], admission["name"], admission["digest"],
+         "admission.zip"),
+        (payload["artifactId"], payload["name"], payload["digest"],
+         "payload.zip"),
+    ):
+        download(reader, identifier, name, digest, work / filename,
+                 same_run=context)
+    intake._write_output(env, {"approval_sha256": record["approvalSha256"]})
+
+
+def prepare(kind, env, work, context, *, now=None):
+    if kind == "msi":
+        return _prepare_msi(env, work, context, now=now)
     pin = select_approval(env["NATIVE_APPROVAL_PIN"].encode(), kind, context, env["RELEASE_BINDING_SHA256"])
     reader = Reader(env["NATIVE_ARTIFACT_TOKEN"])
     work.mkdir(mode=0o700)

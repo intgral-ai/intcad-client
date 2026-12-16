@@ -124,6 +124,20 @@ def step_block(job, name):
     return JOBS[job][start:] if end == -1 else JOBS[job][start:end]
 
 
+def gate_conditions(job):
+    """Return every condition of a block ``if: >-`` gate, in order."""
+    match = re.search(r"^    if: >-\n((?:      .+\n)+)", JOBS[job], re.M)
+    if match is None:
+        raise AssertionError(f"{job} has no block gate")
+    conditions = []
+    for line in match.group(1).splitlines():
+        condition = line.strip()
+        if condition.endswith(" &&"):
+            condition = condition[:-2].strip()
+        conditions.append(condition)
+    return tuple(conditions)
+
+
 def read_output_for(case, environment):
     values = {}
     output = Path(environment["INTCAD_LINUX_TAR_OUTPUT"])
@@ -1628,14 +1642,54 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         "Select the same-run Linux inputs pins for this protected attempt")
     FOUR_JOBS = ("linux_tar_input", "linux_deb", "linux_rpm",
                  "linux_appimage")
+    LINUX_CONSUMER_GATE = (
+        "needs.linux_tar_policy.result == 'success'",
+        "needs.linux_tar_policy.outputs.enabled == 'true'",
+        "(github.event_name == 'workflow_dispatch' || "
+        "github.event_name == 'workflow_call')",
+        "github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/"
+        "desktop-release.yml@refs/heads/main'",
+        "github.repository == 'intgral-ai/intcad-client'",
+        "github.repository_id == '1472230509'",
+        "github.ref == 'refs/heads/main' && github.ref_protected",
+        "github.actor_id == '61653609'",
+        "github.run_attempt == '1'",
+        "needs.linux_build_payload.result == 'success'",
+        "needs.release_admission.result == 'success'",
+        "needs.linux_build_payload.outputs.verified == 'true'",
+        "needs.release_admission.outputs.approved == 'true'",
+        "needs.linux_build_payload.outputs.run_id == github.run_id",
+        "needs.linux_build_payload.outputs.run_attempt == "
+        "github.run_attempt",
+        "needs.release_admission.outputs.run_id == github.run_id",
+        "needs.release_admission.outputs.run_attempt == "
+        "github.run_attempt",
+        "needs.linux_build_payload.outputs.binding_sha256 == "
+        "needs.release_admission.outputs.binding_sha256",
+        "needs.linux_build_payload.outputs.qualification_sha256 == "
+        "needs.release_admission.outputs.qualification_sha256",
+        "needs.linux_build_payload.outputs.artifact_id != ''",
+        "needs.linux_build_payload.outputs.archive_sha256 != ''",
+        "needs.linux_build_payload.outputs.archive_bytes != ''",
+        "needs.linux_build_payload.outputs.inventory_sha256 != ''",
+        "needs.linux_build_payload.outputs.inventory_bytes != ''",
+        "needs.linux_build_payload.outputs.intcad_sha256 != ''",
+        "needs.linux_build_payload.outputs.intcad_bytes != ''",
+        "needs.linux_build_payload.outputs.intcad_cli_sha256 != ''",
+        "needs.linux_build_payload.outputs.intcad_cli_bytes != ''",
+        "needs.release_admission.outputs.artifact_id != ''",
+        "needs.release_admission.outputs.artifact_digest != ''",
+        "needs.inputs_linux.result == 'success'",
+        "needs.inputs_linux.outputs.pins != ''",
+    )
 
     def assert_pins_and_gate(self, name):
         job = JOBS[name]
         self.assertIn("inputs_linux", needs(name))
-        self.assertIn("needs.inputs_linux.result == 'success'", job)
-        self.assertIn("needs.inputs_linux.outputs.pins != ''", job)
+        self.assertEqual(gate_conditions(name), self.LINUX_CONSUMER_GATE)
         for forbidden in (
-            "environment:", "secrets.", "INTCAD_LINUX_TAR_ENVIRONMENT_SECRET",
+            "environment:", "secrets.", "secrets[",
+            "INTCAD_LINUX_TAR_ENVIRONMENT_SECRET",
             "INTCAD_LINUX_TAR_ENVIRONMENT_PIN", "INTCAD_LINUX_TAR_RUNTIME_PIN",
             "RUNTIME_PIN", "toJSON(needs)", "toJSON(job)",
         ):
@@ -1718,7 +1772,8 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         self.assertIn("linux_tar_policy", JOBS)
         policy = JOBS["linux_tar_policy"]
         self.assertNotIn("environment:", policy)
-        self.assertNotIn("secrets.", policy)
+        for forbidden in ("secrets.", "secrets["):
+            self.assertNotIn(forbidden, policy)
         self.assertNotIn("github.token", policy)
         self.assertNotIn("actions: read", policy)
         # Native formats must be able to use this gate without waiting for Linux.
@@ -1763,11 +1818,14 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
             with self.subTest(job=job_name):
                 job = JOBS[job_name]
                 self.assertNotIn("environment:", job)
-                self.assertNotIn("secrets.", job)
+                for forbidden in ("secrets.", "secrets["):
+                    self.assertNotIn(forbidden, job)
                 self.assertNotIn("INTCAD_LINUX_TAR_ENVIRONMENT_SECRET", job)
                 self.assertNotIn("INTCAD_LINUX_TAR_ENVIRONMENT_PIN", job)
                 self.assertNotIn("RUNTIME_PIN", job)
                 self.assertIn("inputs_linux", needs(job_name))
+                self.assertEqual(gate_conditions(job_name),
+                                 self.LINUX_CONSUMER_GATE)
 
     def test_one_linux_compile_and_no_new_registered_entry(self):
         text = WORKFLOW.read_text(encoding="utf-8")
@@ -1782,7 +1840,8 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
 
     def test_token_and_pins_boundaries_are_explicit(self):
         policy = step_block("linux_tar_policy", "Read the default-closed tarball policy")
-        for forbidden in ("github.token", "INTCAD_LINUX_TAR_GH_TOKEN", "secrets."):
+        for forbidden in ("github.token", "INTCAD_LINUX_TAR_GH_TOKEN",
+                          "secrets.", "secrets["):
             self.assertNotIn(forbidden, policy)
 
         job = JOBS["linux_tar_input"]

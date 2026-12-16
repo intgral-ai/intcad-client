@@ -644,10 +644,14 @@ def _hash_stream(stream):
 
 
 def _hash_path(path):
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    descriptor = os.open(path, flags)
     try:
         info = os.fstat(descriptor)
-        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                 and not (getattr(info, "st_file_attributes", 0)
+                          & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)),
                  "tarball byte source must be a regular single-link file")
         with os.fdopen(descriptor, "rb", closefd=False) as stream:
             measured, digest = _hash_stream(stream)

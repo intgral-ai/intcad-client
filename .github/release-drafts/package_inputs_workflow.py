@@ -364,6 +364,7 @@ def _validate_flatpak_pins(document, tools_lock):
                  "upload"}
              and git_source["tool"] == flatpak_git.SOURCE_TOOL
              and git_source["version"] == flatpak_git.GIT_VERSION
+             and git_source["version"] == source_tool.version
              and git_source["member"]
              == f"{flatpak_git.SOURCE_ROOT}.tar.xz"
              and git_source["memberSha256"] == source_tool.sha256

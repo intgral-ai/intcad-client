@@ -617,13 +617,57 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                     self.assertIn(
                         "needs.inputs_flatpak.outputs.pins != ''", body)
 
+    FANOUT_COMMON_PREFIX = (
+        "(github.event_name == 'workflow_dispatch' || "
+        "github.event_name == 'workflow_call')",
+        "github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/"
+        "desktop-release.yml@refs/heads/main'",
+        "github.repository == 'intgral-ai/intcad-client'",
+        "github.repository_id == '1472230509'",
+        "github.ref == 'refs/heads/main' && github.ref_protected",
+        "github.actor_id == '61653609' && github.run_attempt == '1'",
+        "needs.linux_tar_input.result == 'success'",
+        "needs.release_admission.result == 'success'",
+        "needs.linux_tar_input.outputs.verified == 'true'",
+        "needs.release_admission.outputs.approved == 'true'",
+        "needs.linux_tar_input.outputs.run_id == github.run_id",
+        "needs.linux_tar_input.outputs.run_attempt == github.run_attempt",
+        "needs.linux_tar_input.outputs.workflow_sha == "
+        "github.workflow_sha",
+        "needs.release_admission.outputs.run_id == github.run_id",
+        "needs.release_admission.outputs.run_attempt == "
+        "github.run_attempt",
+        "needs.release_admission.outputs.workflow_sha == "
+        "github.workflow_sha",
+        "needs.linux_tar_input.outputs.binding_sha256 == "
+        "needs.release_admission.outputs.binding_sha256",
+        "needs.linux_tar_input.outputs.artifact_id != ''",
+        "needs.linux_tar_input.outputs.archive_sha256 != ''",
+        "needs.linux_tar_input.outputs.archive_bytes != ''",
+        "needs.linux_tar_input.outputs.tarball_name != ''",
+        "needs.linux_tar_input.outputs.tarball_sha256 != ''",
+        "needs.linux_tar_input.outputs.tarball_bytes != ''",
+        "needs.linux_tar_input.outputs.handoff_sha256 != ''",
+        "needs.linux_tar_input.outputs.handoff_bytes != ''",
+        "needs.release_admission.outputs.artifact_id != ''",
+        "needs.release_admission.outputs.artifact_digest != ''",
+    )
+
+    def fanout_gate(self, inputs_name):
+        return self.FANOUT_COMMON_PREFIX + (
+            f"needs.{inputs_name}.result == 'success'",
+            f"needs.{inputs_name}.outputs.pins != ''",
+        )
+
     def test_arch_and_flatpak_have_no_environment_or_secrets_and_explicit_pins(self):
         for job, inputs_name in (("linux_arch", "inputs_linux"),
                                  ("linux_flatpak", "inputs_flatpak")):
             with self.subTest(job=job):
                 body = JOBS[job]
+                self.assertEqual(base.gate_conditions(job),
+                                 self.fanout_gate(inputs_name))
                 for forbidden in (
-                    "environment:", "secrets.", "FORMAT_PIN_NAME",
+                    "environment:", "secrets.", "secrets[", "FORMAT_PIN_NAME",
                     "FORMAT_RUNTIME_PIN", "ENVIRONMENT_PIN",
                     "ENVIRONMENT_SECRET", "RUNTIME_PIN", "toJSON(needs)",
                 ):
@@ -740,7 +784,8 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                 track = base.step_block(job, "Verify the installed tar offline" if job == "linux_tar"
                                         else "Produce and verify from the same Linux tar")
                 for forbidden in ("github.token", "INTCAD_LINUX_TAR_GH_TOKEN",
-                                  "INTCAD_LINUX_TAR_GH_PATH", "secrets."):
+                                  "INTCAD_LINUX_TAR_GH_PATH",
+                                  "secrets.", "secrets["):
                     self.assertNotIn(forbidden, track)
                 self.assertIn("linux_tarball_workflow.py smoke" if job == "linux_tar"
                               else "linux_tar_formats.py " + job[6:] + " build", track)
@@ -776,7 +821,8 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                         "linux_tar_smoke_host.py provision\n",
                         host,
                     )
-                    for forbidden in ("github.token", "secrets.", "GH_TOKEN",
+                    for forbidden in ("github.token", "secrets.", "secrets[",
+                                      "GH_TOKEN",
                                       "candidate", "steps."):
                         self.assertNotIn(forbidden, host)
                     self.assertLess(body.index(host), body.index(intake))
@@ -792,7 +838,8 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                 for forbidden in ("qualified:", "eligible:", "evidence_sha256:"):
                     self.assertNotIn(forbidden, body)
                 self.assertNotIn("environment:", body)
-                self.assertNotIn("secrets.", body)
+                for forbidden in ("secrets.", "secrets["):
+                    self.assertNotIn(forbidden, body)
                 self.assertEqual(
                     "linux_tarball_policy.json" in body, job != "linux_tar")
 

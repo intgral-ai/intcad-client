@@ -14,13 +14,14 @@ from contextlib import redirect_stderr, redirect_stdout
 import copy
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import unittest
 from unittest.mock import patch
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
 if SCRIPTS not in sys.path:
@@ -38,9 +39,10 @@ import test_package_inputs as base  # noqa: E402
 from test_package_assemble import TOOL_BYTES  # noqa: E402
 from test_package_assemble_same_run import SameRunAssemblyFixture  # noqa: E402
 from test_package_inputs import (  # noqa: E402
-    ADMISSION_ARTIFACT, DMG_PAYLOAD_ARTIFACT, DMG_RECEIPT_ARTIFACT,
-    FakeReader, LINUX_ARTIFACT, LINUX_RECEIPT_ARTIFACT, MSI_PAYLOAD_ARTIFACT,
-    MSI_RECEIPT_ARTIFACT, NOW, REPOSITORY_ID, RUN_ID, encode, sha,
+    ADMISSION_ARTIFACT, ADMISSION_NAME, DMG_PAYLOAD_ARTIFACT,
+    DMG_RECEIPT_ARTIFACT, FakeReader, LINUX_ARTIFACT, LINUX_RECEIPT_ARTIFACT,
+    MSI_PAYLOAD_ARTIFACT, MSI_PAYLOAD_NAME, MSI_RECEIPT_ARTIFACT, NOW,
+    REPOSITORY_ID, RUN_ID, encode, sha,
 )
 from test_package_tools import (  # noqa: E402
     FAKE_ZSTD, JAMMY, Opener, deb_bytes, entry, tar_bytes,
@@ -62,6 +64,11 @@ JAMMY_READY = all(
     and sha(Path(f"/usr/bin/{name}").read_bytes()) == digest
     for name, digest in producer.JAMMY_TOOLS.items())
 SENTINEL = "intcad-package-inputs-test-sentinel"
+NATIVE_INPUT_PINS_ENV = "NATIVE_INPUT_PINS"
+
+
+def canonical_json(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 class _Stop(Exception):
@@ -78,6 +85,26 @@ def read_outputs(path):
 
 
 class PackageInputsWorkflowFixture(SameRunAssemblyFixture):
+    def setUp(self):
+        original = same_run.lock_entries
+
+        def lock_entries():
+            rows, bodies = original()
+            bodies = dict(bodies)
+            for row in rows:
+                if row["name"] == "git-source":
+                    old = row["url"]
+                    row["version"] = "2.56.1"
+                    row["url"] = (
+                        "https://www.kernel.org/pub/software/scm/git/"
+                        "git-2.56.1.tar.xz")
+                    if old in bodies:
+                        bodies[row["url"]] = bodies.pop(old)
+            return rows, bodies
+
+        with patch.object(same_run, "lock_entries", lock_entries):
+            super().setUp()
+
     def next_serial(self, label):
         self._serial_count = getattr(self, "_serial_count", 0) + 1
         return self.directory / f"{label}-{self._serial_count}"
@@ -191,6 +218,23 @@ class PackageInputsWorkflowFixture(SameRunAssemblyFixture):
 
     def refusal(self):
         return self.assertRaises(package_inputs.Refused)
+
+    def _msi_upload(self):
+        """Assemble real MSI inputs, wrap the seven members, and emit pins."""
+        handoff, env, outputs, runner, output = self.assemble("msi")
+        publish = Path(outputs["publish"])
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
+            for path in sorted(publish.iterdir(), key=lambda item: item.name):
+                archive.writestr(path.name, path.read_bytes())
+        wrapped = buffer.getvalue()
+        artifact_name = module.ARTIFACT_NAMES["msi"]
+        artifact_id = 920001
+        self.replace(artifact_name, artifact_id, wrapped)
+        pins_text, pins = self.emit(
+            env, upload_id=str(artifact_id), digest=sha(wrapped))
+        context = module._trusted_context(env)
+        return pins_text, pins, context, wrapped, artifact_id
 
 
 class LocatorContractTests(PackageInputsWorkflowFixture):
@@ -977,22 +1021,6 @@ class HandoffBindingTests(PackageInputsWorkflowFixture):
 
 
 class SharedPinsParserTests(PackageInputsWorkflowFixture):
-    def _msi_upload(self):
-        handoff, env, outputs, runner, output = self.assemble("msi")
-        publish = Path(outputs["publish"])
-        buffer = io.BytesIO()
-        with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
-            for path in sorted(publish.iterdir(), key=lambda item: item.name):
-                archive.writestr(path.name, path.read_bytes())
-        wrapped = buffer.getvalue()
-        artifact_name = module.ARTIFACT_NAMES["msi"]
-        artifact_id = 920001
-        self.replace(artifact_name, artifact_id, wrapped)
-        pins_text, pins = self.emit(
-            env, upload_id=str(artifact_id), digest=sha(wrapped))
-        context = module._trusted_context(env)
-        return pins_text, pins, context, wrapped, artifact_id
-
     def test_parse_input_pins_checks_canonical_fields_kind_run_and_upload(self):
         pins_text, pins, context, _, _ = self._msi_upload()
         document, raw, digest = module.parse_input_pins(
@@ -1276,6 +1304,29 @@ class SharedPinsParserTests(PackageInputsWorkflowFixture):
                 self.directory / "flatpak-bad.zip", now=NOW,
                 min_lifetime=package_inputs.MIN_LIFETIME)
 
+    def test_flatpak_git_source_version_must_match_the_tool_lock(self):
+        import flatpak_git
+
+        text, pins, context, _, _ = self._flatpak_upload()
+        lock = json.loads(self.lock_raw)
+        row = next(row for row in lock["tools"]
+                   if row["name"] == flatpak_git.SOURCE_TOOL)
+        row["version"] = flatpak_git.GIT_VERSION + ".drift"
+        drifted_raw = canonical_json(lock).encode("utf-8") + b"\n"
+        path = self.directory / "drifted-package-lock.json"
+        path.write_bytes(drifted_raw)
+        drifted_lock = tools.load_tool_lock(path)
+        # Keep the lock digest honest: only the git-source tool version drifts
+        # from the code constant and from the pins document.
+        changed = copy.deepcopy(pins)
+        changed["toolLockSha256"] = sha(drifted_raw)
+        with self.refusal():
+            module.parse_input_pins(
+                canonical_json(changed), "flatpak", context, drifted_lock)
+        # The unchanged pins still bind the original lock, not the drifted one.
+        with self.refusal():
+            module.parse_input_pins(text, "flatpak", context, drifted_lock)
+
     def test_verify_input_upload_checks_listing_expiry_before_download(self):
         pins_text, pins, context, wrapped, artifact_id = self._msi_upload()
         artifact_name = module.ARTIFACT_NAMES["msi"]
@@ -1378,6 +1429,317 @@ class SharedPinsParserTests(PackageInputsWorkflowFixture):
                         FakeReader(self.routes()), context, pins,
                         self.directory / "tight-msi.zip", now=NOW,
                         min_lifetime=package_inputs.MIN_LIFETIME)
+
+
+class MsiNativePrepareTests(PackageInputsWorkflowFixture):
+    """windows_msi prepare consumes one explicit same-run MSI pins document."""
+
+    def setUp(self):
+        super().setUp()
+        self.policy_path = self.make_policy(enabled=True)
+        (self.native_pins_text, self.native_pins, self.native_context,
+         self.native_wrapped, self.native_artifact_id) = self._msi_upload()
+        with ZipFile(io.BytesIO(self.native_wrapped)) as archive:
+            self.native_outer_members = {
+                name: archive.read(name) for name in archive.namelist()}
+        self.assertEqual(set(self.native_outer_members),
+                         module.member_set("msi"))
+        with ZipFile(io.BytesIO(
+                self.native_outer_members["approval-msi.zip"])) as archive:
+            self.native_approval_raw = archive.read("approval.json")
+
+    def make_policy(self, *, enabled, lock_raw=None):
+        directory = self.next_serial("native-policy")
+        directory.mkdir()
+        policy = directory / "linux_tarball_policy.json"
+        policy.write_bytes(json.dumps({
+            "schemaVersion": intake.POLICY_SCHEMA_VERSION,
+            "kind": intake.POLICY_KIND,
+            "enabled": enabled,
+        }, sort_keys=True).encode("utf-8"))
+        (directory / intake.TOOL_LOCK_NAME).write_bytes(
+            self.lock_raw if lock_raw is None else lock_raw)
+        return policy
+
+    def prepare_environment(self, pins_text=None, *, policy=None, **changes):
+        pins = self.native_pins
+        admission = pins["artifacts"]["admission"]
+        payload = pins["artifacts"]["payload"]
+        env, _, _ = self.make_env("msi")
+        env.update({
+            NATIVE_INPUT_PINS_ENV: (
+                self.native_pins_text if pins_text is None else pins_text),
+            "INTCAD_LINUX_TAR_POLICY": str(policy or self.policy_path),
+            "RELEASE_BINDING_SHA256": pins["bindingSha256"],
+            "ADMISSION_ID": str(admission["artifactId"]),
+            "ADMISSION_SHA256": admission["digest"],
+            "PAYLOAD_ID": str(payload["artifactId"]),
+            "PAYLOAD_SHA256": payload["digest"],
+            "NATIVE_ARTIFACT_TOKEN": "synthetic-native-read-token",
+            "INTCAD_LINUX_TAR_OUTPUT": str(
+                self.next_serial("native-output")),
+        })
+        env.update(changes)
+        return env
+
+    def target_requests(self):
+        prefix = f"repos/{payload.REPOSITORY}/actions"
+        return (
+            f"{prefix}/runs/{RUN_ID}/artifacts?per_page=100&page=1",
+            f"{prefix}/artifacts/{self.native_artifact_id}",
+            f"{prefix}/artifacts/{self.native_artifact_id}/zip",
+            f"{prefix}/artifacts/{ADMISSION_ARTIFACT}",
+            f"{prefix}/artifacts/{ADMISSION_ARTIFACT}/zip",
+            f"{prefix}/artifacts/{MSI_PAYLOAD_ARTIFACT}",
+            f"{prefix}/artifacts/{MSI_PAYLOAD_ARTIFACT}/zip",
+        )
+
+    def read_output(self, env):
+        path = Path(env["INTCAD_LINUX_TAR_OUTPUT"])
+        if not path.exists():
+            return {}
+        values = {}
+        for line in path.read_text(encoding="utf-8").splitlines():
+            key, _, value = line.partition("=")
+            values[key] = value
+        return values
+
+    def run_prepare(self, env, context=None, *, now=NOW):
+        context = self.native_context if context is None else context
+        work = self.next_serial("native-msi")
+        reader = FakeReader(self.routes())
+        with patch.object(native_workflow, "Reader", return_value=reader):
+            native_workflow.prepare("msi", env, work, context, now=now)
+        return work, env, reader
+
+    def refuse_without_reader(self, env, context=None):
+        context = self.native_context if context is None else context
+        work = self.next_serial("native-msi-refused")
+        with patch.object(native_workflow, "Reader",
+                          side_effect=AssertionError(
+                              "artifact reader created before pins check")):
+            with self.assertRaises(intake.Refused):
+                native_workflow.prepare("msi", env, work, context, now=NOW)
+        self.assertEqual(self.read_output(env), {})
+
+    def refuse_after_reader(self, env, context=None):
+        context = self.native_context if context is None else context
+        work = self.next_serial("native-msi-refused")
+        reader = FakeReader(self.routes())
+        with patch.object(native_workflow, "Reader", return_value=reader):
+            with self.assertRaises(intake.Refused):
+                native_workflow.prepare("msi", env, work, context, now=NOW)
+        self.assertEqual(self.read_output(env), {})
+        return work, reader
+
+    def replace_outer(self, members):
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
+            for name in sorted(members):
+                archive.writestr(name, members[name])
+        raw = buffer.getvalue()
+        self.replace(module.ARTIFACT_NAMES["msi"], self.native_artifact_id,
+                     raw)
+        changed = copy.deepcopy(self.native_pins)
+        changed["upload"]["digest"] = sha(raw)
+        return canonical_json(changed)
+
+    def test_msi_prepare_measures_outer_once_and_keeps_original_approval(self):
+        self.assertEqual(native_workflow.INPUT_PINS_ENV, NATIVE_INPUT_PINS_ENV)
+        env = self.prepare_environment()
+        work, env, reader = self.run_prepare(env)
+        values = self.read_output(env)
+        self.assertEqual(values, {
+            "approval_sha256":
+                self.native_pins["formats"]["msi"]["approvalSha256"]})
+        self.assertEqual(reader.requests, list(self.target_requests()))
+        self.assertEqual((work / "inputs-upload.zip").read_bytes(),
+                         self.native_wrapped)
+        self.assertEqual(
+            (work / "approval.zip").read_bytes(),
+            self.native_outer_members["approval-msi.zip"])
+        self.assertEqual((work / "admission.zip").read_bytes(),
+                         self.blobs[ADMISSION_NAME])
+        self.assertEqual((work / "payload.zip").read_bytes(),
+                         self.blobs[MSI_PAYLOAD_NAME])
+
+    def test_msi_prepare_main_reads_explicit_pins_and_writes_output(self):
+        env = self.prepare_environment()
+        reader = FakeReader(self.routes())
+        with patch.object(sys, "argv",
+                          ["native_package_workflow.py", "msi", "prepare"]), \
+                patch.dict(os.environ, env, clear=True), \
+                patch.object(native_workflow, "Reader", return_value=reader), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(native_workflow.main(), 0)
+        self.assertEqual(self.read_output(env), {
+            "approval_sha256":
+                self.native_pins["formats"]["msi"]["approvalSha256"]})
+        self.assertEqual(reader.requests, list(self.target_requests()))
+
+    def test_msi_prepare_absent_malformed_and_mismatched_pins_refused(self):
+        cases = {}
+        for label, mutate in (
+                ("wrong run", lambda d: d["run"].__setitem__(
+                    "id", RUN_ID + 1)),
+                ("wrong attempt", lambda d: d["run"].__setitem__(
+                    "attempt", 2)),
+                ("wrong workflow", lambda d: d["run"].__setitem__(
+                    "workflowSha", "d" * 40)),
+                ("wrong lane", lambda d: d.__setitem__("lane", "dmg")),
+                ("wrong binding", lambda d: d.__setitem__(
+                    "bindingSha256", sha(b"another binding"))),
+                ("wrong tool lock", lambda d: d.__setitem__(
+                    "toolLockSha256", sha(b"another tool lock"))),
+                ("wrong payload id", lambda d: d["artifacts"]["payload"]
+                    .__setitem__("artifactId", MSI_PAYLOAD_ARTIFACT + 1)),
+                ("wrong payload digest", lambda d: d["artifacts"]["payload"]
+                    .__setitem__("digest", sha(b"another payload"))),
+                ("wrong admission id", lambda d: d["artifacts"]["admission"]
+                    .__setitem__("artifactId", ADMISSION_ARTIFACT + 1)),
+                ("wrong upload id", lambda d: d["upload"].__setitem__(
+                    "artifactId", True)),
+        ):
+            changed = copy.deepcopy(self.native_pins)
+            mutate(changed)
+            cases[label] = canonical_json(changed)
+        tests = [
+            ("absent", self.prepare_environment(None)),
+            ("empty", self.prepare_environment("")),
+            ("non-canonical",
+             self.prepare_environment(self.native_pins_text + " ")),
+        ]
+        for label, pins_text in cases.items():
+            tests.append((label, self.prepare_environment(pins_text)))
+        tests.extend((
+            ("env binding",
+             self.prepare_environment(RELEASE_BINDING_SHA256=sha(b"other"))),
+            ("env payload id",
+             self.prepare_environment(PAYLOAD_ID=str(
+                 MSI_PAYLOAD_ARTIFACT + 1))),
+            ("env payload digest",
+             self.prepare_environment(PAYLOAD_SHA256=sha(b"other payload"))),
+            ("env admission id",
+             self.prepare_environment(ADMISSION_ID=str(
+                 ADMISSION_ARTIFACT + 1))),
+            ("env admission digest",
+             self.prepare_environment(ADMISSION_SHA256=sha(b"other"))),
+        ))
+        for label, env in tests:
+            with self.subTest(label=label):
+                env = dict(env)
+                if label == "absent":
+                    env.pop(NATIVE_INPUT_PINS_ENV, None)
+                self.refuse_without_reader(env)
+
+    def test_msi_prepare_wrong_upload_and_members_are_refused(self):
+        for label, mutate in (
+                ("upload id", lambda d: d["upload"].__setitem__(
+                    "artifactId", self.native_artifact_id + 1)),
+                ("upload digest", lambda d: d["upload"].__setitem__(
+                    "digest", sha(b"other outer upload"))),
+        ):
+            with self.subTest(label=label):
+                changed = copy.deepcopy(self.native_pins)
+                mutate(changed)
+                env = self.prepare_environment(canonical_json(changed))
+                work, reader = self.refuse_after_reader(env)
+                self.assertTrue(reader.requests)
+                self.assertNotIn(
+                    f"repos/{payload.REPOSITORY}/actions/artifacts/"
+                    f"{self.native_artifact_id}/zip", reader.requests)
+                self.assertFalse((work / "inputs-upload.zip").exists())
+
+        for label in ("missing", "extra"):
+            with self.subTest(label=label):
+                if label == "missing":
+                    members = {name: raw for name, raw in
+                               self.native_outer_members.items()
+                               if name != "inventory-msi.json"}
+                else:
+                    members = self.native_outer_members | {
+                        "extra.json": b"{}"}
+                try:
+                    changed = self.replace_outer(members)
+                    env = self.prepare_environment(changed)
+                    self.refuse_after_reader(env)
+                finally:
+                    self.replace(module.ARTIFACT_NAMES["msi"],
+                                 self.native_artifact_id, self.native_wrapped)
+
+        with self.subTest(label="inner approval digest"):
+            members = dict(self.native_outer_members)
+            members["approval-msi.zip"] = b"tampered approval archive"
+            try:
+                env = self.prepare_environment(self.replace_outer(members))
+                self.refuse_after_reader(env)
+            finally:
+                self.replace(module.ARTIFACT_NAMES["msi"],
+                             self.native_artifact_id, self.native_wrapped)
+
+        with self.subTest(label="approval json digest"):
+            changed = copy.deepcopy(self.native_pins)
+            changed["formats"]["msi"]["approvalSha256"] = sha(
+                b"another approval json")
+            env = self.prepare_environment(canonical_json(changed))
+            work = self.next_serial("native-msi-refused")
+            reader = FakeReader(self.routes())
+            with patch.object(native_workflow, "Reader", return_value=reader):
+                with self.assertRaisesRegex(intake.Refused,
+                                            "approval JSON digest"):
+                    native_workflow.prepare(
+                        "msi", env, work, self.native_context, now=NOW)
+            self.assertEqual(self.read_output(env), {})
+
+    def test_msi_prepare_streams_approval_archive_past_json_limit(self):
+        self.assertEqual(module.MSI_APPROVAL_BYTES, 16 * 1024 * 1024)
+        self.assertEqual(
+            module.member_limits("msi")["approval-msi.zip"],
+            native_workflow.ZIP_LIMIT)
+        self.assertEqual(native_workflow.ZIP_LIMIT, 2 * 1024 * 1024 * 1024)
+        large = b"\xa5" * (module.MSI_APPROVAL_BYTES + 1024)
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w", compression=ZIP_STORED) as archive:
+            archive.writestr("approval.json", self.native_approval_raw)
+            archive.writestr("files/large.bin", large)
+        approval_archive = buffer.getvalue()
+        self.assertGreater(len(approval_archive), module.MSI_APPROVAL_BYTES)
+        members = dict(self.native_outer_members)
+        members["approval-msi.zip"] = approval_archive
+        changed = copy.deepcopy(self.native_pins)
+        changed["members"]["approval-msi.zip"] = sha(approval_archive)
+        changed["formats"]["msi"]["approvalArchiveSha256"] = sha(
+            approval_archive)
+        pins_text = self.replace_outer(members)
+        pins_document = json.loads(pins_text)
+        pins_document["members"] = changed["members"]
+        pins_document["formats"] = changed["formats"]
+        try:
+            env = self.prepare_environment(canonical_json(pins_document))
+            work, env, _ = self.run_prepare(env)
+            self.assertEqual((work / "approval.zip").read_bytes(),
+                             approval_archive)
+            self.assertEqual(self.read_output(env), {
+                "approval_sha256": changed["formats"]["msi"]
+                ["approvalSha256"]})
+        finally:
+            self.replace(module.ARTIFACT_NAMES["msi"],
+                         self.native_artifact_id, self.native_wrapped)
+
+    def test_msi_prepare_refuses_a_disabled_policy(self):
+        disabled = self.make_policy(enabled=False)
+        env = self.prepare_environment(policy=disabled)
+        with patch.object(sys, "argv",
+                          ["native_package_workflow.py", "msi", "prepare"]), \
+                patch.dict(os.environ, env, clear=True), \
+                patch.object(native_workflow, "Reader",
+                             side_effect=AssertionError(
+                                 "reader created for disabled policy")), \
+                redirect_stdout(io.StringIO()) as out, \
+                redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(native_workflow.main(), 1)
+        self.assertEqual(self.read_output(env), {})
+        self.assertIn("Native package step refused", err.getvalue())
 
 
 class ZstdDebWorkflowFixture(PackageInputsWorkflowFixture):

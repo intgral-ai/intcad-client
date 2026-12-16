@@ -3134,7 +3134,7 @@ jobs:
 
   windows_msi:
     name: Produce and verify private MSI
-    needs: [linux_tar_policy, release_admission, windows]
+    needs: [linux_tar_policy, release_admission, windows, inputs_windows]
     if: >-
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
@@ -3146,11 +3146,11 @@ jobs:
       needs.release_admission.outputs.source_date_epoch != '' &&
       needs.windows.result == 'success' &&
       needs.windows.outputs.package_payload_id != '' &&
-      needs.windows.outputs.package_binary_pins != ''
+      needs.windows.outputs.package_binary_pins != '' &&
+      needs.inputs_windows.result == 'success' &&
+      needs.inputs_windows.outputs.pins != ''
     runs-on: windows-2025
     timeout-minutes: 35
-    environment:
-      name: intcad-linux-tarball-approval
     permissions:
       contents: read
       actions: read
@@ -3164,7 +3164,6 @@ jobs:
       PAYLOAD_BINARY_PINS: ${{ needs.windows.outputs.package_binary_pins }}
       # The staged desktop program must carry this release's build-info record.
       RELEASE_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
-      NATIVE_PIN_NAME: INTCAD_MSI_ENVIRONMENT_PIN
     outputs:
       verified: ${{ steps.readback.outputs.verified }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
@@ -3178,7 +3177,7 @@ jobs:
         id: prepare
         shell: bash
         env:
-          NATIVE_APPROVAL_PIN: ${{ secrets[env.NATIVE_PIN_NAME] }}
+          NATIVE_INPUT_PINS: ${{ needs.inputs_windows.outputs.pins }}
           NATIVE_ARTIFACT_TOKEN: ${{ github.token }}
         run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python -B control/.github/release-drafts/native_package_workflow.py msi prepare
       - name: Package approved bytes and verify the private installer
