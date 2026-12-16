@@ -2013,6 +2013,10 @@ mod tests {
             self.entries.lock().unwrap().insert(key.to_owned(), value.to_owned());
         }
 
+        fn remove_raw(&self, key: &str) {
+            self.entries.lock().unwrap().remove(key);
+        }
+
         fn keys(&self) -> Vec<String> {
             self.entries.lock().unwrap().keys().cloned().collect()
         }
@@ -2023,6 +2027,16 @@ mod tests {
 
         fn index_keys(&self) -> Vec<String> {
             self.keys().into_iter().filter(|key| key.starts_with("credentials/index")).collect()
+        }
+
+        fn index_snapshot(&self) -> BTreeMap<String, String> {
+            self.entries
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(key, _)| key.starts_with("credentials/index"))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
         }
     }
 
@@ -2053,13 +2067,17 @@ mod tests {
         }
     }
 
-    fn signed_in_session(store: BoundedStore) -> CredentialSession {
+    fn signed_in_session_named(store: BoundedStore, account: &str, installation: &str) -> CredentialSession {
         let mut session = CredentialSession::new(Box::new(store));
         let provider = ProviderSession::from_authorized("provider_account_one".to_owned(), Secret::new("provider_access_token_one"));
-        let product = ProductSession::from_trusted_exchange("account_one", Secret::new("product_session_one"), None);
+        let product = ProductSession::from_trusted_exchange(account, Secret::new("product_session_one"), None);
         session.persist_verified_login(&provider, &product, 1, &|| true).unwrap();
-        CredentialHandoff::installation_credential(&mut session, "installation_one", Secret::new("installation_credential_one")).unwrap();
+        CredentialHandoff::installation_credential(&mut session, installation, Secret::new("installation_credential_one")).unwrap();
         session
+    }
+
+    fn signed_in_session(store: BoundedStore) -> CredentialSession {
+        signed_in_session_named(store, "account_one", "installation_one")
     }
 
     fn grant_id(index: usize) -> GrantId {
@@ -2120,6 +2138,100 @@ mod tests {
             assert!(!key.starts_with("install/"), "an installation credential remains");
             assert!(!key.starts_with("auth/"), "an auth credential remains");
         }
+    }
+
+    fn chunk_keys(store: &BoundedStore) -> Vec<String> {
+        let mut keys: Vec<(usize, String)> = store
+            .keys()
+            .into_iter()
+            .filter_map(|key| {
+                key.strip_prefix(INDEX_CHUNK_PREFIX).and_then(|index| index.parse::<usize>().ok()).map(|index| (index, key))
+            })
+            .collect();
+        keys.sort_by_key(|(index, _)| *index);
+        keys.into_iter().map(|(_, key)| key).collect()
+    }
+
+    fn still_nameable_keys(store: &BoundedStore) -> BTreeSet<String> {
+        let mut keys = BTreeSet::new();
+        if let Some(raw) = store.value(INDEX_KEY) {
+            for line in raw.split('\n').filter(|line| !line.is_empty()) {
+                if valid_stored_key(line) {
+                    keys.insert(line.to_owned());
+                }
+            }
+        }
+        for key in store.keys().into_iter().filter(|key| key.starts_with(INDEX_CHUNK_PREFIX)) {
+            let Some(raw) = store.value(&key) else { continue };
+            if raw.is_empty() || raw.len() > MAX_INDEX_CHUNK_BYTES || has_control(&raw) || !raw.is_ascii() {
+                continue;
+            }
+            for entry in raw.split(INDEX_SEPARATOR) {
+                if valid_stored_key(entry) {
+                    keys.insert(entry.to_owned());
+                }
+            }
+        }
+        keys
+    }
+
+    fn assert_use_fails_closed(store: &BoundedStore) {
+        let before = store.index_snapshot();
+        let mut session = CredentialSession::new(Box::new(store.clone()));
+        let refused =
+            CredentialHandoff::settlement_credential(&mut session, &operation_id(100), Secret::new("settlement_after_torn_index"));
+        assert!(refused.is_err(), "a torn index must refuse credential writes");
+        assert!(store.index_snapshot() == before, "a refused write must not modify the torn index");
+    }
+
+    fn assert_fixed_cleared(store: &BoundedStore) {
+        assert!(store.value(INDEX_KEY).is_none(), "the legacy index value remains");
+        assert!(store.index_keys().is_empty(), "an index entry remains");
+        assert!(store.value(ACCOUNT_KEY).is_none(), "the account label remains");
+        assert!(store.value(INSTALLATION_ID_KEY).is_none(), "the installation label remains");
+        assert!(store.value(INSTALLATION_CREDENTIAL_KEY).is_none(), "the installation credential remains");
+        assert!(store.value(PRODUCT_SESSION_KEY).is_none(), "the product session remains");
+        assert!(store.value(SESSION_BINDING_KEY).is_none(), "the session binding remains");
+        assert!(store.value(PROVIDER_ACCOUNT_KEY).is_none(), "the provider account remains");
+        assert!(store.value(PROVIDER_ACCESS_TOKEN_KEY).is_none(), "the provider token remains");
+        for key in store.keys() {
+            assert!(!key.starts_with("auth/"), "an auth key remains");
+            assert!(!key.starts_with("install/"), "an installation key remains");
+            assert!(!key.starts_with("provider/"), "a provider key remains");
+            assert!(!key.starts_with("account/"), "an account key remains");
+        }
+    }
+
+    fn assert_fresh_sign_in_and_operations_work(store: &BoundedStore) {
+        let mut fresh = signed_in_session_named(store.clone(), "account_fresh", "installation_fresh");
+        assert!(fresh.authenticated_scope().is_some());
+        for index in 0..200 {
+            assert!(add_billed_operation(&mut fresh, index).is_ok(), "fresh operation {index} must persist");
+        }
+        assert!(fresh.authenticated_scope().is_some());
+        for key in store.index_keys() {
+            let value = store.value(&key).unwrap();
+            assert!(bounded_value(&value), "index value must fit the platform limit");
+        }
+    }
+
+    fn run_torn_reset_scenario(tear: impl FnOnce(&BoundedStore, &[String])) {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let chunks = chunk_keys(&store);
+        assert!(chunks.len() > 2, "the fixture must span several chunks plus the head");
+        tear(&store, &chunks);
+        let still_nameable = still_nameable_keys(&store);
+        assert!(!still_nameable.is_empty());
+        assert_use_fails_closed(&store);
+        let mut restarted = CredentialSession::new(Box::new(store.clone()));
+        restarted.sign_out().unwrap();
+        assert_fixed_cleared(&store);
+        for key in &still_nameable {
+            assert!(store.value(key).is_none(), "a still-nameable credential remains after reset");
+        }
+        assert_fresh_sign_in_and_operations_work(&store);
     }
 
     #[test]
@@ -2186,20 +2298,25 @@ mod tests {
         let store = BoundedStore::default();
         let mut session = populated_session(store.clone(), 40);
         assert!(session.authenticated_scope().is_some());
-        let index_keys = store.index_keys();
-        assert!(index_keys.len() > 2, "the fixture must span several chunks plus the head");
-        let target = index_keys.iter().find(|key| key.starts_with("credentials/index/") && !key.ends_with("/head")).cloned().unwrap();
+        let chunks = chunk_keys(&store);
+        assert!(chunks.len() > 2, "the fixture must span several chunks plus the head");
         let replacement = format!("scope/{:064x}/operation/op_tornwrite_0001/proof", 99u8);
-        store.insert_raw(&target, &replacement);
+        store.insert_raw(&replacement, "torn_secret_value");
+        store.insert_raw(&chunks[0], &replacement);
+        let still_nameable = still_nameable_keys(&store);
 
         let refused =
             CredentialHandoff::settlement_credential(&mut session, &operation_id(100), Secret::new("settlement_after_torn_write"));
         assert!(refused.is_err(), "a torn index must refuse new credential writes");
 
         let fresh = CredentialSession::new(Box::new(store.clone()));
-        assert!(fresh.sign_out().is_err(), "cleanup must fail closed while the index is torn");
-        assert!(fresh.logout_pending().unwrap(), "the sign-out tombstone stays in place");
-        assert!(fresh.authenticated_scope().is_none(), "no authority may be restored from a torn store");
+        fresh.sign_out().unwrap();
+        assert!(!fresh.logout_pending().unwrap(), "the completed sign-out removes its tombstone");
+        assert!(fresh.authenticated_scope().is_none(), "no authority may be restored from a reset store");
+        assert_fixed_cleared(&store);
+        for key in &still_nameable {
+            assert!(store.value(key).is_none(), "a still-nameable credential remains after sign-out");
+        }
     }
 
     #[test]
@@ -2223,5 +2340,205 @@ mod tests {
         assert_no_index_or_credentials(&clear_store);
         assert!(clear_store.index_keys().is_empty());
         assert!(clear_store.value(PROVIDER_ACCOUNT_KEY).as_deref() == Some("provider_account_two"));
+    }
+
+    #[test]
+    fn torn_index_at_each_write_point_resets_and_allows_fresh_sign_in() {
+        run_torn_reset_scenario(|store, chunks| {
+            let head = store.value(INDEX_HEAD_KEY).unwrap();
+            let replacement = format!("scope/{:064x}/operation/op_torn_chunk_0001/proof", 99u8);
+            store.insert_raw(&replacement, "torn_secret_value");
+            store.insert_raw(&chunks[0], &replacement);
+            assert!(store.value(INDEX_HEAD_KEY).as_deref() == Some(head.as_str()), "the head must stay old");
+        });
+        run_torn_reset_scenario(|store, chunks| {
+            store.remove_raw(chunks.last().unwrap());
+        });
+        run_torn_reset_scenario(|store, chunks| {
+            let head = format!("{INDEX_HEAD_PREFIX}{}/{}", chunks.len() + 1, "0".repeat(64));
+            store.insert_raw(INDEX_HEAD_KEY, &head);
+        });
+        run_torn_reset_scenario(|store, _chunks| {
+            let head = store.value(INDEX_HEAD_KEY).unwrap();
+            let (prefix, digest) = head.rsplit_once('/').unwrap();
+            let bad = if digest == "0".repeat(64) { "1".repeat(64) } else { "0".repeat(64) };
+            store.insert_raw(INDEX_HEAD_KEY, &format!("{prefix}/{bad}"));
+        });
+        run_torn_reset_scenario(|store, _chunks| {
+            store.insert_raw(INDEX_HEAD_KEY, "not-a-valid-index-head");
+        });
+    }
+
+    #[test]
+    fn a_legacy_value_plus_torn_new_index_resets_and_allows_fresh_sign_in() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let legacy = vec![
+            format!("scope/{:064x}/operation/op_legacy_extra_0001/proof", 201u8),
+            format!("scope/{:064x}/operation/op_legacy_extra_0002/settlement", 202u8),
+        ];
+        for key in &legacy {
+            store.insert_raw(key, "legacy_secret_value");
+        }
+        store.insert_raw(INDEX_KEY, &legacy.join("\n"));
+        let chunks = chunk_keys(&store);
+        store.remove_raw(chunks.last().unwrap());
+        let still_nameable = still_nameable_keys(&store);
+        for key in &legacy {
+            assert!(still_nameable.contains(key));
+        }
+        assert_use_fails_closed(&store);
+
+        let mut restarted = CredentialSession::new(Box::new(store.clone()));
+        restarted.sign_out().unwrap();
+        assert_fixed_cleared(&store);
+        for key in &still_nameable {
+            assert!(store.value(key).is_none(), "a still-nameable credential remains after reset");
+        }
+        assert_fresh_sign_in_and_operations_work(&store);
+    }
+
+    #[test]
+    fn clear_account_change_and_fresh_sign_in_reset_a_torn_index() {
+        let tear = |store: &BoundedStore| {
+            let head = store.value(INDEX_HEAD_KEY).unwrap();
+            let (prefix, digest) = head.rsplit_once('/').unwrap();
+            let bad = if digest == "0".repeat(64) { "1".repeat(64) } else { "0".repeat(64) };
+            store.insert_raw(INDEX_HEAD_KEY, &format!("{prefix}/{bad}"));
+        };
+
+        let clear_store = BoundedStore::default();
+        let session = populated_session(clear_store.clone(), 40);
+        drop(session);
+        tear(&clear_store);
+        let still_nameable = still_nameable_keys(&clear_store);
+        let mut clearing = CredentialSession::new(Box::new(clear_store.clone()));
+        clearing.complete_provider_login("provider_account_two", "provider_access_token_two").unwrap();
+        assert_fixed_cleared(&clear_store);
+        for key in &still_nameable {
+            assert!(clear_store.value(key).is_none(), "a still-nameable credential remains after clear");
+        }
+        assert!(clear_store.value(PROVIDER_ACCOUNT_KEY).as_deref() == Some("provider_account_two"));
+
+        let switch_store = BoundedStore::default();
+        let session = populated_session(switch_store.clone(), 40);
+        drop(session);
+        tear(&switch_store);
+        let still_nameable = still_nameable_keys(&switch_store);
+        let mut switching = CredentialSession::new(Box::new(switch_store.clone()));
+        switching.switch_account("account_two").unwrap();
+        assert_fixed_cleared(&switch_store);
+        for key in &still_nameable {
+            assert!(switch_store.value(key).is_none(), "a still-nameable credential remains after account change");
+        }
+        assert!(switch_store.value(ACCOUNT_KEY).as_deref() == Some("account_two"));
+
+        let sign_in_store = BoundedStore::default();
+        let session = populated_session(sign_in_store.clone(), 40);
+        drop(session);
+        tear(&sign_in_store);
+        let still_nameable = still_nameable_keys(&sign_in_store);
+        let mut fresh = signed_in_session_named(sign_in_store.clone(), "account_fresh", "installation_fresh");
+        assert!(fresh.authenticated_scope().is_some());
+        assert_fixed_cleared_allow_new_login(&sign_in_store);
+        for key in still_nameable.iter().filter(|key| key.starts_with("scope/")) {
+            assert!(sign_in_store.value(key).is_none(), "a still-nameable scope credential remains after fresh sign-in");
+        }
+        for index in 0..200 {
+            assert!(add_billed_operation(&mut fresh, index).is_ok(), "fresh operation {index} must persist");
+        }
+        assert!(fresh.authenticated_scope().is_some());
+    }
+
+    fn assert_fixed_cleared_allow_new_login(store: &BoundedStore) {
+        assert!(store.value(INDEX_KEY).is_none(), "the legacy index value remains");
+        assert!(store.value(PROVIDER_ACCOUNT_KEY).as_deref() == Some("provider_account_one"));
+        assert!(store.value(ACCOUNT_KEY).as_deref() == Some("account_fresh"));
+        assert!(store.value(INSTALLATION_ID_KEY).as_deref() == Some("installation_fresh"));
+        assert!(store.index_keys().iter().all(|key| key.starts_with(INDEX_CHUNK_PREFIX) || key == INDEX_HEAD_KEY));
+    }
+
+    #[test]
+    fn every_non_index_written_value_is_bounded_and_single_line() {
+        const CHECK_MAX_SECRET: usize = 1200;
+        assert!(MAX_ACCOUNT_BYTES * 2 < WINDOWS_CREDENTIAL_BYTES);
+        assert!(MAX_IDENTIFIER_BYTES * 2 < WINDOWS_CREDENTIAL_BYTES);
+        assert!(MAX_SESSION_BINDING_BYTES * 2 < WINDOWS_CREDENTIAL_BYTES);
+        assert!(MAX_INDEX_CHUNK_BYTES * 2 < WINDOWS_CREDENTIAL_BYTES);
+        assert!(CHECK_MAX_SECRET * 2 < WINDOWS_CREDENTIAL_BYTES);
+        let commit_max = LOGIN_COMMIT_DONE.len() + 1 + 39 + 1 + MAX_ACCOUNT_BYTES;
+        assert!(commit_max * 2 < WINDOWS_CREDENTIAL_BYTES);
+        let max_for = |key: &str| -> Option<usize> {
+            match key {
+                ACCOUNT_KEY | PROVIDER_ACCOUNT_KEY | LOGIN_STAGE_ACCOUNT_KEY | LOGIN_STAGE_PROVIDER_ACCOUNT_KEY => Some(MAX_ACCOUNT_BYTES),
+                INSTALLATION_ID_KEY => Some(MAX_IDENTIFIER_BYTES),
+                SESSION_BINDING_KEY | LOGIN_STAGE_BINDING_KEY => Some(MAX_SESSION_BINDING_BYTES),
+                LOGOUT_KEY => Some("sign_out/".len() + 32),
+                LOGIN_COMMIT_KEY => Some(commit_max),
+                INSTALLATION_CREDENTIAL_KEY | PRODUCT_SESSION_KEY | PROVIDER_ACCESS_TOKEN_KEY | REFRESH_TOKEN_KEY | LOGIN_STAGE_PRODUCT_KEY
+                | LOGIN_STAGE_PROVIDER_TOKEN_KEY => Some(CHECK_MAX_SECRET),
+                _ if key.starts_with("scope/") => Some(CHECK_MAX_SECRET),
+                _ => None,
+            }
+        };
+        let check_values = |store: &BoundedStore| {
+            let mut saw_non_index = false;
+            for key in store.keys() {
+                if key.starts_with("credentials/index") {
+                    continue;
+                }
+                saw_non_index = true;
+                let value = store.value(&key).unwrap();
+                assert!(bounded_value(&value), "a non-index value must be single-line and fit the platform limit");
+                let max = max_for(&key).unwrap_or_else(|| panic!("unknown non-index key bound for {key}"));
+                assert!(value.len() <= max, "a non-index value exceeds its known bound");
+                assert!(max * 2 < WINDOWS_CREDENTIAL_BYTES);
+            }
+            assert!(saw_non_index);
+        };
+
+        let provider_account = "p".repeat(MAX_ACCOUNT_BYTES);
+        let account = "a".repeat(MAX_ACCOUNT_BYTES);
+        let installation = "i".repeat(MAX_IDENTIFIER_BYTES);
+        let secret_value = "s".repeat(CHECK_MAX_SECRET);
+        let provider = ProviderSession::from_authorized(provider_account, Secret::new(secret_value.clone()));
+        let product = ProductSession::from_trusted_exchange(account, Secret::new(secret_value.clone()), None);
+
+        let store = BoundedStore::default();
+        let mut session = CredentialSession::new(Box::new(store.clone()));
+        session.persist_verified_login(&provider, &product, 1, &|| true).unwrap();
+        CredentialHandoff::installation_credential(&mut session, &installation, Secret::new(secret_value.clone())).unwrap();
+        let grant = GrantId::new("g".repeat(MAX_IDENTIFIER_BYTES));
+        let operation = OperationId::parse(&format!("op_{}", "o".repeat(64))).unwrap();
+        CredentialHandoff::initial_lease_proof(&mut session, &grant, Capability::Mcp, Secret::new(secret_value.clone())).unwrap();
+        CredentialHandoff::execution_session_proof(&mut session, Capability::Mcp, &operation, Secret::new(secret_value.clone())).unwrap();
+        CredentialHandoff::settlement_credential(&mut session, &operation, Secret::new(secret_value.clone())).unwrap();
+        check_values(&store);
+
+        let stage_store = BoundedStore::default();
+        let mut staging = CredentialSession::new(Box::new(stage_store.clone()));
+        let staged = staging.stage_verified_login_with_installation(&provider, &product, None, 7, &|| true).unwrap();
+        check_values(&stage_store);
+        staging.abort_staged_login(staged).unwrap();
+
+        let too_long = "x".repeat(CHECK_MAX_SECRET + 1);
+        let mut oversized = CredentialSession::new(Box::new(BoundedStore::default()));
+        assert!(oversized.complete_provider_login("provider_account_one", &too_long).is_err());
+        let mut sign_in = CredentialSession::new(Box::new(BoundedStore::default()));
+        let long_provider = ProviderSession::from_authorized("provider_account_one".to_owned(), Secret::new(too_long.clone()));
+        assert!(sign_in.persist_verified_login(&long_provider, &product, 1, &|| true).is_err());
+        let mut sign_in = CredentialSession::new(Box::new(BoundedStore::default()));
+        let long_product = ProductSession::from_trusted_exchange("account_one", Secret::new(too_long.clone()), None);
+        assert!(sign_in.persist_verified_login(&provider, &long_product, 1, &|| true).is_err());
+        let scope = session.authenticated_scope().unwrap();
+        assert!(session.update_product_session(&scope, &Secret::new(too_long.clone())).is_err());
+        assert!(CredentialHandoff::initial_lease_proof(&mut session, &GrantId::new("grant_oversized"), Capability::Mcp, Secret::new(too_long.clone())).is_err());
+        assert!(CredentialHandoff::execution_session_proof(&mut session, Capability::Mcp, &operation_id(101), Secret::new(too_long.clone())).is_err());
+        assert!(CredentialHandoff::settlement_credential(&mut session, &operation_id(101), Secret::new(too_long.clone())).is_err());
+        let before = store.index_snapshot();
+        assert!(CredentialHandoff::installation_credential(&mut session, "installation_oversized", Secret::new(too_long)).is_err());
+        assert!(store.index_snapshot() == before, "an oversized value must be refused before touching the index");
+        assert!(session.authenticated_scope().is_some());
     }
 }
