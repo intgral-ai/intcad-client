@@ -1803,6 +1803,60 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         self.assertNotIn("github.token", stage)
         self.assertNotIn("cargo", job)
 
+    def test_appimage_zsync_follows_readback_and_keeps_the_token_out(self):
+        job = JOBS["linux_appimage"]
+        names = ("Read back the uploaded AppImage bytes by ID",
+                 "Make and verify the AppImage .zsync",
+                 "Upload only the private AppImage .zsync")
+        positions = [job.index(f"      - name: {name}\n") for name in names]
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual(len(set(positions)), len(names))
+        readback = step_block("linux_appimage", names[0])
+        zsync = step_block("linux_appimage", names[1])
+        upload = step_block("linux_appimage", names[2])
+        self.assertIn("id: zsync\n", zsync)
+        self.assertIn("if: steps.readback.outputs.verified == 'true'", zsync)
+        self.assertIn("linux_deb_workflow.py zsync --format appimage", zsync)
+        for env_line in (
+            "          INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json",
+            "          APPIMAGE_PACKAGE_NAME: ${{ steps.stage.outputs.name }}",
+            "          APPIMAGE_PACKAGE_SHA256: ${{ steps.stage.outputs.sha256 }}",
+            "          APPIMAGE_PACKAGE_BYTES: ${{ steps.stage.outputs.bytes }}",
+            "          APPIMAGE_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}",
+        ):
+            self.assertIn(env_line, zsync)
+        for forbidden in ("github.token", "INTCAD_LINUX_TAR_GH_TOKEN",
+                          "INTCAD_LINUX_TAR_GH_PATH", "secrets.", "secrets[",
+                          "needs.inputs_linux.outputs.pins"):
+            self.assertNotIn(forbidden, zsync)
+        self.assertNotIn("${{", zsync.split("run:", 1)[1])
+        self.assertEqual(job.count("github.token"), 2)
+        self.assertEqual(job.count("INTCAD_LINUX_TAR_GH_TOKEN"), 2)
+        self.assertEqual(job.count("INTCAD_LINUX_TAR_GH_PATH"), 2)
+        for token in ("github.token", "INTCAD_LINUX_TAR_GH_TOKEN",
+                      "INTCAD_LINUX_TAR_GH_PATH"):
+            self.assertIn(token, readback)
+            self.assertNotIn(token, upload)
+        self.assertIn("id: zsync_upload\n", upload)
+        self.assertIn("uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", upload)
+        self.assertIn("name: intcad-linux-appimage-zsync", upload)
+        self.assertIn("path: ${{ steps.zsync.outputs.package }}", upload)
+        self.assertIn("retention-days: 90", upload)
+        self.assertIn("compression-level: 0", upload)
+        self.assertIn("if-no-files-found: error", upload)
+        for output in ("verified", "artifact_id", "archive_sha256",
+                       "package_sha256", "package_bytes", "binding_sha256"):
+            self.assertIn(f"      {output}:", job)
+        self.assertIn("      zsync_artifact_id: ${{ steps.zsync_upload.outputs.artifact-id }}", job)
+        self.assertIn(
+            "      zsync_archive_sha256: ${{ format('sha256:{0}', "
+            "steps.zsync_upload.outputs.artifact-digest) }}", job)
+        self.assertIn("      zsync_sha256: ${{ steps.zsync.outputs.sha256 }}", job)
+        self.assertEqual(gate_conditions("linux_appimage"), self.LINUX_CONSUMER_GATE)
+        self.assertNotIn("environment:", job)
+        self.assertNotIn("secrets.", job)
+        self.assertNotIn("secrets[", job)
+
     def test_policy_job_is_default_closed_and_has_no_environment_or_secret(self):
         self.assertIn("linux_tar_policy", JOBS)
         policy = JOBS["linux_tar_policy"]
