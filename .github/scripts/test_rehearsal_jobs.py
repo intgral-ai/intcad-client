@@ -566,6 +566,47 @@ def success_outputs(name, *, reuse=False):
     return {}
 
 
+class AdmittedPurposeTests(unittest.TestCase):
+    """Packaging is enabled for a rehearsal only with the admitted purpose."""
+
+    PURPOSE = "${{ needs.release_admission.outputs.purpose }}"
+    PACKAGING_JOBS = ("linux_tar_input", "linux_deb", "linux_rpm",
+                      "linux_appimage", "linux_arch", "linux_flatpak",
+                      "windows_msi", "macos_dmg")
+
+    def test_policy_step_and_packaging_jobs_read_the_admission_purpose(self):
+        doc = Document(WORKFLOW, BUILD_NAME).doc
+        policy = [path for path in rules.steps(doc, "linux_tar_policy")
+                  if doc.get(path + ("id",)) is not None
+                  and doc.get(path + ("id",)).text == "policy"]
+        self.assertEqual(len(policy), 1)
+        node = doc.get(policy[0] + ("env", "RELEASE_PURPOSE"))
+        self.assertIsNotNone(node)
+        self.assertEqual(node.text, self.PURPOSE)
+        for job in self.PACKAGING_JOBS:
+            with self.subTest(job=job):
+                self.assertIn("release_admission", job_needs(
+                    split_jobs(WORKFLOW)[2], job))
+                node = doc.get(("jobs", job, "env", "RELEASE_PURPOSE"))
+                self.assertIsNotNone(node, job)
+                self.assertEqual(node.text, self.PURPOSE)
+        # Every step that may enable packaging locally runs in one of these
+        # jobs, so each sees the admitted purpose.
+        scripts = re.compile(
+            r"(linux_tarball_workflow|linux_deb_workflow|linux_tar_formats|"
+            r"native_package_workflow)\.py (?:[a-z]+ )*(?:authorize|acquire|"
+            r"readback|zsync|prepare|build|stage|msi|dmg|arch|flatpak)")
+        for job in rules.job_names(doc):
+            for path in rules.steps(doc, job):
+                run = doc.get(path + ("run",))
+                if run is None or not scripts.search(run.text):
+                    continue
+                with self.subTest(job=job, step=path[-1]):
+                    self.assertTrue(
+                        job == "linux_tar_policy" or job in self.PACKAGING_JOBS,
+                        job)
+
+
 class RehearsalEvidenceJobNameTests(unittest.TestCase):
     """The evidence collector's required jobs are this workflow's lane jobs."""
 

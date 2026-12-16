@@ -2374,10 +2374,14 @@ class RehearsalNativePrepareTests(PackageInputsWorkflowFixture):
             "enabled": False,
         }, sort_keys=True).encode("utf-8"))
 
-    def native_environment(self, kind, *, event_lane=None):
+    def native_environment(self, kind, *, event_lane=None,
+                           admitted="rehearsal"):
         upload = self._msi_upload() if kind == "msi" else self._dmg_upload()
         pins_text, pins = upload[0], upload[1]
         env, _, _ = self.make_env(kind)
+        if admitted is not None:
+            # needs.release_admission.outputs.purpose, as the job passes it.
+            env["RELEASE_PURPOSE"] = admitted
         env.update({
             NATIVE_INPUT_PINS_ENV: pins_text,
             "INTCAD_LINUX_TAR_POLICY": str(self.policy_path),
@@ -2428,6 +2432,15 @@ class RehearsalNativePrepareTests(PackageInputsWorkflowFixture):
                     intake.SHA, outputs["approval_sha256"]))
                 self.assertIs(json.loads(self.policy_path.read_bytes())[
                     "enabled"], False)
+
+    def test_native_steps_need_the_admitted_rehearsal_purpose(self):
+        for kind in ("msi", "dmg"):
+            for admitted in (None, "release"):
+                with self.subTest(kind=kind, admitted=admitted):
+                    env, _ = self.native_environment(kind, admitted=admitted)
+                    for phase in ("prepare", "stage", "readback"):
+                        code, outputs = self.run_main(kind, env, phase)
+                        self.assertEqual((code, outputs), (1, {}), phase)
 
     def test_native_phases_refuse_another_rehearsal_lane(self):
         for kind, other in (("msi", "dmg"), ("dmg", "msi"),

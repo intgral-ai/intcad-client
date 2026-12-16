@@ -509,14 +509,39 @@ def _load_policy(environ, *, require_enabled):
              and document["kind"] == POLICY_KIND,
              "invalid tarball policy header")
     _require(type(document["enabled"]) is bool, "invalid tarball policy switch")
+    caller_purpose, admitted = _caller_and_admitted_purpose(environ)
+    if require_enabled:
+        if caller_purpose == "rehearsal":
+            # The rehearsal enables packaging for itself, never the switch.
+            _require(admitted == "rehearsal",
+                     "rehearsal packaging requires the admitted rehearsal purpose")
+        elif not document["enabled"]:
+            raise Held(POLICY_HELD)
+    return raw, document
+
+
+ADMITTED_PURPOSE_ENV = "RELEASE_PURPOSE"
+
+
+def _caller_and_admitted_purpose(environ):
+    """Return the caller's purpose and the protected admission's, if given.
+
+    The caller purpose comes from the protected workflow ref and dispatch
+    input. ``RELEASE_PURPOSE`` is ``needs.release_admission.outputs.purpose``,
+    derived from the admitted binding. When present it must equal the
+    caller's; a rehearsal enables packaging for itself only when it is
+    present and says ``rehearsal``.
+    """
     try:
         caller = rehearsal.purpose_from_environ(environ)
     except ValueError as error:
         raise Refused(str(error)) from None
-    if (require_enabled and not document["enabled"]
-            and caller["purpose"] != "rehearsal"):
-        raise Held(POLICY_HELD)
-    return raw, document
+    admitted = environ.get(ADMITTED_PURPOSE_ENV)
+    if admitted is not None:
+        _require(type(admitted) is str and admitted in rehearsal.PURPOSES
+                 and admitted == caller["purpose"],
+                 "release admission purpose differs from the caller")
+    return caller["purpose"], admitted
 
 
 def _format_kind(format_name):
@@ -1264,8 +1289,12 @@ def policy_from_environment(environ=None):
     environ = os.environ if environ is None else environ
     try:
         _, document = _load_policy(environ, require_enabled=False)
-        caller = rehearsal.purpose_from_environ(environ)
-        effective = document["enabled"] or caller["purpose"] == "rehearsal"
+        caller_purpose, admitted = _caller_and_admitted_purpose(environ)
+        local = caller_purpose == "rehearsal"
+        if local:
+            _require(admitted == "rehearsal",
+                     "rehearsal packaging requires the admitted rehearsal purpose")
+        effective = document["enabled"] or local
         _write_output(environ, {"enabled": "true" if effective else "false"})
         return effective
     except (Held, Refused):

@@ -196,6 +196,7 @@ class CoverageSwitchTests(unittest.TestCase):
                 "INTCAD_LINUX_TAR_OUTPUT": str(output),
                 "GITHUB_WORKFLOW_REF": rehearsal.REHEARSAL_CALLER_REF,
                 "GITHUB_EVENT_PATH": str(event),
+                "RELEASE_PURPOSE": "rehearsal",
             }
             self.assertIs(intake.policy_from_environment(base), True)
             self.assertIn("enabled=true", output.read_text())
@@ -206,6 +207,7 @@ class CoverageSwitchTests(unittest.TestCase):
                 "INTCAD_LINUX_TAR_POLICY": str(policy),
                 "INTCAD_LINUX_TAR_OUTPUT": str(release_output),
                 "GITHUB_WORKFLOW_REF": rehearsal.RELEASE_CALLER_REF,
+                "RELEASE_PURPOSE": "release",
             }), False)
             self.assertIn("enabled=false", release_output.read_text())
             with self.assertRaises(intake.Held):
@@ -213,6 +215,74 @@ class CoverageSwitchTests(unittest.TestCase):
                     "INTCAD_LINUX_TAR_POLICY": str(policy),
                     "GITHUB_WORKFLOW_REF": rehearsal.RELEASE_CALLER_REF,
                 }, require_enabled=True)
+            self.assertIs(json.loads(policy.read_text())["enabled"], False)
+
+    def test_local_enable_requires_the_admitted_rehearsal_purpose(self):
+        import linux_tarball_workflow as intake
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            policy = root / "linux_tarball_policy.json"
+
+            def write(enabled):
+                policy.write_text(json.dumps({
+                    "schemaVersion": 2,
+                    "kind": "intcad-client-linux-tarball-policy",
+                    "enabled": enabled,
+                }), encoding="utf-8")
+
+            event = root / "event.json"
+            event.write_text(json.dumps({"inputs": {"lane": "msi"}}),
+                             encoding="utf-8")
+            callers = {
+                "rehearsal": {"GITHUB_WORKFLOW_REF": rehearsal.REHEARSAL_CALLER_REF,
+                              "GITHUB_EVENT_PATH": str(event)},
+                "release": {"GITHUB_WORKFLOW_REF": rehearsal.RELEASE_CALLER_REF},
+            }
+
+            def environment(caller, admitted, output=None):
+                env = {"INTCAD_LINUX_TAR_POLICY": str(policy), **callers[caller]}
+                if admitted is not None:
+                    env["RELEASE_PURPOSE"] = admitted
+                if output is not None:
+                    env["INTCAD_LINUX_TAR_OUTPUT"] = str(output)
+                return env
+
+            write(False)
+            # The rehearsal caller alone does not enable packaging: the
+            # admission output must say rehearsal too.
+            for admitted in (None, "release", "", "Rehearsal", " rehearsal",
+                             "rehearsal\n"):
+                with self.subTest(step="policy", admitted=admitted):
+                    output = root / f"out-{len(list(root.iterdir()))}"
+                    output.touch()
+                    with self.assertRaises(intake.Refused):
+                        intake.policy_from_environment(
+                            environment("rehearsal", admitted, output))
+                    self.assertEqual(output.read_text(), "")
+                with self.subTest(step="lane", admitted=admitted):
+                    with self.assertRaises((intake.Refused, intake.Held)):
+                        intake._load_policy(environment("rehearsal", admitted),
+                                            require_enabled=True)
+            intake._load_policy(environment("rehearsal", "rehearsal"),
+                                require_enabled=True)
+            # A release caller with a rehearsal admission is refused whether
+            # or not the switch is on; a matching release is unchanged.
+            for enabled in (False, True):
+                write(enabled)
+                with self.subTest(enabled=enabled):
+                    output = root / f"out-{len(list(root.iterdir()))}"
+                    output.touch()
+                    with self.assertRaises(intake.Refused):
+                        intake.policy_from_environment(
+                            environment("release", "rehearsal", output))
+                    with self.assertRaises(intake.Refused):
+                        intake._load_policy(environment("release", "rehearsal"),
+                                            require_enabled=True)
+                    output = root / f"out-{len(list(root.iterdir()))}"
+                    output.touch()
+                    self.assertIs(intake.policy_from_environment(
+                        environment("release", "release", output)), enabled)
+            write(False)
             self.assertIs(json.loads(policy.read_text())["enabled"], False)
 
 
