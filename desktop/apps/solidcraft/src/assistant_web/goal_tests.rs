@@ -12736,3 +12736,253 @@ fn an_auto_allowed_notice_uses_the_plain_tool_title() {
     let shown = ui::agent_chat::test_permission_notice(&mut usable.app, "intcad-app_set_parameter");
     assert_eq!(shown, "Auto-allowed: Intcad app set parameter (Intcad checks its own tools itself)", "{shown}");
 }
+
+/// The packaged hand-off's first prompt text and the model-facing tool names its session was
+/// offered (the packaged runtime prefixes every offered catalog name with `intcad-app_`).
+#[cfg(unix)]
+fn bound_goal_packaged_turn() -> (String, Vec<String>) {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::bare();
+    usable.app.preferences.ai_features = true;
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let record = ui::agent_chat::test_install_packaged_chat_reading_twice(&mut usable.app, &usable.ctx);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    let receipt = delegate(&mut usable);
+    let goal = receipt["item"].as_str().expect("the recorded goal").to_owned();
+    let action = auto_open_assistant_action(&mut usable, &goal, None);
+    usable.send(action).unwrap();
+    await_preset(&mut usable);
+    let lines = chat_lines(&record);
+    let prompt = packaged_prompt(&lines, 0);
+    let text = prompt["params"]["prompt"][0]["text"].as_str().unwrap_or_default().to_owned();
+    let session_id = prompt["params"]["sessionId"].clone();
+    let session = lines
+        .iter()
+        .filter(|line| line["method"] == "session/new")
+        .find(|request| {
+            let id = &request["id"];
+            lines.iter().any(|reply| &reply["id"] == id && reply["result"]["sessionId"] == session_id)
+        })
+        .cloned()
+        .expect("the session/new that opened the hand-off's session");
+    let offered = packaged_tool_names(&session).into_iter().map(|name| format!("intcad-app_{name}")).collect();
+    (text, offered)
+}
+
+#[test]
+#[cfg(unix)]
+fn the_model_only_chain_names_only_the_offered_model_tools() {
+    let (text, offered) = bound_goal_packaged_turn();
+    let mut named: Vec<String> = Vec::new();
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        if rest.starts_with("intcad-app_") || rest.starts_with("work_item_") {
+            let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(rest.len());
+            named.push(rest[..end].to_owned());
+            rest = &rest[end..];
+        } else {
+            let step = rest.chars().next().map(char::len_utf8).unwrap_or(1);
+            rest = &rest[step..];
+        }
+    }
+    assert!(!named.is_empty(), "the chain names its tools: {text}");
+    for name in &named {
+        assert!(name.starts_with("intcad-app_"), "a model-facing tool keeps the packaged prefix: {name}");
+        assert!(offered.contains(name), "{name} is offered in session/new under that spelling: {offered:?}");
+    }
+    for wanted in [
+        "intcad-app_measure", "intcad-app_inspect_design", "intcad-app_execute", "intcad-app_batch",
+        "intcad-app_set_parameter", "intcad-app_work_item_save", "intcad-app_work_item_integrate",
+        "intcad-app_work_item_integrate_publish", "intcad-app_work_item_gate",
+    ] {
+        assert!(named.iter().any(|name| name == wanted), "the chain names {wanted}: {named:?}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn the_model_only_chain_matches_the_working_integration_order() {
+    let (text, _) = bound_goal_packaged_turn();
+    let calls = [
+        "`intcad-app_work_item_save` with `{}`",
+        "`intcad-app_work_item_integrate` with `{\"item\":\"<ticket>\"}`",
+        "`intcad-app_work_item_integrate_publish` with `{}`",
+        "`intcad-app_work_item_integrate` with `{\"item\":\"<ticket>\"}`",
+        "`intcad-app_work_item_integrate_publish` with `{}`",
+        "`intcad-app_work_item_integrate` with `{}`",
+        "`intcad-app_work_item_gate` with `{}`",
+    ];
+    let mut at = 0;
+    for call in calls {
+        let found = text[at..].find(call).unwrap_or_else(|| panic!("missing `{call}` after byte {at}: {text}"));
+        at += found + call.len();
+    }
+    assert!(text.contains("copy → ticket") && text.contains("ticket → goal"), "{text}");
+    assert!(text.contains("goal review"), "{text}");
+}
+
+#[test]
+#[cfg(unix)]
+fn the_model_only_chain_does_not_promise_measured_values() {
+    let (text, _) = bound_goal_packaged_turn();
+    let lower = text.to_lowercase();
+    for bad in ["app-measured values", "measured values", "returns measured", "returns the measured"] {
+        assert!(!lower.contains(bad), "the gate does not promise `{bad}`: {text}");
+    }
+    assert!(lower.contains("verdict") && lower.contains("pass or not yet") && lower.contains("measured by the app"), "{text}");
+    assert!(lower.contains("compute") && lower.contains("parameters"), "{text}");
+}
+
+#[test]
+#[cfg(unix)]
+fn the_packaged_lane_reaches_a_gate_pass_through_the_chain() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let (billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let binding = bind_window_goal_on_copy(&mut usable);
+    let scope = intcad_entitlement::AuthenticatedHostScope::new(
+        intcad_entitlement::AccountId::new("alice"), intcad_entitlement::InstallationId::new("fixture"),
+        intcad_entitlement::HostSessionBinding::new("save-session"),
+    );
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let document = usable.app.session.document_stamp();
+    let created = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope, document, "work_item_create", json!({"kind":"ticket","title":"Adjust the box"}),
+    );
+    let created = settle_bridge_tool(&mut usable.app, &usable.ctx, created, Some(true));
+    assert_ne!(created["result"]["isError"], true, "{created}");
+    let ticket = created["result"]["structuredContent"]["item"]["id"].as_str().expect("the ticket").to_owned();
+    ui::work_items_session::end(&mut usable.app, &binding).unwrap();
+    let param = usable.app.session.doc.features.iter()
+        .flat_map(|feature| feature.param_names.iter())
+        .find(|name| !name.is_empty())
+        .cloned()
+        .expect("the goal design has a parameter to edit");
+    let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
+        (100, "work_item_start_contribution", json!({"item": ticket})),
+        (300, "set_parameter", json!({"name": param, "expression": "1"})),
+        (4000, "work_item_save", json!({})),
+        (100, "work_item_integrate", json!({"item": ticket})),
+        (100, "work_item_integrate_publish", json!({})),
+        (100, "work_item_integrate", json!({"item": ticket})),
+        (100, "work_item_integrate_publish", json!({})),
+        (100, "work_item_integrate", json!({})),
+        (100, "work_item_gate", json!({})),
+    ]);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    ui::work_items_session::bind(&mut usable.app, "goal").unwrap();
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Work the goal".into());
+    let turn = plan_turn(&mut usable, &record, 0);
+    let text = packaged_prompt(&chat_lines(&record), 0)["params"]["prompt"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let calls = [
+        "work_item_start_contribution", "set_parameter", "work_item_save",
+        "work_item_integrate", "work_item_integrate_publish", "work_item_integrate",
+        "work_item_integrate_publish", "work_item_integrate", "work_item_gate",
+    ];
+    for (offset, name) in calls.iter().enumerate() {
+        let id = 901 + offset as u64;
+        let reply = settle_plan_call(&mut usable, &record, id, &turn);
+        assert_ne!(reply["result"]["isError"], true, "{name} at {id}: {reply}");
+        if *name == "work_item_gate" {
+            let gate = &reply["result"]["structuredContent"];
+            assert_eq!(gate["satisfied"], true, "{gate}");
+            assert!(gate["requirements"].as_array().is_some_and(|rows| {
+                !rows.is_empty() && rows.iter().all(|row| row["verdict"] == "pass")
+            }), "{gate}");
+        }
+    }
+    let model_calls = [
+        "intcad-app_work_item_save", "intcad-app_work_item_integrate",
+        "intcad-app_work_item_integrate_publish", "intcad-app_work_item_integrate",
+        "intcad-app_work_item_integrate_publish", "intcad-app_work_item_integrate",
+        "intcad-app_work_item_gate",
+    ];
+    let mut at = 0;
+    for call in model_calls {
+        let found = text[at..].find(call).unwrap_or_else(|| panic!("the model-only text omits `{call}` after byte {at}: {text}"));
+        at += found + call.len();
+    }
+    assert!(billing.began() > 0);
+}
+
+#[test]
+fn scratch_containment_keeps_roots_and_namespaces_distinct() {
+    use ui::agent_chat::gate::{request, Verdict};
+    let allowed = [
+        (r"/tmp/solidcraft-mcp-41-a3/shot.png", r"/tmp/solidcraft-mcp-41-a3"),
+        (r"\\?\C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3\shot.png", r"C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3"),
+        (r"C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3\shot.png", r"\\?\C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3"),
+        (r"\\?\c:\USERS\u\AppData\Local\Temp\solidcraft-mcp-41-a3\shot.png", r"C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3"),
+        (r"C:/Users/u/AppData/Local/Temp/solidcraft-mcp-41-a3/shot.png", r"C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3"),
+        (r"\\?\UNC\server\share\solidcraft-mcp-41-a3\shot.png", r"\\server\share\solidcraft-mcp-41-a3"),
+        (r"\\server\share\solidcraft-mcp-41-a3\shot.png", r"\\?\UNC\server\share\solidcraft-mcp-41-a3"),
+    ];
+    for (path, root) in allowed {
+        assert_eq!(
+            request("ui.screenshot", &json!({"path": path, "allow_paths": [root]}), 0),
+            Verdict::Run { change: false },
+            "{path} inside {root} is the server's scratch",
+        );
+    }
+    let asked = [
+        (r"tmp/solidcraft-mcp-41-a3/shot.png", r"/tmp/solidcraft-mcp-41-a3"),
+        (r"/TMP/solidcraft-mcp-41-a3/shot.png", r"/tmp/solidcraft-mcp-41-a3"),
+        (r"C:foo\shot.png", r"C:\foo"),
+        (r"tmp\solidcraft-mcp-41-a3\shot.png", r"C:\tmp\solidcraft-mcp-41-a3"),
+        (r"D:\tmp\solidcraft-mcp-41-a3\shot.png", r"C:\tmp\solidcraft-mcp-41-a3"),
+        (r"C:\tmp\solidcraft-mcp-41-a3-evil\shot.png", r"C:\tmp\solidcraft-mcp-41-a3"),
+        (r"C:\tmp\solidcraft-mcp-41-a3\..\other\shot.png", r"C:\tmp\solidcraft-mcp-41-a3"),
+        (r"\tmp\solidcraft-mcp-41-a3\shot.png", r"C:\tmp\solidcraft-mcp-41-a3"),
+        (r"\\server\share\solidcraft-mcp-41-a3\shot.png", r"C:\server\share\solidcraft-mcp-41-a3"),
+        (r"C:\server\share\solidcraft-mcp-41-a3\shot.png", r"\\server\share\solidcraft-mcp-41-a3"),
+        (r"/tmp/other/shot.png", r"/tmp/other"),
+        (r"/tmp/solidcraft-mcp-41-a3-evil/shot.png", r"/tmp/solidcraft-mcp-41-a3"),
+        (r"/tmp/solidcraft-mcp-41-a3/../other/shot.png", r"/tmp/solidcraft-mcp-41-a3"),
+    ];
+    for (path, root) in asked {
+        match request("ui.screenshot", &json!({"path": path, "allow_paths": [root]}), 0) {
+            Verdict::Ask(title) => {
+                assert!(title.contains("shot.png"), "{title}");
+                assert!(!title.contains('/') && !title.contains('\\'), "no path separator in the visible text: {title}");
+                assert!(!title.contains("ui.screenshot") && !title.contains("ui.render"), "no method id: {title}");
+            }
+            other => panic!("{path} in {root} must ask, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn permission_identity_uses_exact_ownership_and_raw_keys() {
+    let mut usable = Goal::new();
+    let raw = "mcp__my-intcad-tools__set_parameter";
+    assert_eq!(ui::agent_chat::test_permission_title(&mut usable.app, raw), raw,
+        "a non-Intcad server is not labelled Intcad's");
+    assert_eq!(ui::agent_chat::test_permission_title(&mut usable.app, "intcad-app_set_parameter"), "intcad-app_set_parameter",
+        "the packaged spelling is only Intcad's for the built-in Assistant");
+    usable.app.agent_chat.items.clear();
+    let first = ui::agent_chat::test_permission_offer(&mut usable.app, "work_item.create").expect("the first asks");
+    assert_eq!(first, "Create this work item?");
+    let index = usable.app.agent_chat.items.len() - 1;
+    ui::agent_chat::answer_permission(&mut usable.app, index, Some("always"));
+    assert!(ui::agent_chat::agents::always_allowed(
+        &usable.app.preferences, &usable.app.agent_chat.running_id, "work_item.create"
+    ), "Always allow remembers the raw tool identity");
+    usable.app.agent_chat.items.clear();
+    let second = ui::agent_chat::test_permission_offer(&mut usable.app, "intcad-app_work_item_create")
+        .expect("a different raw tool with the same display title still asks");
+    assert_eq!(second, "Create this work item?", "both show the same plain title");
+}

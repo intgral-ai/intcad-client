@@ -4029,6 +4029,22 @@ pub fn test_permission_notice(app: &mut SolveApp, title: &str) -> String {
     }
 }
 
+/// Host tests: offer both Allow once and Always allow and return the card's shown title, or `None`
+/// when it was auto-allowed.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_permission_offer(app: &mut SolveApp, title: &str) -> Option<String> {
+    let options = vec![
+        PermissionOption { id: "once".into(), name: "Allow once".into(), kind: "allow_once".into() },
+        PermissionOption { id: "always".into(), name: "Always allow".into(), kind: "allow_always".into() },
+    ];
+    on_permission(app, 1, title.to_owned(), Some("other"), options);
+    match app.agent_chat.items.last() {
+        Some(Item::Permission { title, .. }) => Some(title.clone()),
+        _ => None,
+    }
+}
+
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub fn test_pump_in_app_tools(app: &mut SolveApp) -> Option<u64> {
