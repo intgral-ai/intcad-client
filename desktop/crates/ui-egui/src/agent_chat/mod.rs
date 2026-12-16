@@ -3984,6 +3984,19 @@ pub fn test_permission_title(app: &mut SolveApp, title: &str) -> String {
     }
 }
 
+/// Host tests: what the chat says when it auto-allows a permission question (an answer is offered).
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_permission_notice(app: &mut SolveApp, title: &str) -> String {
+    let options = vec![PermissionOption { id: "allow".into(), name: "Allow".into(), kind: "allow_once".into() }];
+    on_permission(app, 1, title.to_owned(), Some("other"), options);
+    match app.agent_chat.items.last() {
+        Some(Item::Notice { text, .. }) => text.words(),
+        Some(Item::Permission { title, .. }) => title.clone(),
+        _ => String::new(),
+    }
+}
+
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub fn test_pump_in_app_tools(app: &mut SolveApp) -> Option<u64> {

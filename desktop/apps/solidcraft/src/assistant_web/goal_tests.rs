@@ -12623,3 +12623,116 @@ fn a_recovery_refused_by_a_waiting_dialog_keeps_its_autosave_offered() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[cfg(unix)]
+fn the_goal_bound_packaged_turn_carries_the_app_measured_chain_model_only() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::bare();
+    usable.app.preferences.ai_features = true;
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let record = ui::agent_chat::test_install_packaged_chat_reading_twice(&mut usable.app, &usable.ctx);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    let receipt = delegate(&mut usable);
+    let goal = receipt["item"].as_str().expect("the recorded goal").to_owned();
+    let action = auto_open_assistant_action(&mut usable, &goal, None);
+    usable.send(action).unwrap();
+    await_preset(&mut usable);
+    let lines = chat_lines(&record);
+    let prompt = packaged_prompt(&lines, 0);
+    let text = prompt["params"]["prompt"][0]["text"].as_str().unwrap_or_default();
+    for needle in [
+        "intcad-app_measure", "intcad-app_inspect_design", "expect", "not available",
+        "intcad-app_set_parameter", "parameters.list", "work_item_save", "work_item_integrate",
+        "work_item_integrate_publish", "work_item_gate", "ready for review",
+    ] {
+        assert!(text.contains(needle), "the model-only turn carries `{needle}`: {text}");
+    }
+    let words: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    for bubble in &words {
+        for tool in ["work_item_", "intcad-app_", "set_parameter", "parameters.list", "work_item_gate"] {
+            assert!(!bubble.contains(tool), "the person's bubble names no tool `{tool}`: {bubble}");
+        }
+    }
+    // A bound goal whose session was not offered the catalog keeps today's model-only text.
+    let mut plain = Goal::new();
+    bind_window_goal(&mut plain);
+    ready_assistant_offering(&mut plain, Some(false));
+    let note = ui::tickets::note(&mut plain.app).unwrap_or_default();
+    assert!(note.contains("Work Items goal in hand"), "{note}");
+    assert!(!note.contains("intcad-app_measure") && !note.contains("work_item_gate"),
+        "no app-measured chain without the catalog: {note}");
+}
+
+#[test]
+#[cfg(unix)]
+fn the_builtin_assistants_running_helper_is_admitted_without_billing() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    ready_assistant(&mut usable);
+    for name in ["running", "pending"] {
+        let request = ui::agent_chat::test_in_app_tool_request(&mut usable.app, scope.clone(), false, json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":{}}
+        }));
+        let reply = settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
+        assert_ne!(reply["result"]["isError"], true, "{name}: {reply}");
+    }
+    assert_eq!(billing.began(), 0, "the free helper reads are not billed");
+    assert!(matches!(
+        ui::agent_chat::gate::request("control.subscribe", &json!({}), 0),
+        ui::agent_chat::gate::Verdict::Refuse(_)
+    ), "a non-helper control method stays refused");
+}
+
+#[test]
+fn a_windows_scratch_path_is_recognised_and_other_paths_ask_plainly() {
+    use ui::agent_chat::gate::{request, Verdict};
+    let scratch = json!({
+        "path": r"C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3\shot-1.png",
+        "allow_paths": [r"\\?\C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3"]
+    });
+    assert_eq!(request("ui.screenshot", &scratch, 0), Verdict::Run { change: false });
+    let reverse = json!({
+        "path": r"\\?\C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3\shot-1.png",
+        "allow_paths": [r"C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3"]
+    });
+    assert_eq!(request("ui.render", &reverse, 0), Verdict::Run { change: false });
+    for outside in [
+        json!({
+            "path": r"C:\Users\u\Desktop\shot.png",
+            "allow_paths": [r"\\?\C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3"]
+        }),
+        json!({
+            "path": r"C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3-evil\shot.png",
+            "allow_paths": [r"\\?\C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3"]
+        }),
+        json!({
+            "path": r"C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3\..\other\shot.png",
+            "allow_paths": [r"\\?\C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3"]
+        }),
+    ] {
+        match request("ui.screenshot", &outside, 0) {
+            Verdict::Ask(title) => {
+                assert!(title.contains("shot.png"), "{title}");
+                assert!(!title.contains('/') && !title.contains('\\'), "no path separator in the visible text: {title}");
+                assert!(!title.contains("ui.screenshot") && !title.contains("ui.render"), "no method id: {title}");
+            }
+            other => panic!("an outside path must ask: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_auto_allowed_notice_uses_the_plain_tool_title() {
+    let mut usable = Goal::new();
+    ui::agent_chat::test_as_builtin_running(&mut usable.app);
+    let shown = ui::agent_chat::test_permission_notice(&mut usable.app, "intcad-app_set_parameter");
+    assert_eq!(shown, "Auto-allowed: Intcad app set parameter (Intcad checks its own tools itself)", "{shown}");
+}
