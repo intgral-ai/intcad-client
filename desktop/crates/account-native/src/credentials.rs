@@ -2094,11 +2094,26 @@ mod tests {
         entries: Arc<Mutex<BTreeMap<String, String>>>,
         fail_get: Arc<Mutex<BTreeSet<String>>>,
         fail_delete: Arc<Mutex<BTreeSet<String>>>,
+        get_calls: Arc<Mutex<usize>>,
+        set_calls: Arc<Mutex<usize>>,
     }
 
     impl BoundedStore {
         fn insert_raw(&self, key: &str, value: &str) {
             self.entries.lock().unwrap().insert(key.to_owned(), value.to_owned());
+        }
+
+        fn reset_counts(&self) {
+            *self.get_calls.lock().unwrap() = 0;
+            *self.set_calls.lock().unwrap() = 0;
+        }
+
+        fn get_call_count(&self) -> usize {
+            *self.get_calls.lock().unwrap()
+        }
+
+        fn set_call_count(&self) -> usize {
+            *self.set_calls.lock().unwrap()
         }
 
         fn remove_raw(&self, key: &str) {
@@ -2146,6 +2161,7 @@ mod tests {
 
     impl CredentialStore for BoundedStore {
         fn get(&self, key: &str) -> Result<Option<String>, CredentialError> {
+            *self.get_calls.lock().map_err(|_| unavailable())? += 1;
             if self.fail_get.lock().map_err(|_| unavailable())?.contains(key) {
                 return Err(unavailable());
             }
@@ -2153,6 +2169,7 @@ mod tests {
         }
 
         fn set(&mut self, key: &str, secret: &str) -> Result<(), CredentialError> {
+            *self.set_calls.lock().map_err(|_| unavailable())? += 1;
             if !bounded_value(secret) {
                 return Err(CredentialError { code: CredentialErrorCode::Unavailable, message: "credential exceeds the platform limit".into() });
             }
@@ -2773,5 +2790,139 @@ mod tests {
         assert!(store.value("mastra/plugin/key").is_some(), "a mastra key must not be deleted");
         assert!(store.value("auth/../escape").is_some(), "a key outside the alphabet must not be deleted");
         assert!(store.index_keys().is_empty());
+    }
+
+    #[test]
+    fn adding_keys_appends_to_the_last_chunk_with_constant_store_writes() {
+        let store = BoundedStore::default();
+        let mut session = signed_in_session(store.clone());
+        for index in 0..99 {
+            add_billed_operation(&mut session, index).unwrap();
+        }
+        CredentialHandoff::initial_lease_proof(&mut session, &grant_id(99), Capability::Mcp, Secret::new("lease_proof_0099")).unwrap();
+        for (label, call) in [
+            ("execution proof 99", 0usize),
+            ("settlement 99", 1),
+            ("lease proof 100", 2),
+            ("execution proof 100", 3),
+        ] {
+            store.reset_counts();
+            match call {
+                0 => CredentialHandoff::execution_session_proof(
+                    &mut session,
+                    Capability::Mcp,
+                    &operation_id(99),
+                    Secret::new("execution_proof_0099"),
+                )
+                .unwrap(),
+                1 => CredentialHandoff::settlement_credential(&mut session, &operation_id(99), Secret::new("settlement_credential_0099")).unwrap(),
+                2 => CredentialHandoff::initial_lease_proof(&mut session, &grant_id(100), Capability::Mcp, Secret::new("lease_proof_0100")).unwrap(),
+                _ => CredentialHandoff::execution_session_proof(
+                    &mut session,
+                    Capability::Mcp,
+                    &operation_id(100),
+                    Secret::new("execution_proof_0100"),
+                )
+                .unwrap(),
+            }
+            assert!(store.set_call_count() <= 3, "{label} must write a constant number of entries");
+        }
+        let fresh = CredentialSession::new(Box::new(store.clone()));
+        let mut state = fresh.inner.lock().unwrap();
+        let keys = load_index(&mut state).unwrap();
+        assert!(keys.len() == 303, "all appended keys must be readable");
+        let digest = scope_digest("account_one", "installation_one");
+        assert!(keys.contains(&operation_key(&digest, &operation_id(100), "proof")));
+        assert!(keys.contains(&operation_key(&digest, &operation_id(99), "settlement")));
+    }
+
+    #[test]
+    fn wiping_ten_chunks_probes_only_a_bounded_run_beyond_the_committed_count() {
+        let store = BoundedStore::default();
+        let mut session = signed_in_session(store.clone());
+        let mut index = 0;
+        while chunk_keys(&store).len() < 10 {
+            add_billed_operation(&mut session, index).unwrap();
+            index += 1;
+        }
+        assert!(chunk_keys(&store).len() == 10, "the fixture must have exactly ten chunks");
+        let named = still_nameable_keys(&store);
+        drop(session);
+        store.reset_counts();
+        let mut wipe = CredentialSession::new(Box::new(store.clone()));
+        wipe.sign_out().unwrap();
+        let gets = store.get_call_count();
+        assert!(gets <= 40, "a ten-chunk wipe must not probe thousands of slots (made {gets} gets)");
+        assert_fixed_cleared(&store);
+        assert!(store.index_keys().is_empty());
+        for key in &named {
+            assert!(store.value(key).is_none(), "a named credential remains after wipe");
+        }
+    }
+
+    #[test]
+    fn sorted_chunk_layout_is_read_and_continues_append_only() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let sorted: Vec<String> = still_nameable_keys(&store).into_iter().collect();
+        let chunks = split_index_chunks(&sorted).unwrap();
+        assert!(chunks.len() > 2);
+        for key in store.index_keys() {
+            store.remove_raw(&key);
+        }
+        let joined = chunks.join(INDEX_SEPARATOR);
+        let head = format!("{INDEX_HEAD_PREFIX}{}/{}", chunks.len(), hex_sha256(&joined));
+        for (index, chunk) in chunks.iter().enumerate() {
+            store.insert_raw(&index_chunk_key(index), chunk);
+        }
+        store.insert_raw(INDEX_HEAD_KEY, &head);
+        let first_chunk = store.value(&index_chunk_key(0)).unwrap();
+
+        let reader = CredentialSession::new(Box::new(store.clone()));
+        let mut state = reader.inner.lock().unwrap();
+        let loaded = load_index(&mut state).unwrap();
+        assert!(loaded.len() == sorted.len(), "the sorted layout must read all keys");
+        for key in &sorted {
+            assert!(loaded.contains(key));
+        }
+        drop(state);
+
+        let mut session = CredentialSession::new(Box::new(store.clone()));
+        store.reset_counts();
+        CredentialHandoff::initial_lease_proof(&mut session, &grant_id(40), Capability::Mcp, Secret::new("lease_proof_0040")).unwrap();
+        assert!(store.set_call_count() <= 3, "the first appended key must write a constant number of entries");
+        assert!(store.value(&index_chunk_key(0)).as_deref() == Some(first_chunk.as_str()), "the first chunk must not be rewritten");
+        store.reset_counts();
+        CredentialHandoff::execution_session_proof(&mut session, Capability::Mcp, &operation_id(40), Secret::new("execution_proof_0040"))
+            .unwrap();
+        assert!(store.set_call_count() <= 3, "the second appended key must write a constant number of entries");
+        store.reset_counts();
+        CredentialHandoff::settlement_credential(&mut session, &operation_id(40), Secret::new("settlement_credential_0040")).unwrap();
+        assert!(store.set_call_count() <= 3, "the third appended key must write a constant number of entries");
+        assert!(store.value(&index_chunk_key(0)).as_deref() == Some(first_chunk.as_str()));
+
+        let reader = CredentialSession::new(Box::new(store.clone()));
+        let mut state = reader.inner.lock().unwrap();
+        let loaded = load_index(&mut state).unwrap();
+        let digest = scope_digest("account_one", "installation_one");
+        let new_keys = [
+            lease_key(&digest, &grant_id(40)),
+            operation_key(&digest, &operation_id(40), "proof"),
+            operation_key(&digest, &operation_id(40), "settlement"),
+        ];
+        for key in &new_keys {
+            assert!(loaded.contains(key), "the appended key must be readable");
+        }
+        drop(state);
+        let mut stored_order = Vec::new();
+        for chunk in chunk_keys(&store) {
+            let raw = store.value(&chunk).unwrap();
+            for key in raw.split(INDEX_SEPARATOR) {
+                stored_order.push(key.to_owned());
+            }
+        }
+        assert!(stored_order.starts_with(&sorted), "old sorted keys must stay in their stored order");
+        assert!(stored_order.ends_with(&new_keys), "new keys must be appended after the old layout");
     }
 }
