@@ -37,12 +37,22 @@ pub const ACCOUNT_KEYRING_SERVICE: &str = "Intcad account";
 
 const MAX_TRACKED_KEYS: usize = 4096;
 const MAX_KEY_BYTES: usize = 200;
-const MAX_INDEX_BYTES: usize = 64 * 1024;
+// Each chunk is far below the Windows Credential Manager 2560-byte cap even after UTF-16LE
+// expansion. The index is split over `credentials/index/chunk/<n>` entries with a small
+// `credentials/index/head` commit marker written last.
+const MAX_INDEX_CHUNK_BYTES: usize = 900;
+const MAX_INDEX_CHUNKS: usize = MAX_TRACKED_KEYS;
+const MAX_INDEX_BYTES: usize = MAX_TRACKED_KEYS * (MAX_KEY_BYTES + 1);
+const MAX_LEGACY_INDEX_BYTES: usize = 64 * 1024;
+const INDEX_SEPARATOR: &str = ",";
+const INDEX_HEAD_PREFIX: &str = "intcad-credential-index/1/";
 pub(crate) const MAX_ACCOUNT_BYTES: usize = 128;
 const MAX_IDENTIFIER_BYTES: usize = 80;
 const MAX_SESSION_BINDING_BYTES: usize = 128;
 
 const INDEX_KEY: &str = "credentials/index";
+const INDEX_HEAD_KEY: &str = "credentials/index/head";
+const INDEX_CHUNK_PREFIX: &str = "credentials/index/chunk/";
 const ACCOUNT_KEY: &str = "account/id";
 pub(crate) const PRODUCT_SESSION_KEY: &str = "auth/product_session";
 const SESSION_BINDING_KEY: &str = "auth/session_binding";
@@ -1345,9 +1355,10 @@ fn clear_product_authority_inner(state: &mut SessionState) -> Result<(), Credent
     for key in tracked {
         state.store.delete(&key).map_err(|_| unavailable())?;
     }
-    for key in [INSTALLATION_ID_KEY, ACCOUNT_KEY, INDEX_KEY] {
+    for key in [INSTALLATION_ID_KEY, ACCOUNT_KEY] {
         state.store.delete(key).map_err(|_| unavailable())?;
     }
+    delete_index_storage(state)?;
     state.index.clear();
     state.account = None;
     state.installation = None;
@@ -1438,15 +1449,32 @@ fn clear_dynamic_prefix(state: &mut SessionState, prefix: &str) -> Result<(), Cr
 
 fn load_index(state: &mut SessionState) -> Result<BTreeSet<String>, CredentialError> {
     let mut keys = state.index.clone();
-    if let Some(raw) = state.store.get(INDEX_KEY).map_err(|_| unavailable())? {
-        if raw.len() > MAX_INDEX_BYTES {
-            return Err(unavailable());
-        }
-        for line in raw.split('\n').filter(|line| !line.is_empty()) {
-            if !valid_stored_key(line) {
+    let legacy = state.store.get(INDEX_KEY).map_err(|_| unavailable())?;
+    let head = state.store.get(INDEX_HEAD_KEY).map_err(|_| unavailable())?;
+    if let Some(raw) = head {
+        let (count, digest) = parse_index_head(&raw)?;
+        let mut chunks = Vec::with_capacity(count);
+        for index in 0..count {
+            let chunk = state.store.get(&index_chunk_key(index)).map_err(|_| unavailable())?.ok_or_else(unavailable)?;
+            if chunk.is_empty() || chunk.len() > MAX_INDEX_CHUNK_BYTES || has_control(&chunk) || !chunk.is_ascii() {
                 return Err(unavailable());
             }
-            keys.insert(line.to_owned());
+            chunks.push(chunk);
+        }
+        let joined = chunks.join(INDEX_SEPARATOR);
+        if joined.len() > MAX_INDEX_BYTES || hex_sha256(&joined) != digest {
+            return Err(unavailable());
+        }
+        for key in joined.split(INDEX_SEPARATOR) {
+            if !valid_stored_key(key) {
+                return Err(unavailable());
+            }
+            keys.insert(key.to_owned());
+        }
+    }
+    if let Some(raw) = legacy {
+        for key in parse_legacy_index(&raw)? {
+            keys.insert(key);
         }
     }
     if keys.len() > MAX_TRACKED_KEYS {
@@ -1461,8 +1489,80 @@ fn load_index(state: &mut SessionState) -> Result<BTreeSet<String>, CredentialEr
 fn valid_stored_key(key: &str) -> bool {
     !key.is_empty()
         && key.len() <= MAX_KEY_BYTES
-        && !has_control(key)
+        && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'_' | b'-'))
         && (key.starts_with("scope/") || key.starts_with("auth/") || key.starts_with("install/") || key.starts_with("account/"))
+}
+
+fn index_chunk_key(index: usize) -> String {
+    format!("{INDEX_CHUNK_PREFIX}{index}")
+}
+
+fn parse_index_head(raw: &str) -> Result<(usize, String), CredentialError> {
+    let rest = raw.strip_prefix(INDEX_HEAD_PREFIX).ok_or_else(unavailable)?;
+    let (count, digest) = rest.split_once('/').ok_or_else(unavailable)?;
+    if count.is_empty()
+        || !count.bytes().all(|byte| byte.is_ascii_digit())
+        || (count.len() > 1 && count.starts_with('0'))
+        || digest.len() != 64
+        || !digest.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(unavailable());
+    }
+    let count: usize = count.parse().map_err(|_| unavailable())?;
+    if count == 0 || count > MAX_INDEX_CHUNKS {
+        return Err(unavailable());
+    }
+    Ok((count, digest.to_owned()))
+}
+
+fn parse_legacy_index(raw: &str) -> Result<Vec<String>, CredentialError> {
+    if raw.len() > MAX_LEGACY_INDEX_BYTES {
+        return Err(unavailable());
+    }
+    let mut keys = Vec::new();
+    for line in raw.split('\n').filter(|line| !line.is_empty()) {
+        if !valid_stored_key(line) {
+            return Err(unavailable());
+        }
+        keys.push(line.to_owned());
+    }
+    Ok(keys)
+}
+
+fn hex_sha256(value: &str) -> String {
+    let digest = Sha256::digest(value.as_bytes());
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}
+
+fn split_index_chunks(keys: &[String]) -> Result<Vec<String>, CredentialError> {
+    let mut chunks: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for key in keys {
+        if !valid_stored_key(key) {
+            return Err(unavailable());
+        }
+        let extra = key.len() + usize::from(!current.is_empty());
+        if !current.is_empty() && current.len() + extra > MAX_INDEX_CHUNK_BYTES {
+            chunks.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push_str(INDEX_SEPARATOR);
+        }
+        current.push_str(key);
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    if chunks.len() > MAX_INDEX_CHUNKS {
+        return Err(unavailable());
+    }
+    Ok(chunks)
 }
 
 fn remember_key(state: &mut SessionState, key: &str) -> Result<(), CredentialError> {
@@ -1484,9 +1584,67 @@ fn remember_key(state: &mut SessionState, key: &str) -> Result<(), CredentialErr
 }
 
 fn write_index(state: &mut SessionState) -> Result<(), CredentialError> {
-    let joined = state.index.iter().cloned().collect::<Vec<_>>().join("\n");
-    let result = if joined.is_empty() { state.store.delete(INDEX_KEY) } else { state.store.set(INDEX_KEY, &joined) };
-    result.map_err(|error| store_failure(state, error))
+    let keys: Vec<String> = state.index.iter().cloned().collect();
+    if keys.is_empty() {
+        return delete_index_storage(state).map_err(|error| store_failure(state, error));
+    }
+    let chunks = match split_index_chunks(&keys) {
+        Ok(chunks) => chunks,
+        Err(error) => return Err(store_failure(state, error)),
+    };
+    let joined = chunks.join(INDEX_SEPARATOR);
+    if joined.len() > MAX_INDEX_BYTES {
+        return Err(store_failure(state, unavailable()));
+    }
+    let digest = hex_sha256(&joined);
+    let old_count = match state.store.get(INDEX_HEAD_KEY) {
+        Ok(Some(raw)) => match parse_index_head(&raw) {
+            Ok((count, _)) => count,
+            Err(error) => return Err(store_failure(state, error)),
+        },
+        Ok(None) => 0,
+        Err(error) => return Err(store_failure(state, error)),
+    };
+    for (index, chunk) in chunks.iter().enumerate() {
+        if let Err(error) = state.store.set(&index_chunk_key(index), chunk) {
+            return Err(store_failure(state, error));
+        }
+    }
+    for index in chunks.len()..old_count {
+        if let Err(error) = state.store.delete(&index_chunk_key(index)) {
+            return Err(store_failure(state, error));
+        }
+    }
+    let head = format!("{INDEX_HEAD_PREFIX}{}/{}", chunks.len(), digest);
+    if let Err(error) = state.store.set(INDEX_HEAD_KEY, &head) {
+        return Err(store_failure(state, error));
+    }
+    if let Err(error) = state.store.delete(INDEX_KEY) {
+        return Err(store_failure(state, error));
+    }
+    Ok(())
+}
+
+fn delete_index_storage(state: &mut SessionState) -> Result<(), CredentialError> {
+    let count = match state.store.get(INDEX_HEAD_KEY).map_err(|_| unavailable())? {
+        Some(raw) => parse_index_head(&raw)?.0,
+        None => 0,
+    };
+    for index in 0..count {
+        state.store.delete(&index_chunk_key(index)).map_err(|_| unavailable())?;
+    }
+    let mut index = count;
+    while index < MAX_INDEX_CHUNKS {
+        let key = index_chunk_key(index);
+        if state.store.get(&key).map_err(|_| unavailable())?.is_none() {
+            break;
+        }
+        state.store.delete(&key).map_err(|_| unavailable())?;
+        index += 1;
+    }
+    state.store.delete(INDEX_HEAD_KEY).map_err(|_| unavailable())?;
+    state.store.delete(INDEX_KEY).map_err(|_| unavailable())?;
+    Ok(())
 }
 
 fn set_secret(state: &mut SessionState, key: &str, secret: &str) -> Result<(), CredentialError> {
