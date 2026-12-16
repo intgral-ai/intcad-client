@@ -26,10 +26,12 @@ if SCRIPTS not in sys.path:
     sys.path.append(SCRIPTS)
 import flatpak_git  # noqa: E402
 import flatpak_inputs_workflow as module  # noqa: E402
+import linux_tarball_workflow as intake  # noqa: E402
 import make_linux_tarball as producer  # noqa: E402
 import package_assemble  # noqa: E402
 import package_assemble_fanout as fanout  # noqa: E402
 import package_inputs  # noqa: E402
+import package_inputs_workflow as inputs_workflow  # noqa: E402
 import real_tools  # noqa: E402
 import test_package_assemble_same_run as same_run  # noqa: E402
 from test_package_inputs import (  # noqa: E402
@@ -788,6 +790,175 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
         env[module.TOKEN_ENV] = "fixture-read-token"
         with self.refusal():
             module.runtime_from_environment(env)
+
+
+class FlatpakArchiveLimitTests(FlatpakWorkflowFixture):
+    def test_linux_outer_uses_shared_limits_and_streams_members(self):
+        if not JAMMY_READY:
+            real_tools.missing("requires the measured Jammy tar and gzip")
+        self.make_linux_inputs()
+        real_members = inputs_workflow.member_limits
+
+        def tight(lane):
+            limits = dict(real_members(lane))
+            if lane == "linux":
+                limits["auxiliary.zip"] = 1
+            return limits
+
+        with patch.object(inputs_workflow, "member_limits", side_effect=tight):
+            with self.refusal():
+                module.prepare_from_environment(
+                    self.make_job_env(), reader=FakeReader(self.routes()),
+                    image=JAMMY, now=NOW, token="fixture-read-token")
+        with patch.object(inputs_workflow, "upload_limit", return_value=1):
+            with self.refusal():
+                module.prepare_from_environment(
+                    self.make_job_env(), reader=FakeReader(self.routes()),
+                    image=JAMMY, now=NOW, token="fixture-read-token")
+
+        real_read = intake._read_zip_entries
+
+        def guarded(path, limits):
+            if Path(path).name == "linux-inputs-upload.zip":
+                raise AssertionError(
+                    "the Linux outer upload was read as whole members")
+            return real_read(path, limits)
+
+        env = self.make_job_env()
+        with patch.object(intake, "_read_zip_entries", side_effect=guarded):
+            module.prepare_from_environment(
+                env, reader=FakeReader(self.routes()), image=JAMMY,
+                now=NOW, token="fixture-read-token")
+
+
+class HandoffIdentityTests(unittest.TestCase):
+    """Strict handoff schema and run identities reject bool/float/string ints."""
+
+    def setUp(self):
+        digest = "sha256:" + "b" * 64
+        commit = "c" * 40
+        self.context = {"run_id": 1, "attempt": 1, "workflow_sha": "a" * 40}
+        self.prepare = {
+            "schemaVersion": 1,
+            "kind": "intcad-client-flatpak-runtime-handoff",
+            "run": {"id": 1, "attempt": 1,
+                    "workflowSha": self.context["workflow_sha"]},
+            "version": "0.1.4",
+            "bindingSha256": digest,
+            "source": {"revision": commit, "tree": "d" * 40,
+                       "lockSha256": digest},
+            "sourceDateEpoch": "1797316305",
+            "toolLockSha256": digest,
+            "linuxPinsSha256": digest,
+            "stage": {
+                "identity": digest,
+                "files": {"bin/intcad": {
+                    "size": 1, "mode": "0755", "sha256": digest}},
+            },
+            "predictedTarball": {
+                "name": "intcad-0.1.4-linux-x86_64.tar.gz",
+                "sha256": digest, "bytes": 1},
+            "runtime": {
+                "ref": fanout.FLATPAK_RUNTIME,
+                "commit": fanout.FLATPAK_RUNTIME_COMMITS["runtime"]},
+            "sdk": {
+                "ref": fanout.FLATPAK_SDK,
+                "commit": fanout.FLATPAK_RUNTIME_COMMITS["sdk"]},
+        }
+        pin = {"name": "intcad-release-admission", "artifactId": 1,
+               "digest": digest, "size": 1}
+        members = {
+            name: digest for name in module.FLATPAK_MEMBERS
+        }
+        platform, target = package_assemble.LANE_PLATFORMS["linux"]
+        self.inputs = {
+            "schemaVersion": 1,
+            "kind": "intcad-client-flatpak-inputs-handoff",
+            "run": {"id": 1, "attempt": 1,
+                    "workflowSha": self.context["workflow_sha"]},
+            "version": "0.1.4",
+            "bindingSha256": digest,
+            "source": {"revision": commit, "tree": "d" * 40,
+                       "lockSha256": digest},
+            "sourceDateEpoch": "1797316305",
+            "toolLockSha256": digest,
+            "linuxPinsSha256": digest,
+            "linux": {
+                "upload": {
+                    "artifactName": "intcad-package-inputs-linux",
+                    "artifactId": 920001, "digest": digest},
+                "stage": {
+                    "identity": digest,
+                    "auxiliaryMember": "auxiliary.zip",
+                    "auxiliarySha256": digest,
+                    "predictedTarball": {
+                        "name": "intcad-0.1.4-linux-x86_64.tar.gz",
+                        "sha256": digest, "bytes": 1},
+                },
+            },
+            "artifacts": {
+                label: dict(pin, name=f"intcad-{label}-artifact")
+                for label in ("admission", "payload", "receipt", "agentTree")
+            },
+            "agent": {
+                "lane": "linux", "platform": platform, "target": target,
+                "treeSha256": digest, "recordSha256": digest,
+            },
+            "runtime": {
+                "artifactName": module.RUNTIME_ARTIFACT_NAME,
+                "artifactId": 930001, "digest": digest,
+                "members": {
+                    "runtime.json": digest, "extra.tar": digest},
+            },
+            "members": members,
+            "formats": {"flatpak": {
+                "approvalMember": "approval-flatpak.zip",
+                "approvalArchiveSha256": members["approval-flatpak.zip"],
+                "approvalSha256": digest,
+                "approvalArtifact": "intcad-flatpak-approval",
+                "evidence": {
+                    key: {"member": f"evidence-flatpak-{key}.json",
+                          "sha256": digest}
+                    for key in ("runtimeAbi", "toolchain")
+                },
+            }},
+            "gitSource": {
+                "tool": flatpak_git.SOURCE_TOOL,
+                "version": flatpak_git.GIT_VERSION,
+                "member": module.GIT_SOURCE_MEMBER,
+                "memberSha256": digest, "bytes": 1,
+            },
+        }
+
+    def test_prepare_handoff_schema_and_run_identity_are_strict_ints(self):
+        module._validate_prepare_handoff(self.prepare, self.context)
+        mutations = {
+            "schemaVersion": lambda d, v: d.__setitem__("schemaVersion", v),
+            "run.id": lambda d, v: d["run"].__setitem__("id", v),
+            "run.attempt": lambda d, v: d["run"].__setitem__("attempt", v),
+        }
+        for field, mutate in mutations.items():
+            for value in (True, 1.0, "1"):
+                with self.subTest(field=field, value=value):
+                    document = json.loads(json.dumps(self.prepare))
+                    mutate(document, value)
+                    with self.assertRaises(package_inputs.Refused):
+                        module._validate_prepare_handoff(document, self.context)
+
+    def test_inputs_handoff_schema_and_run_identity_are_strict_ints(self):
+        module._validate_flatpak_handoff(self.inputs)
+        mutations = {
+            "schemaVersion": lambda d, v: d.__setitem__("schemaVersion", v),
+            "run.id": lambda d, v: d["run"].__setitem__("id", v),
+            "run.attempt": lambda d, v: d["run"].__setitem__("attempt", v),
+        }
+        for field, mutate in mutations.items():
+            for value in (True, 1.0, "1"):
+                with self.subTest(field=field, value=value):
+                    document = json.loads(json.dumps(self.inputs))
+                    mutate(document, value)
+                    with self.assertRaises(package_inputs.Refused):
+                        module._validate_flatpak_handoff(document)
 
 
 class HostProvisionTests(FlatpakWorkflowFixture):

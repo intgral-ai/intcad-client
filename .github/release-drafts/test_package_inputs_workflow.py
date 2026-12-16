@@ -19,7 +19,7 @@ import subprocess
 import sys
 import unittest
 from unittest.mock import patch
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
 if SCRIPTS not in sys.path:
@@ -971,6 +971,166 @@ class HandoffBindingTests(PackageInputsWorkflowFixture):
                 self.emit_with(env, env[module.HANDOFF_SHA_ENV],
                                regex="allowlist|publish")
                 victim.write_bytes(backup[victim.name])
+
+
+class SharedPinsParserTests(PackageInputsWorkflowFixture):
+    def _msi_upload(self):
+        handoff, env, outputs, runner, output = self.assemble("msi")
+        publish = Path(outputs["publish"])
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
+            for path in sorted(publish.iterdir(), key=lambda item: item.name):
+                archive.writestr(path.name, path.read_bytes())
+        wrapped = buffer.getvalue()
+        artifact_name = module.ARTIFACT_NAMES["msi"]
+        artifact_id = 920001
+        self.replace(artifact_name, artifact_id, wrapped)
+        pins_text, pins = self.emit(
+            env, upload_id=str(artifact_id), digest=sha(wrapped))
+        context = module._trusted_context(env)
+        return pins_text, pins, context, wrapped, artifact_id
+
+    def test_parse_input_pins_checks_canonical_fields_kind_run_and_upload(self):
+        pins_text, pins, context, _, _ = self._msi_upload()
+        document, raw, digest = module.parse_input_pins(
+            pins_text, "msi", context, self.tools_lock)
+        self.assertEqual(document, pins)
+        self.assertEqual(raw, pins_text.encode("utf-8"))
+        self.assertEqual(digest, sha(raw))
+
+        def canonical(value):
+            return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+        mutations = {
+            "non-canonical": pins_text + " ",
+            "indented": json.dumps(pins, sort_keys=True, indent=1),
+            "missing field": canonical(
+                {key: value for key, value in pins.items()
+                 if key != "formats"}),
+            "extra field": canonical(pins | {"extra": 1}),
+            "wrong kind": canonical(pins | {"kind": module.PLACEHOLDER}),
+            "kind int": canonical(pins | {"kind": 1}),
+            "kind bool": canonical(pins | {"kind": True}),
+            "schema bool": canonical(pins | {"schemaVersion": True}),
+            "schema float": canonical(pins | {"schemaVersion": 1.0}),
+            "schema str": canonical(pins | {"schemaVersion": "1"}),
+            "wrong lane": canonical(pins | {"lane": "dmg"}),
+            "wrong run": canonical(
+                pins | {"run": pins["run"] | {"id": RUN_ID + 1}}),
+            "wrong attempt": canonical(
+                pins | {"run": pins["run"] | {"attempt": True}}),
+            "wrong workflow": canonical(
+                pins | {"run": pins["run"] | {"workflowSha": "e" * 40}}),
+            "wrong upload name": canonical(pins | {
+                "upload": pins["upload"] | {
+                    "artifactName": module.ARTIFACT_NAMES["dmg"]}}),
+            "upload id zero": canonical(pins | {
+                "upload": pins["upload"] | {"artifactId": 0}}),
+            "upload id bool": canonical(pins | {
+                "upload": pins["upload"] | {"artifactId": True}}),
+            "upload id float": canonical(pins | {
+                "upload": pins["upload"] | {"artifactId": 1.0}}),
+            "upload id str": canonical(pins | {
+                "upload": pins["upload"] | {"artifactId": "1"}}),
+            "upload digest": canonical(pins | {
+                "upload": pins["upload"] | {"digest": "0" * 64}}),
+            "wrong tool lock": canonical(
+                pins | {"toolLockSha256": "sha256:" + "1" * 64}),
+            "extra member pin": canonical(pins | {
+                "members": pins["members"] | {"extra.json": sha(b"x")}}),
+        }
+        for label, text in mutations.items():
+            with self.subTest(label=label):
+                with self.refusal():
+                    module.parse_input_pins(
+                        text, "msi", context, self.tools_lock)
+        for label, wrong_context in (
+                ("context run", context | {"run_id": RUN_ID + 1}),
+                ("context attempt", context | {"attempt": 2}),
+                ("context workflow", context | {"workflow_sha": "f" * 40})):
+            with self.subTest(label=label):
+                with self.refusal():
+                    module.parse_input_pins(
+                        pins_text, "msi", wrong_context, self.tools_lock)
+        with self.subTest(label="wrong lane argument"):
+            with self.refusal():
+                module.parse_input_pins(
+                    pins_text, "linux", context, self.tools_lock)
+
+    def test_verify_input_upload_measures_by_id_and_matches_members(self):
+        pins_text, pins, context, wrapped, artifact_id = self._msi_upload()
+        destination = self.directory / "shared-msi-outer.zip"
+        actual = module.verify_input_upload(
+            FakeReader(self.routes()), context, pins, destination,
+            now=NOW, min_lifetime=package_inputs.MIN_LIFETIME)
+        self.assertEqual(actual.name, "intcad-package-inputs-msi")
+        self.assertEqual(actual.artifact_id, artifact_id)
+        self.assertEqual(actual.digest, sha(wrapped))
+        self.assertTrue(destination.is_file())
+
+        def outer_bytes(members):
+            buffer = io.BytesIO()
+            with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
+                for name in sorted(members):
+                    archive.writestr(name, members[name])
+            return buffer.getvalue()
+
+        with ZipFile(io.BytesIO(wrapped)) as archive:
+            members = {name: archive.read(name)
+                       for name in archive.namelist()}
+        changed_members = dict(members)
+        changed_members["inventory-msi.json"] += b" "
+        changed = outer_bytes(changed_members)
+        self.replace("intcad-package-inputs-msi", artifact_id, changed)
+        changed_pins = json.dumps(
+            pins | {"upload": pins["upload"] | {"digest": sha(changed)}},
+            sort_keys=True, separators=(",", ":"))
+        changed_doc, _, _ = module.parse_input_pins(
+            changed_pins, "msi", context, self.tools_lock)
+        with self.subTest(label="member digest differs"):
+            with self.refusal():
+                module.verify_input_upload(
+                    FakeReader(self.routes()), context, changed_doc,
+                    self.directory / "changed-msi.zip", now=NOW,
+                    min_lifetime=package_inputs.MIN_LIFETIME)
+
+        self.replace("intcad-package-inputs-msi", artifact_id + 1, wrapped)
+        with self.subTest(label="same name other artifact ID"):
+            with self.refusal():
+                module.verify_input_upload(
+                    FakeReader(self.routes()), context, pins,
+                    self.directory / "other-id.zip", now=NOW,
+                    min_lifetime=package_inputs.MIN_LIFETIME)
+
+        extra = outer_bytes(members | {"extra.json": b"{}"})
+        self.replace("intcad-package-inputs-msi", artifact_id, extra)
+        extra_doc, _, _ = module.parse_input_pins(
+            json.dumps(
+                pins | {"upload": pins["upload"] | {"digest": sha(extra)}},
+                sort_keys=True, separators=(",", ":")),
+            "msi", context, self.tools_lock)
+        with self.subTest(label="extra outer member"):
+            with self.refusal():
+                module.verify_input_upload(
+                    FakeReader(self.routes()), context, extra_doc,
+                    self.directory / "extra-msi.zip", now=NOW,
+                    min_lifetime=package_inputs.MIN_LIFETIME)
+
+        self.replace("intcad-package-inputs-msi", artifact_id, wrapped)
+        real_members = module.member_limits
+
+        def tiny(lane):
+            return {name: 1 for name in real_members(lane)}
+
+        with self.subTest(label="shared member limits"):
+            with patch.object(module, "member_limits", side_effect=tiny), \
+                    patch.object(module, "upload_limit",
+                                 return_value=len(wrapped) + 1024):
+                with self.refusal():
+                    module.verify_input_upload(
+                        FakeReader(self.routes()), context, pins,
+                        self.directory / "tight-msi.zip", now=NOW,
+                        min_lifetime=package_inputs.MIN_LIFETIME)
 
 
 class ZstdDebWorkflowFixture(PackageInputsWorkflowFixture):

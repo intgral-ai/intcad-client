@@ -13,13 +13,15 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 import linux_build_payload as payload
 import linux_build_payload_github as transport
@@ -1008,6 +1010,103 @@ class PhaseOutputTests(ConsumerFixture):
         self.assertEqual(stdout.strip(), consumer.PUBLISHED)
         self.assertIn("uploaded", stdout.lower())
         self.assertIn("read back", stdout.lower())
+
+
+class MeasureZipEntriesTests(unittest.TestCase):
+    """Every explicit refusal branch of the streamed outer ZIP reader."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+
+    def measure(self, raw, limits=None, label="fixture ZIP"):
+        path = self.directory / "outer.zip"
+        path.write_bytes(raw)
+        return consumer._measure_zip_entries(
+            path, {"member": 1024} if limits is None else limits, label=label)
+
+    def test_encrypted_member_flag_is_refused(self):
+        data = bytearray(zip_bytes({"member": b"plain data"}))
+        local = data.find(b"PK\x03\x04")
+        central = data.find(b"PK\x01\x02")
+        self.assertGreater(local, -1)
+        self.assertGreater(central, -1)
+        flags = struct.unpack_from("<H", data, local + 6)[0]
+        struct.pack_into("<H", data, local + 6, flags | 1)
+        flags = struct.unpack_from("<H", data, central + 8)[0]
+        struct.pack_into("<H", data, central + 8, flags | 1)
+        with self.assertRaisesRegex(
+                consumer.Refused, "member uses unsupported ZIP options"):
+            self.measure(bytes(data))
+
+    def test_symlink_member_external_attributes_are_refused(self):
+        stream = io.BytesIO()
+        with ZipFile(stream, "w", compression=ZIP_STORED) as archive:
+            info = ZipInfo("member")
+            info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            archive.writestr(info, b"../other")
+        with self.assertRaisesRegex(
+                consumer.Refused, "member is not a regular file"):
+            self.measure(stream.getvalue())
+
+    def test_crc_mismatch_is_refused(self):
+        stream = io.BytesIO()
+        with ZipFile(stream, "w", compression=ZIP_STORED) as archive:
+            archive.writestr("member", b"crc mismatch payload")
+        data = bytearray(stream.getvalue())
+        local = data.find(b"PK\x03\x04")
+        central = data.find(b"PK\x01\x02")
+        self.assertGreater(local, -1)
+        self.assertGreater(central, -1)
+        crc = struct.unpack_from("<I", data, local + 14)[0]
+        wrong = crc ^ 0xFFFFFFFF
+        struct.pack_into("<I", data, local + 14, wrong)
+        struct.pack_into("<I", data, central + 16, wrong)
+        with self.assertRaisesRegex(consumer.Refused, "member CRC mismatch"):
+            self.measure(bytes(data))
+
+    def test_descriptor_mismatch_is_refused(self):
+        class Unseekable:
+            def __init__(self):
+                self.buffer = io.BytesIO()
+
+            def write(self, data):
+                return self.buffer.write(data)
+
+            def flush(self):
+                pass
+
+            def tell(self):
+                return self.buffer.tell()
+
+        stream = Unseekable()
+        with ZipFile(stream, "w", compression=ZIP_STORED) as archive:
+            archive.writestr("member", b"descriptor payload")
+        data = bytearray(stream.buffer.getvalue())
+        descriptor = data.find(b"PK\x07\x08")
+        self.assertGreater(descriptor, -1)
+        data[descriptor + 4] ^= 1
+        with self.assertRaisesRegex(
+                consumer.Refused, "member descriptor is inconsistent"):
+            self.measure(bytes(data))
+
+    def test_zip64_member_is_refused(self):
+        stream = io.BytesIO()
+        with ZipFile(stream, "w", compression=ZIP_STORED) as archive:
+            archive.writestr("member", b"zip64 payload")
+        data = bytearray(stream.getvalue())
+        local = data.find(b"PK\x03\x04")
+        central = data.find(b"PK\x01\x02")
+        self.assertGreater(local, -1)
+        self.assertGreater(central, -1)
+        struct.pack_into("<H", data, local + 4, 45)
+        struct.pack_into("<H", data, central + 6, 45)
+        raw = bytes(data)
+        with ZipFile(io.BytesIO(raw)) as archive:
+            self.assertEqual(archive.read("member"), b"zip64 payload")
+        with self.assertRaisesRegex(consumer.Refused, "ZIP64 zip is invalid"):
+            self.measure(raw, label="ZIP64 zip")
 
 
 class RegisteredWorkflowContractTests(unittest.TestCase):

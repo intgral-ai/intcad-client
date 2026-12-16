@@ -2332,6 +2332,17 @@ class LoadInputsTests(SameRunFixture):
                 with self.refusal():
                     self.load_inputs("linux")
 
+    def test_native_receipt_run_attempt_must_be_a_strict_int_one(self):
+        for lane in ("msi", "dmg"):
+            for value in (True, 1.0, "1", 2, None):
+                with self.subTest(lane=lane, value=value):
+                    self.setUp()
+                    receipt = self.mutate_receipt(lane)
+                    receipt["run"]["run_attempt"] = value
+                    self.replace_native_receipt(lane, receipt)
+                    with self.refusal():
+                        self.load_inputs(lane)
+
     def test_run_record_attempt_stays_strict_at_start_and_end(self):
         for value in (2, True, "1", None):
             with self.subTest(start=value):

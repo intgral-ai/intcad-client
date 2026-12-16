@@ -234,6 +234,104 @@ def upload_limit(lane):
     return sum(limits.values()) + 1024 * 1024
 
 
+def parse_input_pins(raw_text, lane, context, tools_lock):
+    """Parse and strictly validate one same-run lane inputs pins document.
+
+    The pins text is compact deterministic JSON with the exact lane field set,
+    the production ``PINS_KIND`` string, this protected run's identity, the
+    committed control tool lock and an exact outer upload identity.  Handoff
+    structure and inner member pins are validated through
+    :func:`_validate_handoff`; lane semantics against measured release inputs
+    stay in the consuming lane code.  Returns ``(document, raw, sha256)``.
+    """
+    _require(lane in LANES, "invalid package input lane")
+    _require(type(tools_lock) is package_tools.ToolLock, "invalid tool lock")
+    _require(type(raw_text) is str and bool(raw_text),
+             f"missing trusted {lane} inputs pins")
+    raw = raw_text.encode("utf-8")
+    _require(0 < len(raw) <= MAX_HANDOFF_BYTES,
+             f"trusted {lane} inputs pins exceed their size limit")
+    document = intake._json(raw, f"trusted {lane} inputs pins")
+    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
+    _require(raw_text == canonical,
+             f"trusted {lane} inputs pins are not canonical compact JSON")
+    keys = {"schemaVersion", "kind", "lane", "run", "version",
+            "bindingSha256", "source", "sourceDateEpoch",
+            "toolLockSha256", "artifacts", "agent", "members",
+            "formats", "upload"}
+    if lane == "linux":
+        keys.add("stage")
+    _require(type(document) is dict and set(document) == keys,
+             f"invalid trusted {lane} inputs pins fields")
+    _require(type(document["schemaVersion"]) is int
+             and document["schemaVersion"] == 1
+             and type(document["kind"]) is str
+             and document["kind"] == PINS_KIND
+             and document["lane"] == lane,
+             f"trusted {lane} inputs pins identity is invalid")
+    upload = document["upload"]
+    _require(type(upload) is dict
+             and set(upload) == {"artifactName", "artifactId", "digest"}
+             and upload["artifactName"] == ARTIFACT_NAMES[lane]
+             and type(upload["artifactId"]) is int
+             and 0 < upload["artifactId"] < 10**20
+             and intake._matches(intake.SHA, upload["digest"]),
+             f"invalid trusted {lane} inputs upload identity")
+    handoff = {key: value for key, value in document.items()
+               if key != "upload"}
+    handoff["artifactName"] = upload["artifactName"]
+    handoff["kind"] = PLACEHOLDER
+    _validate_handoff(handoff, lane)
+    _require(document["run"] == {
+        "id": context["run_id"], "attempt": context["attempt"],
+        "workflowSha": context["workflow_sha"]},
+        f"trusted {lane} inputs pins name another run")
+    _require(document["toolLockSha256"] == tools_lock.sha256,
+             f"trusted {lane} inputs pins name another tool lock")
+    return document, raw, intake._sha(raw)
+
+
+def verify_input_upload(reader, context, document, destination, *, now,
+                        min_lifetime):
+    """Measure one pinned outer inputs upload by ID and match every member.
+
+    The live listing record must uniquely match the pinned name, ID, digest
+    and run.  The archive is downloaded by ID with :func:`upload_limit` and
+    its exact inner members are streamed through
+    :func:`intake._measure_zip_entries` under :func:`member_limits` and matched
+    to the pinned member digests.  Returns the measured ``ArtifactPin``.
+    """
+    lane = document["lane"]
+    _require(lane in LANES, "invalid package input lane")
+    upload = document["upload"]
+    _require(type(upload) is dict
+             and set(upload) == {"artifactName", "artifactId", "digest"}
+             and upload["artifactName"] == ARTIFACT_NAMES[lane]
+             and type(upload["artifactId"]) is int
+             and 0 < upload["artifactId"] < 10**20
+             and intake._matches(intake.SHA, upload["digest"]),
+             f"invalid trusted {lane} inputs upload identity")
+    records = package_inputs._artifact_listing(reader, context["run_id"])
+    record = package_inputs._located_artifact(
+        records, upload["artifactName"], artifact_id=upload["artifactId"],
+        digest=upload["digest"], run_id=context["run_id"],
+        workflow_sha=context["workflow_sha"])
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    _, actual = package_inputs._download_checked(
+        reader, record, upload["artifactName"], upload_limit(lane),
+        destination, context, now=now, min_lifetime=min_lifetime)
+    limits = member_limits(lane)
+    _require(type(document["members"]) is dict
+             and set(document["members"]) == set(limits),
+             f"trusted {lane} inputs members differ from their pins")
+    measured = intake._measure_zip_entries(
+        destination, limits, label=f"trusted {lane} inputs outer archive")
+    _require(measured == document["members"],
+             f"trusted {lane} inputs outer members differ from their pins")
+    return package_inputs._artifact_pin(actual)
+
+
 def _lane(environ):
     lane = environ.get(LANE_ENV)
     _require(lane in LANES, "invalid package input lane")

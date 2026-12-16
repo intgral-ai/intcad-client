@@ -2032,6 +2032,7 @@ def _validate_native_receipt(receipt, kind, binding, *, run_id, workflow_sha):
                     and run.get("repository_id") == payload.REPOSITORY_ID
                     and run.get("actor_id") == payload.ACTOR_ID
                     and run.get("run_id") == run_id
+                    and type(run.get("run_attempt")) is int
                     and run.get("run_attempt") == 1
                     and run.get("workflow_sha") == workflow_sha,
                     "native build receipt is not from this protected run")
