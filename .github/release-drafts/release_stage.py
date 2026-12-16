@@ -52,6 +52,7 @@ import linux_tarball_workflow as intake  # noqa: E402
 import package_inputs  # noqa: E402
 import package_inputs_workflow as inputs_flow  # noqa: E402
 import package_tools  # noqa: E402
+import release_rehearsal as rehearsal  # noqa: E402
 
 
 Refused = intake.Refused
@@ -83,6 +84,7 @@ DOWNLOAD_NAME = "downloads"
 PUBLISH_NAME = "publish"
 MANIFEST_NAME = "manifest.json"
 MANIFEST_KIND = "intcad-client-release-manifest"
+REHEARSAL_MANIFEST_KIND = "intcad-client-release-rehearsal-manifest"
 MANIFEST_SCHEMA_VERSION = 1
 SUMS_NAME = "SHA256SUMS"
 SUMS_TXT_NAME = "SHA256SUMS.txt"
@@ -203,8 +205,16 @@ def _trusted_context(environ):
     attempt = _env_number(environ, "GITHUB_RUN_ATTEMPT")
     workflow_sha = _env_text(environ, "GITHUB_WORKFLOW_SHA", COMMIT)
     _require(attempt == 1, "release staging requires the first attempt")
-    _require(environ.get("GITHUB_WORKFLOW_REF") == CALLER_WORKFLOW_REF,
+    caller_ref = environ.get("GITHUB_WORKFLOW_REF")
+    _require(caller_ref in (CALLER_WORKFLOW_REF, rehearsal.REHEARSAL_CALLER_REF),
              "release staging requires the protected release caller")
+    try:
+        caller = rehearsal.purpose_from_environ(environ)
+    except ValueError as error:
+        raise Refused(str(error)) from None
+    if caller["purpose"] == "rehearsal":
+        _require(caller["lane"] == "linux",
+                 "release staging rehearsal requires the linux lane")
     _require(environ.get("GITHUB_EVENT_NAME") in (
         "workflow_dispatch", "workflow_call"),
         "release staging requires a protected dispatch or call")
@@ -222,6 +232,7 @@ def _trusted_context(environ):
     return {
         "run_id": run_id, "attempt": attempt,
         "workflow_sha": workflow_sha,
+        "purpose": caller["purpose"], "lane": caller["lane"],
     }
 
 
@@ -367,13 +378,24 @@ def _load_pins(environ, context, tools_lock, admission):
     return pins, tool, pins_sha
 
 
-def _collect_lanes(environ, admission, contract):
+def _selected_specs(purpose):
+    if purpose == "release":
+        return PACKAGE_LANES
+    return tuple(spec for spec in PACKAGE_LANES
+                 if spec["prefix"].startswith("LINUX_"))
+
+
+def _collect_lanes(environ, admission, contract, purpose="release"):
+    try:
+        rehearsal.validate_purpose(purpose)
+    except ValueError as error:
+        raise Refused(str(error)) from None
     rows = {row.format: row for row in contract.rows}
     expected_formats = {spec["format"] for spec in PACKAGE_LANES}
     _require(len(contract.rows) == 8 and set(rows) == expected_formats,
              "release contract formats differ from the eight package lanes")
     lanes = {}
-    for spec in PACKAGE_LANES:
+    for spec in _selected_specs(purpose):
         prefix = spec["prefix"]
         format_name = spec["format"]
         _require(environ.get(f"{prefix}_VERIFIED") == "true",
@@ -484,7 +506,8 @@ def _outer_limit(expected_bytes):
 def _located_artifact(records, name, artifact_id, digest, context):
     return package_inputs._located_artifact(
         records, name, artifact_id=artifact_id, digest=digest,
-        run_id=context["run_id"], workflow_sha=context["workflow_sha"])
+        run_id=context["run_id"], workflow_sha=context["workflow_sha"],
+        purpose=context.get("purpose", "release"))
 
 
 def _download_checked(reader, record, name, limit, destination, context, *,
@@ -953,9 +976,9 @@ def updater_expected_sha256(sums, name):
     return None
 
 
-def _build_checksum_list(entries):
-    _require(type(entries) is dict and len(entries) == 15,
-             "checksum list must cover exactly 15 files")
+def _build_checksum_list(entries, expected_count=15):
+    _require(type(entries) is dict and len(entries) == expected_count,
+             f"checksum list must cover exactly {expected_count} files")
     lines = []
     for name in sorted(entries):
         digest = entries[name]
@@ -965,13 +988,13 @@ def _build_checksum_list(entries):
                  "invalid checksum list digest")
         lines.append(f"{digest.removeprefix('sha256:')}  {name}\n")
     raw = "".join(lines).encode("ascii")
-    _validate_checksum_lists(raw, entries)
+    _validate_checksum_lists(raw, entries, expected_count=expected_count)
     return raw
 
 
-def _validate_checksum_lists(raw, expected):
+def _validate_checksum_lists(raw, expected, expected_count=15):
     _require(type(raw) is bytes, "checksum list must be bytes")
-    _require(type(expected) is dict and len(expected) == 15
+    _require(type(expected) is dict and len(expected) == expected_count
              and all(type(name) is str and PLAIN_NAME.fullmatch(name) is not None
                      and type(digest) is str and SHA.fullmatch(digest) is not None
                      for name, digest in expected.items()),
@@ -981,7 +1004,7 @@ def _validate_checksum_lists(raw, expected):
     _require(b"\r" not in raw, "checksum list must use LF line endings")
     _require(raw.endswith(b"\n"), "checksum list must end with LF")
     _require(raw.count(b"\n") == len(expected),
-             "checksum list line count differs from the 15 files")
+             f"checksum list line count differs from the {expected_count} files")
     try:
         text = raw.decode("ascii")
     except UnicodeDecodeError:
@@ -1008,8 +1031,8 @@ def _validate_checksum_lists(raw, expected):
                  "updater checksum parseback differs from the staged file")
 
 
-def _write_checksum_lists(publish, raw, entries):
-    _validate_checksum_lists(raw, entries)
+def _write_checksum_lists(publish, raw, entries, expected_count=15):
+    _validate_checksum_lists(raw, entries, expected_count=expected_count)
     intake._write_private(publish / SUMS_NAME, raw)
     intake._write_private(publish / SUMS_TXT_NAME, raw)
     sums = intake._read_regular(
@@ -1018,7 +1041,7 @@ def _write_checksum_lists(publish, raw, entries):
         publish / SUMS_TXT_NAME, MAX_SUMS_BYTES, "SHA256SUMS.txt")
     _require(sums == sums_txt, "checksum lists are not byte-identical")
     _require(sums == raw, "checksum list bytes changed after writing")
-    _validate_checksum_lists(sums, entries)
+    _validate_checksum_lists(sums, entries, expected_count=expected_count)
 
 
 def _read_candidate_git(repository, home, *arguments):
@@ -1120,14 +1143,22 @@ def _verify_zsync_and_update_info(appimage_path, zsync_path, lane, epoch):
         raise Refused(str(error)) from None
 
 
-def _validate_manifest(document, context, admission, expected_names):
+def _validate_manifest(document, context, admission, expected_names,
+                       *, purpose="release"):
+    try:
+        rehearsal.validate_purpose(purpose)
+    except ValueError as error:
+        raise Refused(str(error)) from None
+    expected_kind = (MANIFEST_KIND if purpose == "release"
+                     else REHEARSAL_MANIFEST_KIND)
+    expected_count = 15 if purpose == "release" else 12
     _require(type(document) is dict and set(document) == {
         "schemaVersion", "kind", "run", "bindingSha256", "version",
         "source", "sourceDateEpoch", "files",
     }, "invalid release manifest fields")
     _require(type(document["schemaVersion"]) is int
              and document["schemaVersion"] == MANIFEST_SCHEMA_VERSION
-             and document["kind"] == MANIFEST_KIND,
+             and document["kind"] == expected_kind,
              "invalid release manifest header")
     run = document["run"]
     _require(type(run) is dict and set(run) == {
@@ -1157,9 +1188,9 @@ def _validate_manifest(document, context, admission, expected_names):
              and document["sourceDateEpoch"] == admission["epoch"],
              "release manifest epoch differs from the release admission")
     files = document["files"]
-    _require(type(files) is list and len(files) == 15
-             and len(expected_names) == 15,
-             "release manifest must list exactly 15 staged files")
+    _require(type(files) is list and len(files) == expected_count
+             and len(expected_names) == expected_count,
+             f"release manifest must list exactly {expected_count} staged files")
     names = []
     roles = set()
     for row in files:
@@ -1196,6 +1227,23 @@ def _validate_manifest(document, context, admission, expected_names):
     _require(roles == set(ROLES), "release manifest roles are incomplete")
 
 
+def _verify_rehearsal_contract(contract, admission, lanes, measured_packages):
+    rows = {row.format: row for row in contract.rows}
+    _require(len(contract.rows) == 8
+             and set(lanes) <= set(rows),
+             "rehearsal contract formats differ from the Linux lanes")
+    for format_name, lane in lanes.items():
+        row = rows[format_name]
+        expected = row.asset.replace("{version}", admission["version"])
+        _require(lane["name"] == expected,
+                 "rehearsal package name differs from the release contract")
+        observed = measured_packages[format_name]
+        _require(observed["name"] == expected
+                 and observed["size"] == lane["bytes"]
+                 and observed["sha256"] == lane["sha256"],
+                 "rehearsal package differs from the release contract")
+
+
 def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
     env, token_value = _prepare_environment(environ, token)
     context = _trusted_context(env)
@@ -1209,10 +1257,11 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
         env, REPOSITORY_ENV, "candidate repository")
     contract, tools_lock, smoke_control = _load_control(
         control, context["workflow_sha"])
+    purpose = context["purpose"]
     admission = _collect_admission(env, context)
     pins, git_tool, pins_sha = _load_pins(
         env, context, tools_lock, admission)
-    lanes = _collect_lanes(env, admission, contract)
+    lanes = _collect_lanes(env, admission, contract, purpose=purpose)
     smoke_locator = _collect_smoke_locator(env)
     _verify_candidate_repository(
         repository, admission["source_revision"], admission["source_tree"])
@@ -1221,23 +1270,32 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
     root = _work_root(env, create=True)
     downloads = _new_directory(root / DOWNLOAD_NAME)
     publish = _new_directory(root / PUBLISH_NAME)
-    now, min_lifetime = package_inputs._sampled_time(
-        now, package_inputs.MIN_LIFETIME)
+    now, min_lifetime = package_inputs._sampled_time_for_purpose(
+        now, purpose)
     records = package_inputs._artifact_listing(reader, context["run_id"])
-    expected_artifact_names = {
-        spec["artifact"] for spec in PACKAGE_LANES
+    selected_specs = _selected_specs(purpose)
+    logical_names = {
+        spec["artifact"] for spec in selected_specs
     } | {"intcad-linux-appimage-zsync", "intcad-git-source",
          SMOKE_ARTIFACT_NAME}
+    try:
+        expected_artifact_names = {
+            rehearsal.artifact_name(name, purpose) for name in logical_names}
+    except ValueError as error:
+        raise Refused(str(error)) from None
     for record in records:
         name = record.get("name")
-        if type(name) is str and name.startswith(
+        logical = (name.removeprefix(rehearsal.REHEARSAL_PREFIX)
+                   if purpose == "rehearsal" and type(name) is str
+                   and name.startswith(rehearsal.REHEARSAL_PREFIX) else name)
+        if type(logical) is str and logical.startswith(
                 ("intcad-private-", "intcad-client-linux-")):
             _require(name in expected_artifact_names,
                      f"unexpected release package artifact {name!r}")
 
     lane_records = {}
     selected = []
-    for spec in PACKAGE_LANES:
+    for spec in selected_specs:
         lane = lanes[spec["format"]]
         record = _located_artifact(
             records, lane["artifact_name"], lane["artifact_id"],
@@ -1265,7 +1323,7 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
 
     manifest_files = {}
     measured_packages = {}
-    for spec in PACKAGE_LANES:
+    for spec in selected_specs:
         format_name = spec["format"]
         lane = lanes[format_name]
         archive_path = downloads / f"{spec['key']}.zip"
@@ -1311,9 +1369,13 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
         smoke_raw, context=context, admission=admission,
         tarball=measured_packages["tar.gz"], smoke_control=smoke_control)
 
-    expected_release, observed_rows = _contract_documents(
-        contract, admission, lanes, measured_packages)
-    _verify_contract_inventory(contract, expected_release, observed_rows)
+    if purpose == "release":
+        expected_release, observed_rows = _contract_documents(
+            contract, admission, lanes, measured_packages)
+        _verify_contract_inventory(contract, expected_release, observed_rows)
+    else:
+        _verify_rehearsal_contract(
+            contract, admission, lanes, measured_packages)
 
     zsync_archive = downloads / "appimage-zsync.zip"
     _download_checked(
@@ -1361,6 +1423,10 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
         outer_digest=git_upload["digest"], member=git_member)
 
     alias_table = _alias_table()
+    if purpose == "rehearsal":
+        alias_table = {alias: format_name
+                       for alias, format_name in alias_table.items()
+                       if format_name in lanes}
     for alias in sorted(alias_table):
         format_name = alias_table[alias]
         lane = lanes[format_name]
@@ -1378,10 +1444,11 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
         | set(alias_table)
         | {appimage_lane["zsync_name"], git_member}
     )
-    _require(len(expected_names) == 15
+    expected_count = 15 if purpose == "release" else 12
+    _require(len(expected_names) == expected_count
              and set(manifest_files) == expected_names
-             and len(manifest_files) == 15,
-             "release files differ from the exact 15 files")
+             and len(manifest_files) == expected_count,
+             f"release files differ from the exact {expected_count} files")
     _require({path.name for path in publish.iterdir()} == expected_names,
              "release publish directory differs from the exact 15 files")
     for name, entry in manifest_files.items():
@@ -1390,15 +1457,17 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
                  f"staged release file changed: {name}")
 
     entries = {name: entry["sha256"] for name, entry in manifest_files.items()}
-    checksum_raw = _build_checksum_list(entries)
-    _write_checksum_lists(publish, checksum_raw, entries)
+    checksum_raw = _build_checksum_list(entries, expected_count=expected_count)
+    _write_checksum_lists(
+        publish, checksum_raw, entries, expected_count=expected_count)
 
     notes_name = f"release-notes-{admission['version']}.md"
     intake._write_private(publish / notes_name, notes)
 
     manifest = {
         "schemaVersion": MANIFEST_SCHEMA_VERSION,
-        "kind": MANIFEST_KIND,
+        "kind": (MANIFEST_KIND if purpose == "release"
+                 else REHEARSAL_MANIFEST_KIND),
         "run": {
             "id": context["run_id"],
             "attempt": context["attempt"],
@@ -1414,7 +1483,8 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
         "sourceDateEpoch": admission["epoch"],
         "files": [manifest_files[name] for name in sorted(manifest_files)],
     }
-    _validate_manifest(manifest, context, admission, expected_names)
+    _validate_manifest(
+        manifest, context, admission, expected_names, purpose=purpose)
     manifest_raw = (json.dumps(
         manifest, sort_keys=True, separators=(",", ":")) + "\n"
     ).encode("utf-8")

@@ -798,7 +798,8 @@ def _run_wix(argv, *, work):
                    timeout=300, check=True)
 
 
-def produce_msi(stage, inventory, file_ids, kit, kit_inventory, version, output):
+def produce_msi(stage, inventory, file_ids, kit, kit_inventory, version, output,
+                 stats=None):
     """Build from a separately approved WiX kit and read back without installation.
 
     The kit must contain wix.exe, package.wxs and every private tool or recipe
@@ -841,6 +842,10 @@ def produce_msi(stage, inventory, file_ids, kit, kit_inventory, version, output)
             with _regular(decompiled) as stream:
                 raw = stream.read(16 * 1024 * 1024 + 1)
             _require(len(raw) <= 16 * 1024 * 1024, "MSI metadata exceeds byte limit")
+            if stats is not None:
+                _require(type(stats) is dict, "invalid MSI production stats")
+                stats["decompileBytes"] = len(raw)
+                stats["fileIdCount"] = len(file_ids)
             verify_msi_identity(raw, file_ids)
             verify_msi_cabinet(extracted / "File", inventory, file_ids, tables["File"],
                                plan, directories)

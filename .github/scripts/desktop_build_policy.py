@@ -32,7 +32,9 @@ MAIN_REF = "refs/heads/main"
 WORKFLOW_REF = f"{REPOSITORY}/.github/workflows/desktop-build.yml@{MAIN_REF}"
 ADMITTED_EVENTS = ("workflow_dispatch", "workflow_call")
 CALLER_WORKFLOW_REF = f"{REPOSITORY}/.github/workflows/desktop-release.yml@{MAIN_REF}"
-ALLOWED_WORKFLOW_REFS = (WORKFLOW_REF, CALLER_WORKFLOW_REF)
+REHEARSAL_CALLER_WORKFLOW_REF = f"{REPOSITORY}/.github/workflows/desktop-rehearsal.yml@{MAIN_REF}"
+ALLOWED_WORKFLOW_REFS = (WORKFLOW_REF, CALLER_WORKFLOW_REF, REHEARSAL_CALLER_WORKFLOW_REF)
+REHEARSAL_LANES = ("linux", "msi", "dmg")
 SOURCE_REF = "refs/heads/int1501/desktop-test-0.1.4"
 SOURCE_COMMIT = "acfca17121591acb2c7096188ce6679698c72783"
 SOURCE_TREE = "25a3fefd1be320602141a02a2ab0597013385756"
@@ -160,20 +162,35 @@ def admit_run(env, event):
         caller_ref = env.get("GITHUB_WORKFLOW_REF")
         require(caller_ref in ALLOWED_WORKFLOW_REFS, "wrong GITHUB_WORKFLOW_REF")
     require(type(event) is dict, "event must be an object")
+    caller_ref = env.get("GITHUB_WORKFLOW_REF")
     inputs = event.get("inputs")
-    if inputs not in (None, {}):
-        require(type(inputs) is dict and set(inputs) == {"reuse_run_id"},
-                "inputs are not allowed")
-        reuse_run_id = inputs["reuse_run_id"]
-        require(type(reuse_run_id) is str
-                and (reuse_run_id == "" or re.fullmatch(
-                    r"[1-9][0-9]{0,19}", reuse_run_id) is not None),
-                "invalid reuse_run_id input")
-        if reuse_run_id != "":
-            require(env.get("GITHUB_WORKFLOW_REF") == CALLER_WORKFLOW_REF,
-                    "reuse_run_id requires the protected release caller")
-            require(int(reuse_run_id) != int(run_id),
-                    "reuse_run_id names the current run")
+    purpose = "direct"
+    lane = None
+    if caller_ref == REHEARSAL_CALLER_WORKFLOW_REF:
+        purpose = "rehearsal"
+        require(type(inputs) is dict and set(inputs) == {"lane"},
+                "rehearsal inputs must be exactly one lane")
+        lane = inputs["lane"]
+        require(type(lane) is str and lane in REHEARSAL_LANES,
+                "invalid rehearsal lane input")
+    elif caller_ref == CALLER_WORKFLOW_REF:
+        purpose = "release"
+        if inputs not in (None, {}):
+            require(type(inputs) is dict and set(inputs) == {"reuse_run_id"},
+                    "inputs are not allowed")
+            reuse_run_id = inputs["reuse_run_id"]
+            require(type(reuse_run_id) is str
+                    and (reuse_run_id == "" or re.fullmatch(
+                        r"[1-9][0-9]{0,19}", reuse_run_id) is not None),
+                    "invalid reuse_run_id input")
+            if reuse_run_id != "":
+                require(int(reuse_run_id) != int(run_id),
+                        "reuse_run_id names the current run")
+    else:
+        if inputs not in (None, {}):
+            require(type(inputs) is dict and set(inputs) == {"reuse_run_id"}
+                    and inputs["reuse_run_id"] == "",
+                    "inputs are not allowed")
     require_fields(event.get("repository"), {
         "id": REPOSITORY_ID, "full_name": REPOSITORY, "private": True, "default_branch": "main",
     }, "event repository")
@@ -182,6 +199,7 @@ def admit_run(env, event):
         "repository_id": REPOSITORY_ID, "actor_id": ACTOR_ID,
         "run_id": int(run_id), "run_attempt": 1,
         "workflow_ref": WORKFLOW_REF, "workflow_sha": sha,
+        "purpose": purpose, "lane": lane,
     }
 
 

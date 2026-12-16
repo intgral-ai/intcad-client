@@ -147,7 +147,7 @@ def evaluate(condition, github, contexts=None, *, cancelled=False, variables=Non
         "always": always,
         "cancelled": cancelled_fn,
         "vars": SimpleNamespace(**(variables or {})),
-        "inputs": SimpleNamespace(**({"reuse_run_id": ""} | (inputs or {}))),
+        "inputs": SimpleNamespace(**({"reuse_run_id": "", "lane": ""} | (inputs or {}))),
         "format": gh_format,
         "__builtins__": {},
     }
@@ -426,6 +426,8 @@ class ProtectedBuildGateTests(unittest.TestCase):
 
     MSI_GATE = (
         "!cancelled()",
+        "(github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main')",
+        "(inputs.lane == '' || inputs.lane == 'msi')",
         "needs.linux_tar_policy.result == 'success'",
         "needs.linux_tar_policy.outputs.enabled == 'true'",
         "needs.release_admission.result == 'success'",
@@ -515,6 +517,8 @@ class ProtectedBuildGateTests(unittest.TestCase):
 
     DMG_GATE = (
         "!cancelled()",
+        "(github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main')",
+        "(inputs.lane == '' || inputs.lane == 'dmg')",
         "needs.admit.result == 'success'",
         "needs.linux_tar_policy.result == 'success'",
         "needs.linux_tar_policy.outputs.enabled == 'true'",
@@ -849,16 +853,17 @@ class ProtectedBuildGateTests(unittest.TestCase):
                     with self.subTest(builder=builder, sibling=sibling):
                         self.assertNotIn(f"needs: {sibling}", self.jobs[builder])
 
-    def test_all_three_builder_gates_share_one_yaml_anchor(self):
-        anchor, build_gate = _field_parts(self.jobs["build"], "if")
-        self.assertEqual(anchor, "build_gate")
-        for builder in ("windows", "macos"):
+    def test_three_builder_gates_select_their_rehearsal_lane(self):
+        lanes = {"build": "linux", "windows": "msi", "macos": "dmg"}
+        for builder, lane in lanes.items():
             with self.subTest(builder=builder):
-                sibling_anchor, value = _field_parts(self.jobs[builder], "if")
-                self.assertIsNone(sibling_anchor)
-                self.assertEqual(value, "*build_gate")
-                self.assertEqual(gate_value(self.jobs, builder), build_gate)
-        self.assertIn("!cancelled()", build_gate)
+                anchor, value = _field_parts(self.jobs[builder], "if")
+                self.assertIsNone(anchor)
+                gate = gate_value(self.jobs, builder)
+                self.assertIn("!cancelled()", gate)
+                self.assertIn(f"(inputs.lane == '' || inputs.lane == '{lane}')", gate)
+                self.assertIn("desktop-release.yml@refs/heads/main", gate)
+                self.assertIn("desktop-rehearsal.yml@refs/heads/main", gate)
 
     def test_direct_dispatch_keeps_its_ordinary_build_without_admission(self):
         context = github_context(workflow_ref=BUILD_REF)
@@ -981,12 +986,13 @@ class ProtectedBuildGateTests(unittest.TestCase):
             "verified payloads are reused\n"
             "        required: false\n"
             "        type: string\n"
-            "        default: ''\n",
+            "        default: ''\n"
+            "      lane:\n",
             call)
         self.assertNotIn("package_linux_tarball", self.text)
         self.assertEqual(
             set(re.findall(r"inputs\.([a-z0-9_]+)", self.text)),
-            {"reuse_run_id"})
+            {"reuse_run_id", "lane"})
         for job in ("linux_tar_policy", "linux_tar_input", "linux_build_payload",
                     "linux_tar", "linux_arch", "linux_flatpak"):
             with self.subTest(job=job):

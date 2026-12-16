@@ -1,0 +1,45 @@
+# Manual, protected, single-platform rehearsal caller.
+#
+# The same protected dispatch guard as desktop-release.yml selects one
+# platform lane and calls the reviewed desktop build in rehearsal mode. It
+# declares no environment and passes only the read-only Platform evidence
+# credential; every other release secret stays forbidden.
+name: Protected Client single-platform rehearsal
+
+on:
+  workflow_dispatch:
+    inputs:
+      lane:
+        description: Single platform lane to rehearse
+        required: true
+        type: choice
+        options:
+          - linux
+          - msi
+          - dmg
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    name: Qualify the pinned Client with the protected desktop build
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1'
+    # Read-only Actions evidence plus the id-token declaration the nested
+    # cache jobs require; every cache job is skipped in a rehearsal run and
+    # every build is cold with release_env(). No write scope.
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/desktop-build.yml
+    with:
+      lane: ${{ inputs.lane }}
+    secrets:
+      PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}

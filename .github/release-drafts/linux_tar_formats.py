@@ -467,8 +467,8 @@ def prepare_format(kind, env, work, *, now=None):
         run_id=context["run_id"],
         reuse_run_id=None if reuse is None else reuse["run_id"],
     )
-    sampled, min_lifetime = package_inputs._sampled_time(
-        now, package_inputs.MIN_LIFETIME)
+    sampled, min_lifetime = package_inputs._sampled_time_for_purpose(
+        now, context.get("purpose", "release"))
     upload = work / "inputs-upload.zip"
     inputs_workflow.verify_input_upload(
         reader, context, pins, upload, now=sampled,

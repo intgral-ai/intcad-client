@@ -86,6 +86,7 @@ import make_linux_tarball as producer
 import native_package_readback as native
 import package_inputs
 import package_tools
+import release_rehearsal as rehearsal
 
 
 Refused = intake.Refused
@@ -612,9 +613,16 @@ def _linux_facts(release, context=None):
         and facts.get("runAttempt") == context.run_attempt
         and facts.get("workflowSha") == context.workflow_sha,
         "verified payload run mismatch")
+    try:
+        expected_name = rehearsal.artifact_name(
+            intake.payload.ARTIFACT_NAME,
+            rehearsal.binding_purpose(context.binding))
+    except ValueError as error:
+        raise Refused(str(error)) from None
     intake._require(
         facts.get("artifactId") == lane.payload_artifact.artifact_id
-        and facts.get("artifactName") == lane.payload_artifact.name,
+        and facts.get("artifactName") == intake.payload.ARTIFACT_NAME
+        and lane.payload_artifact.name == expected_name,
         "payload facts differ from the measured artifact pin")
     intake._require(
         facts.get("archiveSha256") == lane.payload_artifact.digest
@@ -1132,7 +1140,9 @@ def _evidence(kind, release, binding, facts, agent, rows, tools, members,
             "client-validation", linuxPayload=facts,
             binaries={name: files[name] for name in sorted(producer.BINARIES)},
             checks={"payloadVerifier": "PASS", "payloadReadback": "PASS",
-                    "productAcceptance": "NOT_RUN"}),
+                    "productAcceptance": "NOT_RUN",
+                    **({"buildInfo": "PASS"}
+                       if binding.get("purpose") == "rehearsal" else {})}),
         "noticeDisposition": document(
             "notice-disposition",
             notices={name: {**files[name], "origin": origins[name],

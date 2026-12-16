@@ -1051,7 +1051,9 @@ def _evidence(kind, release, binding, agent, rows, tools, image, files, origins,
             binaries={path: files[path] for path in sorted(
                 native.BINARY_LAYOUTS[kind].values())},
             checks={"payloadReadback": "PASS", "laneIntake": "PASS",
-                    "installerBuild": "NOT_RUN", "productAcceptance": "NOT_RUN"},
+                    "installerBuild": "NOT_RUN", "productAcceptance": "NOT_RUN",
+                    **({"buildInfo": "PASS"}
+                       if binding.get("purpose") == "rehearsal" else {})},
             **validation),
         "noticeDisposition": document("notice-disposition", **notices),
         "agentDisposition": document(

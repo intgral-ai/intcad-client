@@ -855,6 +855,8 @@ class PreflightTests(ReleasePublishFixture):
             "version=0.1.4\n"
             "latest_release_tag=v0.1.3\n"
             "immutable_releases=unknown\n"
+            "release_listing_response_bytes="
+            + str(result["release_listing_response_bytes"]) + "\n"
         ))
         # Distribution reads are anonymous; the Client environment check uses
         # github.token; preflight never calls the installation or immutable API.

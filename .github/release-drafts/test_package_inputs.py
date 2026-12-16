@@ -2055,8 +2055,12 @@ class WorkflowOutputContractTests(unittest.TestCase):
         return result
 
     def test_locator_names_equal_the_registered_workflow_outputs(self):
-        self.assertEqual(set(package_inputs.ADMISSION_OUTPUT_NAMES),
-                         set(self.outputs("release_admission")))
+        admission_outputs = self.outputs("release_admission")
+        self.assertEqual(
+            set(admission_outputs) - set(package_inputs.ADMISSION_OUTPUT_NAMES),
+            {"purpose", "artifact_prefix", "retention_90", "retention_7"})
+        self.assertLessEqual(set(package_inputs.ADMISSION_OUTPUT_NAMES),
+                             set(admission_outputs))
         self.assertEqual(set(package_inputs.LINUX_OUTPUT_NAMES),
                          set(self.outputs("linux_build_payload")))
         self.assertEqual(set(package_inputs.BUILD_OUTPUT_NAMES),

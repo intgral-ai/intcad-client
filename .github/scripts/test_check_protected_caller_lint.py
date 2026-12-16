@@ -18,6 +18,7 @@ _DEFAULT = object()
 
 BUILD = ".github/workflows/desktop-build.yml"
 CALLER = ".github/workflows/desktop-release.yml"
+REHEARSAL = ".github/workflows/desktop-rehearsal.yml"
 QUEUE_LINE = 4
 QUEUE = (
     "concurrency:\n"
@@ -45,6 +46,7 @@ class ProtectedCallerLintTests(unittest.TestCase):
         (self.root / ".github/workflows").mkdir(parents=True)
         self.write_build()
         self.write(CALLER, "name: Protected Client release qualification\n")
+        self.write(REHEARSAL, "name: Protected Client single-platform rehearsal\n")
         self.shellcheck = self.root / "shellcheck"
         self.shellcheck.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         self.shellcheck.chmod(0o755)
@@ -158,8 +160,12 @@ class ProtectedCallerLintTests(unittest.TestCase):
         self.assertEqual(self.run_check(lint=FileNotFoundError("actionlint")), 1)
 
     def test_missing_workflow_file_is_refused(self):
-        (self.root / CALLER).unlink()
-        self.assertEqual(self.run_check(lint=self.known_lint()), 1)
+        for relative in (CALLER, REHEARSAL):
+            with self.subTest(relative=relative):
+                self.write(CALLER, "name: Protected Client release qualification\n")
+                self.write(REHEARSAL, "name: Protected Client single-platform rehearsal\n")
+                (self.root / relative).unlink()
+                self.assertEqual(self.run_check(lint=self.known_lint()), 1)
 
     def test_failed_guard_tests_are_refused_before_linting(self):
         self.assertEqual(self.run_check(tests_returncode=1, lint=self.known_lint()), 1)

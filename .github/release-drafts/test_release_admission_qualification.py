@@ -416,6 +416,10 @@ class ReleaseAdmissionTests(unittest.TestCase):
         outputs = admission.admission_outputs(record, binding, source_date_epoch=1797316305)
         self.assertEqual(outputs, {
             "approved": "true",
+            "purpose": "release",
+            "artifact_prefix": "",
+            "retention_90": "90",
+            "retention_7": "7",
             "binding_sha256": record["bindingSha256"],
             "qualification_sha256": record["qualificationSha256"],
             "engine_revision": record["engineRevision"],

@@ -85,6 +85,7 @@ import make_linux_tarball as producer
 import native_package_readback as native
 import native_package_workflow as native_workflow
 import release_admission as admission_module
+import release_rehearsal as rehearsal
 import build_info_record
 import desktop_build_policy
 
@@ -92,7 +93,8 @@ import desktop_build_policy
 # Reuse the tarball consumer's refusal so callers catch one class per release.
 Refused = intake.Refused
 
-RELEASE_WORKFLOW_PATH = ".github/workflows/desktop-release.yml"
+RELEASE_WORKFLOW_PATH = rehearsal.RELEASE_WORKFLOW_PATH
+REHEARSAL_WORKFLOW_PATH = rehearsal.REHEARSAL_WORKFLOW_PATH
 RELEASE_BRANCH = "main"
 RELEASE_EVENT = "workflow_dispatch"
 # The caller job display name GitHub prefixes onto every called job name.
@@ -232,6 +234,7 @@ class SharedInputs:
     admission_artifact: ArtifactPin
     version: str
     source_date_epoch: str
+    purpose: str = "release"
 
 
 @dataclass(frozen=True)
@@ -359,11 +362,12 @@ def _private_work_directory(work):
 
 
 def _load_current_shared(reader, run_id, root, *, control, trusted_control_sha,
-                         admission_locator, job_names, now, min_lifetime):
+                         admission_locator, job_names, now, min_lifetime,
+                         purpose="release"):
     """Validate the current run and load its fresh admission and binding."""
     state = _validate_same_run(
         _document(reader, RUN_ROUTE.format(run_id=run_id), MAX_RUN_BYTES,
-                  "release run record"), run_id)
+                  "release run record"), run_id, purpose=purpose)
     intake._require(state["workflow_sha"] == trusted_control_sha,
                     "release run is not at the trusted control revision")
     _validate_selected_jobs(
@@ -373,13 +377,14 @@ def _load_current_shared(reader, run_id, root, *, control, trusted_control_sha,
     )
     approved = _approved_release(
         control, trusted_control_sha, run_id=run_id,
-        workflow_sha=state["workflow_sha"],
+        workflow_sha=state["workflow_sha"], purpose=purpose,
     )
     expected_build_info = _build_info_expected(
         control, trusted_control_sha, binding=approved["binding"],
         source_date_epoch=admission_locator["source_date_epoch"],
     )
-    context = {"run_id": run_id, "workflow_sha": state["workflow_sha"]}
+    context = {"run_id": run_id, "workflow_sha": state["workflow_sha"],
+               "purpose": purpose}
     records = _artifact_listing(reader, run_id)
     admission_record = _located_artifact(
         records, intake.ADMISSION_ARTIFACT_NAME,
@@ -410,6 +415,7 @@ def _load_current_shared(reader, run_id, root, *, control, trusted_control_sha,
         admission_artifact=_artifact_pin(admission_actual),
         version=admission_locator["version"],
         source_date_epoch=admission_locator["source_date_epoch"],
+        purpose=purpose,
     )
     return {
         "shared": shared, "binding": binding, "admission": admission,
@@ -430,6 +436,7 @@ def load_shared_inputs(
     min_lifetime: timedelta = MIN_LIFETIME,
     require_lane_jobs: bool = False,
     lane: str | None = None,
+    purpose: str = "release",
 ) -> SharedInputs:
     """Load only the current run's verified admission and binding.
 
@@ -462,7 +469,7 @@ def load_shared_inputs(
         reader, run_id, root, control=control,
         trusted_control_sha=trusted_control_sha,
         admission_locator=admission_locator, job_names=jobs,
-        now=now, min_lifetime=min_lifetime,
+        now=now, min_lifetime=min_lifetime, purpose=purpose,
     )
     return loaded["shared"]
 
@@ -480,6 +487,7 @@ def load_inputs(
     min_lifetime: timedelta = MIN_LIFETIME,
     reuse: Mapping | None = None,
     candidate: Path | None = None,
+    purpose: str = "release",
 ) -> LinuxInputs | NativeInputs:
     """Load one lane's verified desktop inputs from a protected in-progress run.
 
@@ -511,7 +519,7 @@ def load_inputs(
             trusted_control_sha=trusted_control_sha,
             admission_locator=parsed["admission"],
             job_names=LANE_JOBS[lane], now=now,
-            min_lifetime=min_lifetime,
+            min_lifetime=min_lifetime, purpose=purpose,
         )
         shared = loaded["shared"]
         if lane == "linux":
@@ -533,7 +541,7 @@ def load_inputs(
                 expected_build_info=loaded["expected_build_info"],
                 now=now, min_lifetime=min_lifetime,
             )
-        _recheck_inputs_run(reader, run_id, loaded["state"])
+        _recheck_inputs_run(reader, run_id, loaded["state"], purpose=purpose)
         return result
 
     intake._require(isinstance(candidate, Path) and candidate.is_absolute()
@@ -546,11 +554,13 @@ def load_inputs(
         payload_reuse.validate_reuse_locator(reuse)
     intake._require(reuse["sourceRunId"] != run_id,
                     "reuse source run must be an earlier run")
+    intake._require(purpose == "release", "rehearsal runs do not reuse payload records")
     loaded = _load_current_shared(
         reader, run_id, root, control=control,
         trusted_control_sha=trusted_control_sha,
         admission_locator=parsed["admission"],
         job_names=(ADMISSION_JOB,), now=now, min_lifetime=min_lifetime,
+        purpose=purpose,
     )
     shared = loaded["shared"]
     verified = payload_reuse.verify_reuse(
@@ -769,6 +779,24 @@ def _require_posix():
                     "the release input loader requires a POSIX runner")
 
 
+def lifetime_for_purpose(purpose):
+    """The artifact lifetime threshold for a release or rehearsal binding."""
+    try:
+        return rehearsal.min_lifetime(purpose)
+    except ValueError as error:
+        raise Refused(str(error)) from None
+
+
+def _sampled_time_for_purpose(now, purpose):
+    try:
+        minimum = lifetime_for_purpose(purpose)
+    except Refused:
+        raise
+    except Exception:
+        raise Refused("invalid minimum artifact lifetime") from None
+    return _sampled_time(now, minimum)
+
+
 def _sampled_time(now, min_lifetime):
     if now is None:
         now = datetime.now(timezone.utc)
@@ -794,22 +822,28 @@ def _document(reader, path, limit, label):
     return intake._json(_read(reader, path, limit, label), label)
 
 
-def _validate_same_run(run, run_id):
-    state = _validate_run_identity(run, run_id)
+def _validate_same_run(run, run_id, purpose="release"):
+    state = _validate_run_identity(run, run_id, purpose=purpose)
     intake._require(state["status"] == "in_progress"
                     and run.get("conclusion") is None,
                     "release run is not in progress")
     return state
 
 
-def _validate_run_identity(run, run_id):
+def _validate_run_identity(run, run_id, purpose="release"):
+    try:
+        rehearsal.validate_purpose(purpose)
+    except ValueError as error:
+        raise Refused(str(error)) from None
+    expected_path = (REHEARSAL_WORKFLOW_PATH if purpose == "rehearsal"
+                     else RELEASE_WORKFLOW_PATH)
     intake._require(type(run) is dict, "invalid release run record")
     intake._require(type(run_id) is int
                     and type(run.get("id")) is int
                     and run["id"] == run_id,
                     "release run identity mismatch")
-    intake._require(run.get("path") == RELEASE_WORKFLOW_PATH,
-                    "run is not the protected desktop release workflow")
+    intake._require(run.get("path") == expected_path,
+                    "run is not the protected release workflow")
     intake._require(run.get("event") == RELEASE_EVENT,
                     "run is not a workflow_dispatch")
     intake._require(run.get("head_branch") == RELEASE_BRANCH,
@@ -908,10 +942,10 @@ def _validate_selected_jobs(document, names, *, run_id, workflow_sha):
                      workflow_sha=workflow_sha)
 
 
-def _recheck_inputs_run(reader, run_id, state):
+def _recheck_inputs_run(reader, run_id, state, purpose="release"):
     run = _document(reader, RUN_ROUTE.format(run_id=run_id), MAX_RUN_BYTES,
                     "release run record")
-    current = _validate_same_run(run, run_id)
+    current = _validate_same_run(run, run_id, purpose=purpose)
     intake._require(current == state,
                     "release run changed while its inputs were loaded")
 
@@ -942,8 +976,12 @@ def _artifact_listing(reader, run_id):
     return records
 
 
-def _single_artifact(records, name, *, run_id, workflow_sha):
-    found = [row for row in records if row.get("name") == name]
+def _single_artifact(records, name, *, run_id, workflow_sha, purpose="release"):
+    try:
+        actual = rehearsal.artifact_name(name, purpose)
+    except ValueError as error:
+        raise Refused(str(error)) from None
+    found = [row for row in records if row.get("name") == actual]
     intake._require(len(found) == 1,
                     f"release artifact {name!r} is missing or duplicated")
     record = found[0]
@@ -1015,7 +1053,8 @@ _POLICY_CONSTANTS = {
 _BARE_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
-def _approved_release(control, trusted_control_sha, *, run_id, workflow_sha):
+def _approved_release(control, trusted_control_sha, *, run_id, workflow_sha,
+                      purpose="release"):
     """Return the owner-approved binding read from the trusted control blobs."""
     intake._require(isinstance(control, Path) and control.is_absolute()
                     and control.is_dir(), "control checkout is missing")
@@ -1069,7 +1108,7 @@ def _approved_release(control, trusted_control_sha, *, run_id, workflow_sha):
     try:
         expected = admission_module.build_release_binding(
             approved, repository_id=payload.REPOSITORY_ID, run_id=run_id,
-            run_attempt=1, workflow_sha=workflow_sha,
+            run_attempt=1, workflow_sha=workflow_sha, purpose=purpose,
         )
     except admission_module.AdmissionError as error:
         raise Refused(str(error)) from None
@@ -1443,9 +1482,14 @@ def _linux_payload_from_download(archive_path, receipt_path, artifact, *,
         "Linux build payload archive",
     )
     try:
+        try:
+            expected_name = rehearsal.artifact_name(
+                payload.ARTIFACT_NAME, rehearsal.binding_purpose(binding))
+        except ValueError as error:
+            raise Refused(str(error)) from None
         facts = payload.verify_linux_build_payload(
             artifact=artifact, producer=receipt, raw_archive=raw_archive,
-            inventory_raw=inventory, pins=pins,
+            inventory_raw=inventory, pins=pins, expected_name=expected_name,
         )
     except payload.LinuxBuildPayloadError as error:
         raise Refused(str(error)) from None
@@ -1462,19 +1506,20 @@ def _linux_payload_from_download(archive_path, receipt_path, artifact, *,
 
 def _download_native_lane(reader, root, kind, label, payload_record,
                           receipt_record, *, binding, run_id, workflow_sha,
-                          now, min_lifetime):
+                          now, min_lifetime, purpose="release"):
     """Download and authenticate both the native payload and its cold receipt."""
     context = {"run_id": run_id, "workflow_sha": workflow_sha}
+    download_context = context | {"purpose": purpose}
     archive_path = root / NATIVE_ARCHIVE.format(kind=kind)
     receipt_path = root / NATIVE_RECEIPT_ARCHIVE.format(kind=kind)
     _, payload_actual = _download_checked(
         reader, payload_record, f"intcad-native-package-payload-{label}",
-        native.MAX_NATIVE_ARCHIVE_BYTES, archive_path, context,
+        native.MAX_NATIVE_ARCHIVE_BYTES, archive_path, download_context,
         now=now, min_lifetime=min_lifetime,
     )
     _, receipt_actual = _download_checked(
         reader, receipt_record, f"intcad-desktop-native-{label}",
-        transport.MAX_RECEIPT_ZIP_BYTES, receipt_path, context,
+        transport.MAX_RECEIPT_ZIP_BYTES, receipt_path, download_context,
         now=now, min_lifetime=min_lifetime,
     )
     receipt = intake._json(
@@ -1489,9 +1534,9 @@ def _download_native_lane(reader, root, kind, label, payload_record,
 
 
 def _located_artifact(records, name, *, artifact_id, digest=None, run_id,
-                      workflow_sha):
+                      workflow_sha, purpose="release"):
     record = _single_artifact(records, name, run_id=run_id,
-                              workflow_sha=workflow_sha)
+                              workflow_sha=workflow_sha, purpose=purpose)
     intake._require(type(artifact_id) is int
                     and type(record["id"]) is int
                     and record["id"] == artifact_id,
@@ -1520,7 +1565,8 @@ def _artifact_pin(record):
 def _linux_same_run_inputs(reader, records, root, *, shared, admission_record,
                            binding, admission, locators, build_locators,
                            expected_build_info, now, min_lifetime):
-    context = {"run_id": shared.run_id, "workflow_sha": shared.workflow_sha}
+    context = {"run_id": shared.run_id, "workflow_sha": shared.workflow_sha,
+               "purpose": shared.purpose}
     artifact = _located_artifact(
         records, payload.ARTIFACT_NAME,
         artifact_id=locators["artifact_id"],
@@ -1573,7 +1619,8 @@ def _native_same_run_inputs(reader, records, root, *, shared, admission_record,
                             binding, lane, locators, expected_build_info, now,
                             min_lifetime):
     kind, label = lane, NATIVE_LABELS[lane]
-    context = {"run_id": shared.run_id, "workflow_sha": shared.workflow_sha}
+    context = {"run_id": shared.run_id, "workflow_sha": shared.workflow_sha,
+               "purpose": shared.purpose}
     payload_record = _located_artifact(
         records, f"intcad-native-package-payload-{label}",
         artifact_id=locators["artifact_id"], digest=locators["digest"],
@@ -1592,7 +1639,7 @@ def _native_same_run_inputs(reader, records, root, *, shared, admission_record,
             reader, root, kind, label, payload_record, receipt_record,
             binding=binding, run_id=shared.run_id,
             workflow_sha=shared.workflow_sha, now=now,
-            min_lifetime=min_lifetime,
+            min_lifetime=min_lifetime, purpose=shared.purpose,
         )
     )
     stage = root / f"native-stage-{kind}"

@@ -36,6 +36,7 @@ import agent_tree
 import linux_tarball_workflow as intake
 import package_inputs as package
 import package_tools as tools
+import release_rehearsal as rehearsal
 
 
 Refused = package.Refused
@@ -105,7 +106,7 @@ def load_agent_inputs(
     locators: Mapping[str, Mapping[str, str]],
     repository: Path | None = None,
     now: datetime | None = None,
-    min_lifetime: timedelta = package.MIN_LIFETIME,
+    min_lifetime: timedelta | None = None,
 ) -> AgentInputs:
     """Load and independently verify the selected lane's agent tree.
 
@@ -126,7 +127,11 @@ def load_agent_inputs(
                     "invalid trusted control SHA")
     intake._require(shared.workflow_sha == trusted_control_sha,
                     "release lane is not at the trusted control revision")
-    now, min_lifetime = package._sampled_time(now, min_lifetime)
+    purpose = shared.purpose
+    if min_lifetime is None:
+        now, min_lifetime = package._sampled_time_for_purpose(now, purpose)
+    else:
+        now, min_lifetime = package._sampled_time(now, min_lifetime)
     parsed = _parse_locators(locators, lane=lane_name)
 
     run_id = shared.run_id
@@ -135,7 +140,7 @@ def load_agent_inputs(
         reader, package.RUN_ROUTE.format(run_id=run_id), package.MAX_RUN_BYTES,
         "release run record",
     )
-    state = package._validate_same_run(run, run_id)
+    state = package._validate_same_run(run, run_id, purpose=purpose)
     intake._require(
         state["workflow_sha"] == workflow_sha
         and state["created_at"] == shared.created_at,
@@ -151,7 +156,8 @@ def load_agent_inputs(
     lock = _control_tool_lock(control, trusted_control_sha)
     _require_agent_lock(lock, lane=lane_name, target=target)
 
-    context = {"run_id": run_id, "workflow_sha": workflow_sha}
+    context = {"run_id": run_id, "workflow_sha": workflow_sha,
+               "purpose": purpose}
     records = package._artifact_listing(reader, run_id)
     tree_record = package._located_artifact(
         records, agent_tree.ARTIFACT_PREFIX + platform,
@@ -233,7 +239,7 @@ def load_agent_inputs(
         smoke_pin = package._artifact_pin(smoke_actual)
         smoke_sha256 = parsed["smoke"]["smoke_sha256"]
 
-    package._recheck_inputs_run(reader, run_id, state)
+    package._recheck_inputs_run(reader, run_id, state, purpose=purpose)
     return AgentInputs(
         lane=lane_name,
         platform=platform,
@@ -275,6 +281,11 @@ def _lane_context(lane):
     binding = shared.binding
     intake._require(type(binding) is dict,
                     "invalid release lane binding")
+    try:
+        intake._require(rehearsal.binding_purpose(binding) == shared.purpose,
+                        "release lane purpose differs from its binding")
+    except ValueError as error:
+        raise Refused(str(error)) from None
     intake._require(
         type(binding.get("runId")) is int
         and binding["runId"] == shared.run_id

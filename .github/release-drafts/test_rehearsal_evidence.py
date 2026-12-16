@@ -1,0 +1,479 @@
+"""Offline contract for the control-only rehearsal evidence collector."""
+
+from datetime import datetime, timezone
+from hashlib import sha256
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZIP_DEFLATED, ZipFile
+
+HERE = Path(__file__).resolve().parent
+SCRIPTS = HERE.parent / "scripts"
+for path in (HERE, SCRIPTS):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+
+import package_inputs
+import package_inputs_workflow as inputs_flow
+import release_rehearsal as rehearsal
+import rehearsal_evidence
+
+REPOSITORY = "intgral-ai/intcad-client"
+REPOSITORY_ID = 1472230509
+ACTOR_ID = "61653609"
+RUN_ID = 47414539506
+WORKFLOW_SHA = "a" * 40
+TOKEN = "synthetic-rehearsal-evidence-token"
+NOW = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+CALLER = "Qualify the pinned Client with the protected desktop build / "
+
+
+def digest(raw):
+    return "sha256:" + sha256(raw).hexdigest()
+
+
+def encode(document):
+    return json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
+
+
+def zip_archive(members):
+    stream = io.BytesIO()
+    with ZipFile(stream, "w", compression=ZIP_DEFLATED) as archive:
+        for name, raw in members.items():
+            archive.writestr(name, raw)
+    return stream.getvalue()
+
+
+class FakeReader:
+    def __init__(self, routes):
+        self.routes = routes
+
+    def fetch(self, path, limit):
+        raw = self.routes[path]
+        if len(raw) > limit:
+            raise RuntimeError("oversized response")
+        return raw
+
+    def download(self, path, limit, sink):
+        raw = self.routes[path]
+        if len(raw) > limit:
+            raise RuntimeError("oversized response")
+        sink.write(raw)
+
+
+class EvidenceFixture(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.runner_temp = self.root / "runner"
+        self.runner_temp.mkdir()
+        self.github_output = self.root / "output"
+        self.github_output.touch()
+        self.binding = {
+            "repositoryId": REPOSITORY_ID, "runId": RUN_ID,
+            "runAttempt": 1, "workflowSha": WORKFLOW_SHA,
+            "version": "0.1.4", "purpose": "rehearsal",
+        }
+        self.binding_raw = encode(self.binding)
+        self.admission_record = {
+            "schemaVersion": 1, "kind": "intcad-client-release-admission",
+            "repositoryId": REPOSITORY_ID, "runId": RUN_ID,
+            "runAttempt": 1, "workflowSha": WORKFLOW_SHA,
+            "bindingSha256": digest(self.binding_raw), "purpose": "rehearsal",
+        }
+        self.add_artifact(
+            "intcad-release-admission",
+            zip_archive({"binding.json": self.binding_raw,
+                         "admission.json": encode(self.admission_record)}),
+        )
+        self.add_artifact(
+            "intcad-package-inputs-linux",
+            zip_archive({
+                "evidence-tar-clientValidation.json": encode({
+                    "checks": {"buildInfo": "PASS", "payloadVerifier": "PASS"},
+                    "format": "tar.gz",
+                }),
+                "evidence-tar-toolchain.json": encode({
+                    "hostImage": {"runner": "ubuntu-22.04"},
+                    "members": [
+                        {"member": "tar", "origin": "tool-lock", "tool": "tar",
+                         "version": "1.34", "sha256": "sha256:" + "1" * 64},
+                        {"member": "gzip", "origin": "tool-lock", "tool": "gzip",
+                         "version": "1.10", "sha256": "sha256:" + "2" * 64},
+                    ],
+                }),
+            }),
+        )
+        self.add_artifact(
+            "intcad-linux-tar-smoke",
+            zip_archive({"smoke-evidence.json": encode({
+                "checks": [
+                    {"id": "desktop-version", "status": "PASS"},
+                    {"id": "cli-version", "status": "PASS"},
+                    {"id": "cli-save-reopen", "status": "PASS"},
+                ],
+                "host": {"label": "ubuntu-22.04"},
+                "notes": "fresh",
+            })}),
+        )
+        self.add_artifact(
+            "intcad-linux-appimage-zsync",
+            zip_archive({"intcad-0.1.4-linux-x86_64.AppImage.zsync": b"zsync: 0.6.2\nLength: 1\n"}),
+        )
+        self.add_artifact(
+            "intcad-flatpak-runtime-check",
+            zip_archive({
+                "runtime.json": encode({
+                    "checks": {"gitRunsInRuntime": "PASS",
+                               "nativeAddonsLoadInRuntime": "PASS"},
+                    "git": {"version": "2.56.1",
+                            "archiveSha256": "sha256:" + "3" * 64,
+                            "bytes": 123},
+                    "runtime": {"ref": "runtime", "commit": "4" * 40},
+                }),
+                "extra.tar": b"extra",
+            }),
+        )
+        self.add_artifact(
+            "intcad-wix-readback",
+            zip_archive({"msi-readback.json": encode({
+                "schemaVersion": 1,
+                "kind": "intcad-client-rehearsal-msi-record",
+                "purpose": "rehearsal", "version": "0.1.4",
+                "buildInfo": "PASS", "staticCrt": "PASS",
+                "wix": {"fileCount": 10741, "fileIdCount": 10749,
+                        "decompileBytes": 1234567,
+                        "decompileCapBytes": 16 * 1024 * 1024},
+                "readback": {"tables": "PASS", "cabinet": "PASS",
+                             "packageSha256": "sha256:" + "5" * 64,
+                             "packageBytes": 42},
+            })}),
+        )
+        self.add_artifact(
+            "intcad-agent-smoke-windows-x64",
+            zip_archive({"agent-smoke.json": encode({
+                "smoke": {
+                    "status": "PASS",
+                    "vcRuntime": {
+                        "status": "PASS",
+                        "loaded": ["mastra-agent/node_modules/x/vcruntime140.dll"],
+                        "sha256": "sha256:" + "6" * 64,
+                        "logSha256": "sha256:" + "7" * 64,
+                    },
+                },
+            })}),
+        )
+        self.add_artifact(
+            "intcad-dmg-readback",
+            zip_archive({"dmg-readback.json": encode({
+                "schemaVersion": 1,
+                "kind": "intcad-client-rehearsal-dmg-record",
+                "purpose": "rehearsal", "version": "0.1.4",
+                "buildInfo": "PASS",
+                "tools": {
+                    "hdiutil": {"sha256": "sha256:" + "8" * 64, "size": 100},
+                    "codesign": {"sha256": "sha256:" + "9" * 64, "size": 101},
+                },
+                "sealing": {"signed": [{"path": "Intcad.app/Contents/MacOS/Intcad"}],
+                            "added": ["Intcad.app/Contents/_CodeSignature/CodeResources"]},
+                "readback": {"sealedFiles": 10,
+                             "sealedInventorySha256": "sha256:" + "a" * 64,
+                             "packageSha256": "sha256:" + "b" * 64,
+                             "packageBytes": 99,
+                             "mountedReadback": "PASS"},
+            })}),
+        )
+        self.jobs = {
+            "total_count": 4,
+            "jobs": [
+                {
+                    "id": 1001, "name": CALLER + "build",
+                    "status": "completed", "conclusion": "success",
+                    "started_at": "2026-12-16T10:00:00Z",
+                    "completed_at": "2026-12-16T10:30:00Z",
+                },
+                {
+                    "id": 1002, "name": CALLER + "windows",
+                    "status": "completed", "conclusion": "success",
+                    "started_at": "2026-12-16T10:00:00Z",
+                    "completed_at": "2026-12-16T10:20:00Z",
+                },
+                {
+                    "id": 1003, "name": CALLER + "windows_msi",
+                    "status": "completed", "conclusion": "success",
+                    "started_at": "2026-12-16T10:20:00Z",
+                    "completed_at": "2026-12-16T10:24:00Z",
+                },
+                {
+                    "id": 1004, "name": CALLER + "macos_dmg",
+                    "status": "completed", "conclusion": "success",
+                    "started_at": "2026-12-16T10:00:00Z",
+                    "completed_at": "2026-12-16T10:15:00Z",
+                },
+            ],
+        }
+        self.add_route(
+            package_inputs.JOBS_ROUTE.format(run_id=RUN_ID),
+            encode(self.jobs))
+        self.rebuild_listing()
+
+    def record(self, artifact_id, name, archive):
+        return {
+            "id": artifact_id, "name": name, "expired": False,
+            "expires_at": "2099-01-01T00:00:00Z",
+            "size_in_bytes": len(archive), "digest": digest(archive),
+            "workflow_run": {
+                "id": RUN_ID, "repository_id": REPOSITORY_ID,
+                "head_repository_id": REPOSITORY_ID, "head_branch": "main",
+                "head_sha": WORKFLOW_SHA,
+            },
+        }
+
+    def add_route(self, path, raw):
+        self.routes = getattr(self, "routes", {})
+        self.routes[path] = raw
+
+    def add_artifact(self, logical_name, archive, *, rename=None):
+        name = rename or rehearsal.artifact_name(logical_name, "rehearsal")
+        record_id = 8000 + len(getattr(self, "records", []))
+        record = self.record(record_id, name, archive)
+        self.records = getattr(self, "records", [])
+        self.artifacts = getattr(self, "artifacts", {})
+        self.records.append(record)
+        self.artifacts[record_id] = archive
+        self.add_route(
+            f"repos/{REPOSITORY}/actions/artifacts/{record_id}",
+            encode(record))
+        self.add_route(
+            f"repos/{REPOSITORY}/actions/artifacts/{record_id}/zip",
+            archive)
+
+    def rebuild_listing(self):
+        records = list(reversed(self.records))
+        self.add_route(
+            package_inputs.ARTIFACTS_ROUTE.format(run_id=RUN_ID, page=1),
+            encode({"total_count": len(records), "artifacts": records}))
+        self.reader = FakeReader(self.routes)
+
+    def release_api(self):
+        class Api:
+            def get_json_measured(api_self, method, route, *, allowed, limit):
+                assert method == "GET"
+                assert route == (
+                    "repos/intgral-ai/intcad-releases/releases?per_page=100&page=1")
+                assert limit == 4 * 1024 * 1024
+                return 200, [{"id": 1}, {"id": 2}], 4321
+        return Api()
+
+    def environment(self, lane="linux", **changes):
+        env = {
+            "INTCAD_REHEARSAL_EVIDENCE_TOKEN": TOKEN,
+            "INTCAD_REHEARSAL_EVIDENCE_LANE": lane,
+            "INTCAD_REHEARSAL_EVIDENCE_RUN_ID": str(RUN_ID),
+            "INTCAD_REHEARSAL_EVIDENCE_RUN_ATTEMPT": "1",
+            "INTCAD_REHEARSAL_EVIDENCE_WORKFLOW_SHA": WORKFLOW_SHA,
+            "INTCAD_REHEARSAL_EVIDENCE_WORKFLOW_REF": rehearsal.REHEARSAL_CALLER_REF,
+            "INTCAD_REHEARSAL_EVIDENCE_REPOSITORY": REPOSITORY,
+            "INTCAD_REHEARSAL_EVIDENCE_REPOSITORY_ID": str(REPOSITORY_ID),
+            "INTCAD_REHEARSAL_EVIDENCE_REF": "refs/heads/main",
+            "INTCAD_REHEARSAL_EVIDENCE_REF_PROTECTED": "true",
+            "INTCAD_REHEARSAL_EVIDENCE_ACTOR_ID": ACTOR_ID,
+            "INTCAD_REHEARSAL_EVIDENCE_EVENT_NAME": "workflow_dispatch",
+            "RUNNER_TEMP": str(self.runner_temp),
+            "GITHUB_OUTPUT": str(self.github_output),
+        }
+        env.update(changes)
+        return env
+
+    def collect(self, lane="linux", **changes):
+        env = self.environment(lane, **changes)
+        return rehearsal_evidence.collect_from_environment(
+            env, reader=self.reader, now=NOW,
+            release_api=self.release_api())
+
+
+class EvidenceCollectionTests(EvidenceFixture):
+    def test_linux_evidence_marks_self_attested_records_and_collects_tools(self):
+        result = self.collect("linux")
+        self.assertEqual(result["purpose"], "rehearsal")
+        self.assertEqual(result["lane"], "linux")
+        self.assertEqual(result["binding"]["purpose"], "rehearsal")
+        self.assertEqual(result["binding"]["sha256"],
+                         digest(self.binding_raw))
+        self.assertEqual(result["artifactPrefix"], "rehearsal-")
+        self.assertEqual(result["linux"]["buildInfo"]["status"], "PASS")
+        self.assertEqual(result["linux"]["buildInfo"]["selfAttested"], False)
+        tools = result["linux"]["jammyTools"]["tools"]
+        self.assertEqual({row["name"] for row in tools}, {"tar", "gzip"})
+        self.assertEqual(result["linux"]["jammyTools"]["selfAttested"], False)
+        self.assertEqual(result["linux"]["tarSmoke"]["selfAttested"], True)
+        self.assertEqual(result["linux"]["tarSmoke"]["source"],
+                         "self-attested smoke record")
+        self.assertEqual(result["linux"]["zsync"]["artifact"]["name"],
+                         "rehearsal-intcad-linux-appimage-zsync")
+        self.assertEqual(
+            result["linux"]["flatpakGit"]["gitRunsInRuntime"], "PASS")
+        self.assertEqual(result["linux"]["flatpakGit"]["git"]["version"],
+                         "2.56.1")
+        self.assertEqual(result["linux"]["flatpakGit"]["selfAttested"], False)
+        self.assertEqual(result["timings"][0]["source"], "jobs_api")
+        self.assertEqual(result["releaseListing"]["pageSize"], 100)
+        self.assertEqual(result["releaseListing"]["responseLimitBytes"],
+                         4 * 1024 * 1024)
+        self.assertEqual(result["releaseListing"]["measuredResponseBytes"], 4321)
+        self.assertEqual(result["releaseListing"]["truncated"], False)
+        self.assertEqual(
+            {row["durationSeconds"] for row in result["timings"]},
+            {1800, 1200, 240, 900})
+        output = self.github_output.read_text().strip().split("=", 1)[1]
+        self.assertTrue(Path(output).is_file())
+
+    def test_msi_evidence_collects_build_info_wix_and_dll_records(self):
+        result = self.collect("msi")
+        self.assertEqual(result["msi"]["buildInfo"]["status"], "PASS")
+        self.assertEqual(result["msi"]["buildInfo"]["selfAttested"], False)
+        self.assertEqual(result["msi"]["wix"]["fileCount"], 10741)
+        self.assertEqual(result["msi"]["wix"]["decompileBytes"], 1234567)
+        self.assertEqual(result["msi"]["wix"]["decompileCapBytes"],
+                         16 * 1024 * 1024)
+        self.assertEqual(result["msi"]["dll"]["imports"]["status"], "PASS")
+        self.assertEqual(result["msi"]["dll"]["imports"]["selfAttested"], False)
+        loaded = result["msi"]["dll"]["loaded"]
+        self.assertEqual(loaded["status"], "PASS")
+        self.assertEqual(
+            loaded["libraries"],
+            ["mastra-agent/node_modules/x/vcruntime140.dll"])
+        self.assertTrue(loaded["selfAttested"])
+        self.assertEqual(loaded["source"], "self-attested smoke record")
+        self.assertNotIn("linux", result)
+
+    def test_dmg_evidence_collects_tool_identities_and_readback(self):
+        result = self.collect("dmg")
+        self.assertEqual(result["dmg"]["hdiutil"]["sha256"],
+                         "sha256:" + "8" * 64)
+        self.assertEqual(result["dmg"]["codesign"]["sha256"],
+                         "sha256:" + "9" * 64)
+        self.assertEqual(result["dmg"]["sealing"]["signed"][0]["path"],
+                         "Intcad.app/Contents/MacOS/Intcad")
+        self.assertEqual(result["dmg"]["readback"]["mountedReadback"], "PASS")
+        self.assertEqual(result["dmg"]["readback"]["selfAttested"], False)
+        self.assertNotIn("msi", result)
+
+    def test_timings_are_measured_from_the_jobs_api_not_self_reported(self):
+        self.jobs["jobs"][0]["completed_at"] = "2026-12-16T11:00:00Z"
+        self.add_route(
+            package_inputs.JOBS_ROUTE.format(run_id=RUN_ID),
+            encode(self.jobs))
+        self.rebuild_listing()
+        result = self.collect("linux")
+        by_name = {row["name"]: row for row in result["timings"]}
+        self.assertEqual(
+            by_name[CALLER + "build"]["durationSeconds"], 3600)
+        self.assertTrue(all(row["source"] == "jobs_api"
+                            for row in result["timings"]))
+        self.assertEqual(result["timingSource"],
+                         "GitHub jobs API (control job, not self-reported)")
+
+    def test_token_is_removed_before_work_and_never_written(self):
+        env = self.environment("linux")
+        with patch.dict(os.environ, {"KEEP": "yes"}, clear=True):
+            result = rehearsal_evidence.collect_from_environment(
+                env, reader=self.reader, now=NOW)
+            self.assertNotIn(
+                "INTCAD_REHEARSAL_EVIDENCE_TOKEN", os.environ)
+        self.assertNotIn("INTCAD_REHEARSAL_EVIDENCE_TOKEN", env)
+        self.assertNotIn(TOKEN, json.dumps(result))
+        for path in self.runner_temp.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(TOKEN.encode(), path.read_bytes())
+
+    def test_release_listing_response_cap_fails_instead_of_truncating(self):
+        import release_publish
+        class Overflow:
+            def get_json_measured(self, *args, **kwargs):
+                raise release_publish.Refused(
+                    "GitHub API response exceeds its byte limit")
+        with self.assertRaises(rehearsal_evidence.Refused) as raised:
+            rehearsal_evidence._measure_release_listing(Overflow())
+        self.assertIn("refusing to truncate", str(raised.exception))
+
+
+class EvidenceRefusalTests(EvidenceFixture):
+    def test_refuses_invalid_lane_environment_or_non_rehearsal_runs(self):
+        cases = {
+            "invalid lane": {"LANE": "all"},
+            "release caller": {"WORKFLOW_REF":
+                               rehearsal.RELEASE_CALLER_REF},
+            "unprotected main": {"REF_PROTECTED": "false"},
+            "second attempt": {"RUN_ATTEMPT": "2"},
+            "wrong actor": {"ACTOR_ID": "99"},
+            "wrong event": {"EVENT_NAME": "push"},
+            "wrong repository": {"REPOSITORY": "fork/intcad-client"},
+            "wrong repository id": {"REPOSITORY_ID": "42"},
+            "non-integer run": {"RUN_ID": "1234.0"},
+            "boolean run": {"RUN_ID": True},
+            "zero run": {"RUN_ID": "0"},
+            "bad sha": {"WORKFLOW_SHA": "a" * 39},
+        }
+        for label, change in cases.items():
+            with self.subTest(label=label):
+                env = self.environment("linux", **{
+                    "INTCAD_REHEARSAL_EVIDENCE_" + key: value
+                    for key, value in change.items()})
+                with self.assertRaises(rehearsal_evidence.Refused):
+                    rehearsal_evidence.collect_from_environment(
+                        env, reader=self.reader, now=NOW)
+
+    def test_refuses_missing_token_or_non_rehearsal_artifacts_or_binding(self):
+        env = self.environment("linux")
+        env.pop(rehearsal_evidence.TOKEN_ENV)
+        with self.assertRaises(rehearsal_evidence.Refused):
+            rehearsal_evidence.collect_from_environment(
+                env, reader=self.reader, now=NOW)
+
+        # An artifact without the rehearsal prefix is refused.
+        self.records[-1]["name"] = "intcad-dmg-readback"
+        self.rebuild_listing()
+        with self.assertRaises(rehearsal_evidence.Refused):
+            self.collect("linux")
+
+    def test_refuses_a_release_binding_or_missing_lane_record(self):
+        admission_row = next(row for row in self.records
+                             if row["name"] == "rehearsal-intcad-release-admission")
+        admission_id = admission_row["id"]
+        binding = dict(self.binding)
+        binding.pop("purpose")
+        raw = encode(binding)
+        record = dict(self.admission_record,
+                      bindingSha256=digest(raw))
+        self.records = [row for row in self.records if row["id"] != admission_id]
+        self.rebuild_listing()
+        self.add_artifact(
+            "intcad-release-admission",
+            zip_archive({"binding.json": raw, "admission.json": encode(record)}))
+        self.rebuild_listing()
+        with self.assertRaises(rehearsal_evidence.Refused):
+            self.collect("linux")
+
+    def test_cli_uses_fixed_error_categories_without_echoing_input(self):
+        import contextlib
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = rehearsal_evidence.main(
+                ["collect", "--token", TOKEN],
+                environ={"INTCAD_REHEARSAL_EVIDENCE_TOKEN": TOKEN})
+        self.assertEqual(code, 1)
+        self.assertEqual(stderr.getvalue().strip(),
+                         rehearsal_evidence.REFUSED_MESSAGE)
+        self.assertNotIn(TOKEN, stderr.getvalue())
+
+
+if __name__ == "__main__":
+    import unittest.mock
+    unittest.main()

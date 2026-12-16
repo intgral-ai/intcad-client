@@ -320,9 +320,13 @@ class InputJobTests(unittest.TestCase):
                     set(options) - {"path"},
                     {"name", "retention-days", "compression-level",
                      "if-no-files-found"})
-                self.assertEqual(options["name"],
-                                 inputs.ARTIFACT_NAMES[spec["lane"]])
-                self.assertEqual(options["retention-days"], "90")
+                self.assertEqual(
+                    options["name"],
+                    "${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, "
+                    + repr(inputs.ARTIFACT_NAMES[spec["lane"]]) + ") }}")
+                self.assertEqual(
+                    options["retention-days"],
+                    "${{ needs.release_admission.outputs.retention_90 }}")
                 self.assertEqual(options["compression-level"], "0")
                 self.assertEqual(options["if-no-files-found"], "error")
                 assemble_index = next(

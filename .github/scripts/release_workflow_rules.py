@@ -83,12 +83,15 @@ RETIRED_APPROVAL = re.compile(
 SECRET_WORKFLOWS = frozenset({
     "workflows/desktop-build.yml",
     "workflows/desktop-release.yml",
+    "workflows/desktop-rehearsal.yml",
     "workflows/release-publish.yml",
 })
 SECRET_READ_ALLOWED = frozenset({
     ("workflows/desktop-build.yml", "release_admission",
      "secrets.PLATFORM_EVIDENCE_TOKEN"),
     ("workflows/desktop-release.yml", "qualify",
+     "secrets.PLATFORM_EVIDENCE_TOKEN"),
+    ("workflows/desktop-rehearsal.yml", "qualify",
      "secrets.PLATFORM_EVIDENCE_TOKEN"),
     ("workflows/release-publish.yml", "publish",
      "secrets.MINISIGN_SECRET_KEY"),

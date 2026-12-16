@@ -618,29 +618,26 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                         "needs.inputs_flatpak.outputs.pins != ''", body)
 
     FANOUT_COMMON_PREFIX = (
-        "(github.event_name == 'workflow_dispatch' || "
-        "github.event_name == 'workflow_call')",
-        "github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/"
-        "desktop-release.yml@refs/heads/main'",
+        "(github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call')",
+        "(github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main')",
         "github.repository == 'intgral-ai/intcad-client'",
         "github.repository_id == '1472230509'",
-        "github.ref == 'refs/heads/main' && github.ref_protected",
-        "github.actor_id == '61653609' && github.run_attempt == '1'",
+        "github.ref == 'refs/heads/main'",
+        "github.ref_protected",
+        "github.actor_id == '61653609'",
+        "github.run_attempt == '1'",
+        "(inputs.lane == '' || inputs.lane == 'linux')",
         "needs.linux_tar_input.result == 'success'",
         "needs.release_admission.result == 'success'",
         "needs.linux_tar_input.outputs.verified == 'true'",
         "needs.release_admission.outputs.approved == 'true'",
         "needs.linux_tar_input.outputs.run_id == github.run_id",
         "needs.linux_tar_input.outputs.run_attempt == github.run_attempt",
-        "needs.linux_tar_input.outputs.workflow_sha == "
-        "github.workflow_sha",
+        "needs.linux_tar_input.outputs.workflow_sha == github.workflow_sha",
         "needs.release_admission.outputs.run_id == github.run_id",
-        "needs.release_admission.outputs.run_attempt == "
-        "github.run_attempt",
-        "needs.release_admission.outputs.workflow_sha == "
-        "github.workflow_sha",
-        "needs.linux_tar_input.outputs.binding_sha256 == "
-        "needs.release_admission.outputs.binding_sha256",
+        "needs.release_admission.outputs.run_attempt == github.run_attempt",
+        "needs.release_admission.outputs.workflow_sha == github.workflow_sha",
+        "needs.linux_tar_input.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256",
         "needs.linux_tar_input.outputs.artifact_id != ''",
         "needs.linux_tar_input.outputs.archive_sha256 != ''",
         "needs.linux_tar_input.outputs.archive_bytes != ''",

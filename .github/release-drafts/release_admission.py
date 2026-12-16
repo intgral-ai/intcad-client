@@ -53,6 +53,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+import release_rehearsal as rehearsal
 from platform_eligibility_artifact import PlatformEligibilityArtifactPins
 from platform_release_eligibility import (
     PlatformEligibilityError,
@@ -72,7 +73,8 @@ KIND = "intcad-client-platform-eligibility-approvals"
 ADMISSION_KIND = "intcad-client-release-admission"
 SCHEMA_VERSION = 1
 REPOSITORY_ID = 1472230509
-RELEASE_CALLER_REF = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main"
+RELEASE_CALLER_REF = rehearsal.RELEASE_CALLER_REF
+REHEARSAL_CALLER_REF = rehearsal.REHEARSAL_CALLER_REF
 _PROVIDER_DEADLINE_SECONDS = 30
 MAX_APPROVAL_BYTES = 64 * 1024
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
@@ -157,8 +159,12 @@ def require_release_caller(env, event, policy):
         facts = policy.admit_run(env, event)
     except policy.PolicyError as error:
         raise AdmissionError(str(error)) from error
-    _require(env.get("GITHUB_WORKFLOW_REF") == RELEASE_CALLER_REF,
-             "release admission requires the protected release caller")
+    caller = env.get("GITHUB_WORKFLOW_REF")
+    _require(caller in (RELEASE_CALLER_REF, REHEARSAL_CALLER_REF),
+             "release admission requires the protected release or rehearsal caller")
+    _require(facts.get("purpose") == (
+        "rehearsal" if caller == REHEARSAL_CALLER_REF else "release"),
+        "release admission caller purpose differs")
     return facts
 
 
@@ -298,8 +304,18 @@ def approved_admission_from_bytes(raw, *, source_revision):
     return matches[0]
 
 
-def build_release_binding(approved, *, repository_id, run_id, run_attempt, workflow_sha):
-    """Create the current run's binding from one owner approval."""
+def build_release_binding(approved, *, repository_id, run_id, run_attempt, workflow_sha,
+                          purpose="release"):
+    """Create the current run's binding from one owner approval.
+
+    A rehearsal binding carries the explicit ``purpose`` field so it is part
+    of the canonical binding digest; an ordinary release binding has no
+    ``purpose`` field and keeps its existing bytes.
+    """
+    try:
+        rehearsal.validate_purpose(purpose)
+    except ValueError as error:
+        raise AdmissionError(str(error)) from None
     _require(type(approved) is ApprovedAdmission, "invalid approved release admission")
     _require(type(repository_id) is int and repository_id == REPOSITORY_ID,
              "wrong release repository")
@@ -308,7 +324,7 @@ def build_release_binding(approved, *, repository_id, run_id, run_attempt, workf
     _require(type(workflow_sha) is str and _GIT_SHA.fullmatch(workflow_sha) is not None,
              "invalid release workflow revision")
     source = approved.source
-    return {
+    binding = {
         "repositoryId": repository_id,
         "runId": run_id,
         "runAttempt": run_attempt,
@@ -321,6 +337,9 @@ def build_release_binding(approved, *, repository_id, run_id, run_attempt, workf
         "qualificationSha256": approved.platform_pins.record.record_sha256,
         "contractSha256": approved.contract_sha256,
     }
+    if purpose == "rehearsal":
+        binding["purpose"] = "rehearsal"
+    return binding
 
 
 def resolved_engine_from_sources(cargo_toml, cargo_lock):
@@ -369,8 +388,16 @@ def admission_record(approved, binding, raw_binding, *, run_id, run_attempt, wor
              and binding.get("repositoryId") == REPOSITORY_ID
              and binding.get("qualificationSha256") == approved.platform_pins.record.record_sha256,
              "release binding context or qualification differs")
+    try:
+        raw_value = json.loads(raw_binding.decode("utf-8"), object_pairs_hook=_unique_object,
+                               parse_constant=_reject_constant)
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
+        raise AdmissionError("invalid release binding bytes") from error
+    _require(type(raw_value) is dict and raw_value == binding,
+             "release binding bytes differ from the binding")
+    purpose = rehearsal.binding_purpose(binding)
     source = approved.source
-    return {
+    record = {
         "schemaVersion": 1,
         "kind": ADMISSION_KIND,
         "repositoryId": REPOSITORY_ID,
@@ -392,6 +419,9 @@ def admission_record(approved, binding, raw_binding, *, run_id, run_attempt, wor
             "archiveSha256": approved.platform_pins.archive_sha256,
         },
     }
+    if purpose == "rehearsal":
+        record["purpose"] = "rehearsal"
+    return record
 
 
 def provider_fetch(path, limit, token=None):
@@ -480,8 +510,16 @@ def admission_outputs(record, binding, *, source_date_epoch):
              and (binding.get("runId"), binding.get("runAttempt"), binding.get("workflowSha"))
              == (record.get("runId"), record.get("runAttempt"), record.get("workflowSha")),
              "release admission outputs name another run")
+    purpose = rehearsal.binding_purpose(binding)
+    _require(record.get("purpose") == ("rehearsal" if purpose == "rehearsal" else None)
+             if purpose == "rehearsal" else "purpose" not in record,
+             "release admission purpose differs from its binding")
     return {
         "approved": "true",
+        "purpose": purpose,
+        "artifact_prefix": rehearsal.artifact_prefix(purpose),
+        "retention_90": str(rehearsal.retention_days(90, purpose)),
+        "retention_7": str(rehearsal.retention_days(7, purpose)),
         "binding_sha256": record["bindingSha256"],
         "qualification_sha256": record["qualificationSha256"],
         "engine_revision": record["engineRevision"],
@@ -521,6 +559,10 @@ def main():
 
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
         caller = require_release_caller(os.environ, event, policy)
+        purpose = caller["purpose"]
+        expected_lane = caller["lane"] or ""
+        _require(os.environ.get("INTCAD_REHEARSAL_LANE", "") == expected_lane,
+                 "rehearsal lane input differs from the caller event")
         run_id, run_attempt = caller["run_id"], caller["run_attempt"]
         repository_id, workflow_sha = caller["repository_id"], caller["workflow_sha"]
         approved = load_approved_admission(approvals, source_revision=source_revision)
@@ -531,6 +573,7 @@ def main():
         binding = build_release_binding(
             approved, repository_id=repository_id, run_id=run_id,
             run_attempt=run_attempt, workflow_sha=workflow_sha,
+            purpose=purpose,
         )
         checkout = checkout_facts(candidate, approved, policy)
         # The committer time of the admitted commit, from its Git object.

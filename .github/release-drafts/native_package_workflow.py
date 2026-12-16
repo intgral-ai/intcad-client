@@ -12,6 +12,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from zipfile import ZipFile
 
 import linux_tarball_workflow as intake
+import release_rehearsal as rehearsal
 import native_package_readback as native
 from make_linux_tarball import Refused, _regular, _measure, _validate_binding
 
@@ -199,6 +200,10 @@ def _take_token(env, token=None):
     return token
 
 
+def _artifact(kind_name, context):
+    return rehearsal.artifact_name(kind_name, context.get("purpose", "release"))
+
+
 def _prepare_msi(env, work, context, *, now=None, token=None):
     import package_inputs
     import package_inputs_workflow as inputs_workflow
@@ -234,13 +239,13 @@ def _prepare_msi(env, work, context, *, now=None, token=None):
     intake._require(
         admission["artifactId"] == admission_id
         and admission["digest"] == admission_digest
-        and admission["name"] == intake.ADMISSION_ARTIFACT_NAME,
+        and admission["name"] == _artifact(intake.ADMISSION_ARTIFACT_NAME, context),
         "MSI inputs pins admission differs from the release admission")
     payload_name = "intcad-native-package-payload-" + LANES["msi"][0]
     intake._require(
         payload["artifactId"] == payload_id
         and payload["digest"] == payload_digest
-        and payload["name"] == payload_name,
+        and payload["name"] == _artifact(payload_name, context),
         "MSI inputs pins payload differs from the windows job outputs")
     work.mkdir(mode=0o700)
     reuse = pins.get("reuse")
@@ -256,8 +261,8 @@ def _prepare_msi(env, work, context, *, now=None, token=None):
               if reuse is None else
               Reader(token, listing_run_id=context["run_id"],
                      reuse_run_id=reuse["sourceRunId"]))
-    sampled, min_lifetime = package_inputs._sampled_time(
-        now, package_inputs.MIN_LIFETIME)
+    sampled, min_lifetime = package_inputs._sampled_time_for_purpose(
+        now, context.get("purpose", "release"))
     outer = work / "inputs-upload.zip"
     inputs_workflow.verify_input_upload(
         reader, context, pins, outer, now=sampled, min_lifetime=min_lifetime)
@@ -361,35 +366,36 @@ def _prepare_dmg(env, work, context, *, now=None, image=None, token=None):
         and re.fullmatch(r"[0-9a-f]{64}", admission["artifact_digest"]) is not None,
         "invalid release admission output artifact_digest")
     artifacts = pins["artifacts"]
+    purpose = context.get("purpose", "release")
     _require_pin(
-        artifacts["admission"], name=intake.ADMISSION_ARTIFACT_NAME,
+        artifacts["admission"], name=_artifact(intake.ADMISSION_ARTIFACT_NAME, context),
         artifact_id=_locator_number(
             admission["artifact_id"], "release admission output artifact_id"),
         digest="sha256:" + admission["artifact_digest"],
         label="admission")
     _require_pin(
         artifacts["payload"],
-        name="intcad-native-package-payload-" + LANES["dmg"][0],
+        name=_artifact("intcad-native-package-payload-" + LANES["dmg"][0], context),
         artifact_id=_locator_number(
             native_outputs["package_payload_id"], "dmg payload output package_payload_id"),
         digest=native_outputs["package_payload_sha256"], label="payload")
     _require_pin(
         artifacts["receipt"],
-        name="intcad-desktop-native-" + LANES["dmg"][0],
+        name=_artifact("intcad-desktop-native-" + LANES["dmg"][0], context),
         artifact_id=_locator_number(
             native_outputs["receipt_artifact_id"], "dmg payload output receipt_artifact_id"),
         digest=native_outputs["receipt_artifact_digest"], label="receipt")
     _require_pin(
         artifacts["agentTree"],
-        name=package_assemble.AGENT_TREE_PREFIX
-        + package_assemble.LANE_PLATFORMS["dmg"][0],
+        name=_artifact(package_assemble.AGENT_TREE_PREFIX
+                       + package_assemble.LANE_PLATFORMS["dmg"][0], context),
         artifact_id=_locator_number(
             agent_outputs["artifact_id"], "agent tree output artifact_id"),
         digest=agent_outputs["artifact_digest"], label="agent tree")
     _require_pin(
         artifacts["agentSmoke"],
-        name=package_assemble.AGENT_SMOKE_PREFIX
-        + package_assemble.LANE_PLATFORMS["dmg"][0],
+        name=_artifact(package_assemble.AGENT_SMOKE_PREFIX
+                       + package_assemble.LANE_PLATFORMS["dmg"][0], context),
         artifact_id=_locator_number(
             smoke_outputs["artifact_id"], "agent smoke output artifact_id"),
         digest=smoke_outputs["artifact_digest"], label="agent smoke")
@@ -409,8 +415,8 @@ def _prepare_dmg(env, work, context, *, now=None, image=None, token=None):
               if reuse is None else
               Reader(token, listing_run_id=context["run_id"],
                      reuse_run_id=reuse["sourceRunId"]))
-    sampled, min_lifetime = package_inputs._sampled_time(
-        now, package_inputs.MIN_LIFETIME)
+    sampled, min_lifetime = package_inputs._sampled_time_for_purpose(
+        now, context.get("purpose", "release"))
     outer = work / "inputs-upload.zip"
     inputs_workflow.verify_input_upload(
         reader, context, pins, outer, now=sampled, min_lifetime=min_lifetime)
@@ -428,12 +434,15 @@ def _prepare_dmg(env, work, context, *, now=None, image=None, token=None):
         "DMG stage manifest digest or size mismatch")
     locators = {"admission": admission, "dmg": native_outputs}
     agent_locators = {"agent": agent_outputs, "smoke": smoke_outputs}
+    if context.get("purpose") == "rehearsal" and context.get("lane") != "dmg":
+        raise Refused("DMG rehearsal requires the dmg lane")
     lane_input = package_inputs.load_inputs(
         context["run_id"], reader, work / "lane-inputs",
         control=control, trusted_control_sha=context["workflow_sha"],
         lane="dmg", locators=locators, now=sampled,
         min_lifetime=min_lifetime, reuse=reuse,
-        candidate=_repository_directory(env))
+        candidate=_repository_directory(env),
+        purpose=context.get("purpose", "release"))
     intake._require(lane_input.reuse == reuse,
                     "loaded DMG reuse provenance differs from the request")
     agent_inputs_value = agent_inputs.load_agent_inputs(
@@ -489,10 +498,33 @@ def _finish_dmg_stage(env, work, binding, approval, root, kit, approval_sha):
                        approval["kit"]["hdiutil"]["sha256"], package)
     with _regular(package) as disk:
         size, digest = _measure(disk, byte_limit=ZIP_LIMIT)
+    readback_record = _write_record(work / "dmg-readback.json", {
+        "schemaVersion": 1,
+        "kind": "intcad-client-rehearsal-dmg-record",
+        "purpose": binding.get("purpose", "release"),
+        "version": binding["version"],
+        "buildInfo": "PASS",
+        "tools": {
+            "hdiutil": dict(approval["kit"]["hdiutil"]),
+            "codesign": dict(approval["kit"]["codesign"]),
+        },
+        "sealing": {
+            "signed": signed["signed"],
+            "added": sorted(signed["added"]),
+        },
+        "readback": {
+            "sealedFiles": len(sealed),
+            "sealedInventorySha256": intake._sha(record.read_bytes()),
+            "packageSha256": digest,
+            "packageBytes": size,
+            "mountedReadback": "PASS",
+        },
+    })
     intake._write_output(env, {
         "package": str(package), "name": name, "bytes": size,
         "sha256": digest, "sealed_inventory": str(record),
-        "sealed_inventory_sha256": intake._sha(record.read_bytes())})
+        "sealed_inventory_sha256": intake._sha(record.read_bytes()),
+        "readback_record": str(readback_record)})
 
 
 def _stage_prepared_dmg(env, work, context):
@@ -561,6 +593,17 @@ def _stage_prepared_dmg(env, work, context):
                       env["NATIVE_APPROVAL_SHA256"])
 
 
+def _write_record(path, document):
+    raw = (json.dumps(document, sort_keys=True, separators=(",", ":"))
+           + "\n").encode("utf-8")
+    intake._require(0 < len(raw) <= 1024 * 1024,
+                    "native rehearsal record exceeds its size limit")
+    intake._write_private(path, raw)
+    intake._require(intake._sha(raw) == intake._sha(path.read_bytes()),
+                    "native rehearsal record changed after writing")
+    return path
+
+
 def stage(kind, env, work, context):
     if kind == "dmg":
         return _stage_prepared_dmg(env, work, context)
@@ -573,6 +616,12 @@ def stage(kind, env, work, context):
     intake._require(intake._sha(raw) == env["RELEASE_BINDING_SHA256"], "native binding digest mismatch")
     binding = intake._json(raw, "release binding")
     _validate_binding(binding)
+    try:
+        intake._require(rehearsal.binding_purpose(binding)
+                        == context.get("purpose", "release"),
+                        "native binding purpose differs from the caller")
+    except ValueError as error:
+        raise Refused(str(error)) from None
     intake._require((binding["runId"], binding["runAttempt"], binding["workflowSha"]) ==
                     (context["run_id"], context["attempt"], context["workflow_sha"]),
                     "native binding is not for this attempt")
@@ -588,12 +637,35 @@ def stage(kind, env, work, context):
         binding, env.get("RELEASE_SOURCE_DATE_EPOCH")))
     name = f"intcad-{binding['version']}-{LANES[kind][1]}.{kind}"
     package = work / name
+    stats = {}
     native.produce_msi(root, approval["files"], approval["fileIds"],
-                       kit, approval["kit"], binding["version"], package)
+                       kit, approval["kit"], binding["version"], package,
+                       stats=stats)
     with _regular(package) as disk:
         size, digest = _measure(disk, byte_limit=ZIP_LIMIT)
+    readback_record = _write_record(work / "msi-readback.json", {
+        "schemaVersion": 1,
+        "kind": "intcad-client-rehearsal-msi-record",
+        "purpose": binding.get("purpose", "release"),
+        "version": binding["version"],
+        "buildInfo": "PASS",
+        "staticCrt": "PASS",
+        "wix": {
+            "fileCount": len(approval["files"]),
+            "fileIdCount": len(approval["fileIds"]),
+            "decompileBytes": stats.get("decompileBytes"),
+            "decompileCapBytes": 16 * 1024 * 1024,
+        },
+        "readback": {
+            "tables": "PASS",
+            "cabinet": "PASS",
+            "packageSha256": digest,
+            "packageBytes": size,
+        },
+    })
     intake._write_output(env, {"package": str(package), "name": name, "bytes": size,
-                               "sha256": digest})
+                               "sha256": digest,
+                               "readback_record": str(readback_record)})
 
 
 def readback(kind, env, work, context, *, token=None):

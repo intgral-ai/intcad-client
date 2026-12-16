@@ -26,6 +26,11 @@ CALLER_REF = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@ref
 BUILD_REF = "intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main"
 RELEASE_RETENTION = (
     f"${{{{ github.workflow_ref == '{CALLER_REF}' && 90 || 7 }}}}")
+CENTRAL_90 = "${{ needs.release_admission.outputs.retention_90 }}"
+CENTRAL_7 = "${{ needs.release_admission.outputs.retention_7 }}"
+CENTRAL_90_OR_7 = (
+    "${{ needs.release_admission.outputs.retention_90 || "
+    "needs.release_admission.outputs.retention_7 || 7 }}")
 
 
 def release_values(commit=None):
@@ -108,7 +113,8 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                           "agent_windows_smoke", "agent_macos_smoke",
                           "inputs_linux", "inputs_windows", "inputs_macos",
                           "flatpak_runtime_check", "inputs_flatpak",
-                          "payload_record", "reuse_payloads"})
+                          "payload_record", "reuse_payloads",
+                          "rehearsal_evidence"})
         self.assertIn("int1501-protected-desktop-build", top)
         self.assertIn("queue: max", top)
         self.assertIn("cancel-in-progress: false", top)
@@ -120,6 +126,11 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             "      reuse_run_id:\n"
             "        description: Prior protected release run ID whose "
             "verified payloads are reused\n"
+            "        required: false\n"
+            "        type: string\n"
+            "        default: ''\n"
+            "      lane:\n"
+            "        description: Single rehearsal lane (linux, msi or dmg); empty for a release or direct build\n"
             "        required: false\n"
             "        type: string\n"
             "        default: ''\n"
@@ -162,7 +173,9 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                 )
         self.assertIn("release_admission.py", lanes["release_admission"])
         self.assertIn("platform_eligibility_approvals.json", lanes["release_admission"])
-        self.assertIn("name: intcad-release-admission", lanes["release_admission"])
+        self.assertIn(
+            "${{ format('{0}{1}', steps.admission.outputs.artifact_prefix, "
+            "'intcad-release-admission') }}", lanes["release_admission"])
         for member in ("binding.json", "admission.json"):
             self.assertIn(f"/intcad-release-admission/{member}", lanes["release_admission"])
         self.assertIn("if-no-files-found: error", lanes["release_admission"])
@@ -171,10 +184,9 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             with self.subTest(job=job):
                 package_gate = ", linux_tar_policy" if job != "build" else ""
                 self.assertIn(f"needs: [admit, release_admission, cache_restore_{CACHE_LANES[job]}{package_gate}]\n", lanes[job])
-                if job == "build":
-                    self.assertIn("if: &build_gate >-", lanes[job])
-                else:
-                    self.assertIn("if: *build_gate\n", lanes[job])
+                self.assertNotIn("if: *build_gate", lanes[job])
+                self.assertNotIn("if: &build_gate", lanes[job])
+                self.assertIn("if: >-", lanes[job])
                 self.assertIn(f"runs-on: {runner}", lanes[job])
                 self.assertNotIn("concurrency:", lanes[job])
                 self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", lanes[job])
@@ -222,6 +234,11 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             "        required: false\n"
             "        type: string\n"
             "        default: ''\n"
+            "      lane:\n"
+            "        description: Single rehearsal lane (linux, msi or dmg); empty for a release or direct build\n"
+            "        required: false\n"
+            "        type: string\n"
+            "        default: ''\n"
             "    secrets:\n"
             "      PLATFORM_EVIDENCE_TOKEN:\n"
             "        description: Read-only Platform evidence credential\n"
@@ -257,7 +274,7 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         )
         self.assertEqual(
             re.findall(r"^      ([a-z0-9_]+):$", block, flags=re.M),
-            ["reuse_run_id", "artifact_id", "archive_sha256",
+            ["reuse_run_id", "lane", "artifact_id", "archive_sha256",
              "receipt_artifact_id", "run_id", "run_attempt",
              "release_manifest_artifact_id",
              "release_manifest_archive_sha256", "release_manifest_sha256",
@@ -297,7 +314,9 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         evidence, receipt, upload = build[start:middle], build[middle:end], build[end:].split("\n      # Credential-free local packaging", 1)[0]
         self.assertNotIn("continue-on-error", evidence + receipt + upload)
         self.assertIn("        id: evidence\n", evidence)
-        self.assertIn("          name: intcad-desktop-build-jammy-x86_64\n", evidence)
+        self.assertIn(
+            "          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, "
+            "'intcad-desktop-build-jammy-x86_64') }}\n", evidence)
         self.assertIn(
             "          path: |\n"
             "            ${{ runner.temp }}/intcad-desktop-evidence/intcad\n"
@@ -306,7 +325,7 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             evidence,
         )
         self.assertIn(
-            f"          retention-days: {RELEASE_RETENTION}\n", evidence)
+            f"          retention-days: {CENTRAL_90_OR_7}\n", evidence)
         self.assertIn("          if-no-files-found: error\n", evidence)
 
         self.assertIn(
@@ -318,11 +337,12 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         self.assertNotIn("if:", receipt)
 
         self.assertIn(
-            "          name: intcad-desktop-build-jammy-x86_64-upload-receipt\n", upload)
+            "          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, "
+            "'intcad-desktop-build-jammy-x86_64-upload-receipt') }}\n", upload)
         self.assertIn(
             "          path: ${{ runner.temp }}/intcad-desktop-upload-receipt/receipt.json\n", upload)
         self.assertIn(
-            f"          retention-days: {RELEASE_RETENTION}\n", upload)
+            f"          retention-days: {CENTRAL_90_OR_7}\n", upload)
         self.assertIn("          if-no-files-found: error\n", upload)
         self.assertNotIn("if:", upload)
         self.assertNotIn("github.event", upload)
@@ -402,7 +422,7 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             "      - &native-receipt\n", 1)[1].split("\n      - ", 1)[0]
         self.assertIn("        id: native_receipt\n", anchored)
         self.assertIn(
-            f"          retention-days: {RELEASE_RETENTION}\n", anchored)
+            f"          retention-days: {CENTRAL_90_OR_7}\n", anchored)
         self.assertEqual(text.count("id: native_receipt"), 1)
         expected = {
             "package_payload_id":
@@ -455,19 +475,16 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         }
         for label, block in formal.items():
             with self.subTest(artifact=label):
+                expected = (
+                    "${{ steps.admission.outputs.retention_90 }}"
+                    if label == "admission" else CENTRAL_90_OR_7)
                 self.assertIn(
-                    f"          retention-days: {RELEASE_RETENTION}\n", block)
-                self.assertEqual(
-                    self.retention_days(RELEASE_RETENTION, CALLER_REF), 90)
-                self.assertEqual(
-                    self.retention_days(RELEASE_RETENTION, BUILD_REF), 7)
-                self.assertEqual(self.retention_days(
-                    RELEASE_RETENTION,
-                    "intgral-ai/intcad-client/.github/workflows/"
-                    "other.yml@refs/heads/main"), 7)
-        # Cache handoffs stay at one day and legacy package consumers at seven.
+                    f"          retention-days: {expected}\n", block)
+        # Cache handoffs stay at one day; no legacy literal 7-day or 90-day
+        # retention remains outside the central release_admission outputs.
         self.assertEqual(text.count("          retention-days: 1\n"), 6)
-        self.assertEqual(text.count("          retention-days: 7\n"), 9)
+        self.assertEqual(text.count("          retention-days: 7\n"), 0)
+        self.assertEqual(text.count("          retention-days: 90\n"), 0)
 
     def test_linux_payload_verifier_needs_only_jammy_build_and_release_admission(self):
         text = WORKFLOW.read_text()

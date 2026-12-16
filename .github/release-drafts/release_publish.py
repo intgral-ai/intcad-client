@@ -67,6 +67,7 @@ from native_package_workflow import ClientArtifactRedirect  # noqa: E402
 import package_inputs  # noqa: E402
 import package_inputs_workflow as inputs_flow  # noqa: E402
 import package_tools  # noqa: E402
+import release_rehearsal as rehearsal  # noqa: E402
 import release_stage  # noqa: E402
 
 
@@ -125,6 +126,8 @@ MAX_KEY_BYTES = 4096
 MAX_PAGES = 20
 MAX_RELEASES = 1000
 MAX_ASSETS = 100
+RELEASES_PAGE_SIZE = 100
+RELEASES_RESPONSE_LIMIT = 4 * 1024 * 1024
 U64_MAX = (1 << 64) - 1
 MAX_ATTEMPTS = 4  # initial request plus three retries
 BACKOFF_SECONDS = (1.0, 2.0, 4.0)
@@ -184,7 +187,7 @@ _GET_API_ROUTES = (
         rf"deployment-branch-policies\?per_page=100&page={_PAGE}"),
     re.compile(rf"{_DIST_ROUTE}/git/ref/tags/v[0-9A-Za-z.%-]+"),
     re.compile(rf"{_DIST_ROUTE}/releases/latest"),
-    re.compile(rf"{_DIST_ROUTE}/releases\?per_page=100&page={_PAGE}"),
+    re.compile(rf"{_DIST_ROUTE}/releases\?per_page={RELEASES_PAGE_SIZE}&page={_PAGE}"),
     re.compile(rf"{_DIST_ROUTE}/releases/{_ID}"),
     re.compile(rf"{_DIST_ROUTE}/releases/{_ID}/assets\?per_page=100&page={_PAGE}"),
     re.compile(rf"{_DIST_ROUTE}/releases/assets/{_ID}"),
@@ -335,8 +338,13 @@ def _trusted_context(environ):
     attempt = _env_number(environ, "GITHUB_RUN_ATTEMPT")
     workflow_sha = _env_text(environ, "GITHUB_WORKFLOW_SHA", COMMIT)
     _require(attempt == 1, "release publication requires the first attempt")
-    _require(environ.get("GITHUB_WORKFLOW_REF") == CALLER_WORKFLOW_REF,
+    caller_ref = environ.get("GITHUB_WORKFLOW_REF")
+    _require(caller_ref in (CALLER_WORKFLOW_REF, rehearsal.REHEARSAL_CALLER_REF),
              "release publication requires the protected release caller")
+    try:
+        caller = rehearsal.purpose_from_environ(environ)
+    except ValueError as error:
+        raise Refused(str(error)) from None
     _require(environ.get("GITHUB_EVENT_NAME") in (
         "workflow_dispatch", "workflow_call"),
         "release publication requires a protected dispatch or call")
@@ -351,7 +359,14 @@ def _trusted_context(environ):
     return {
         "run_id": run_id, "attempt": attempt,
         "workflow_sha": workflow_sha,
+        "purpose": caller["purpose"], "lane": caller["lane"],
     }
+
+
+def _require_release_context(context, operation="publication"):
+    _require(context.get("purpose", "release") != "rehearsal",
+             f"release {operation} refuses a rehearsal binding")
+    return context
 
 
 def _stable_version(value):
@@ -872,6 +887,16 @@ class ApiClient:
             return status, None
         return status, intake._json(raw, "GitHub API response")
 
+    def get_json_measured(self, method, route, *, allowed=(200,),
+                          limit=MAX_JSON_BYTES, timeout=None):
+        """Like get_json but return the exact response byte length too."""
+        _require(method == "GET", "invalid GitHub API method")
+        status, raw = self.request_bytes(
+            method, route, allowed=allowed, limit=limit, timeout=timeout)
+        if status != 200:
+            return status, None, len(raw)
+        return status, intake._json(raw, "GitHub API response"), len(raw)
+
     def request_json(self, method, route, *, body=None, body_file=None,
                      allowed=(200,), limit=MAX_JSON_BYTES, timeout=None,
                      host="api", content_type=None):
@@ -996,16 +1021,35 @@ def _load_tools_lock(control, workflow_sha):
         raise Refused(str(error)) from None
 
 
-def _load_trusted_release(control, workflow_sha, run_id):
+def require_publication_binding(binding, *, operation="publication"):
+    """Return the binding purpose only for a publishable release binding.
+
+    T13 repackaging and the publication phases use this single guard; a
+    rehearsal binding is refused before any signing, upload or publication
+    step. Rehearsal evidence is built by a separate draft-only path.
+    """
+    try:
+        purpose = rehearsal.binding_purpose(binding)
+    except ValueError:
+        raise Refused("trusted release binding is invalid") from None
+    if purpose == "rehearsal":
+        raise Refused(
+            f"release {operation} refuses a rehearsal binding")
+    return purpose
+
+
+def _load_trusted_release(control, workflow_sha, run_id, *, purpose="release"):
     try:
         result = package_inputs._approved_release(
-            control, workflow_sha, run_id=run_id, workflow_sha=workflow_sha)
+            control, workflow_sha, run_id=run_id, workflow_sha=workflow_sha,
+            purpose=purpose)
     except Refused:
         raise
     except Exception:
         raise Refused("trusted release admission is unavailable") from None
     approved = result.get("approved") if type(result) is dict else None
     binding = result.get("binding") if type(result) is dict else None
+    require_publication_binding(binding)
     _require(type(binding) is dict and set(binding) == {
         "repositoryId", "runId", "runAttempt", "workflowSha", "version",
         "sourceRef", "sourceRevision", "sourceTree", "lockSha256",
@@ -1446,15 +1490,33 @@ def _tag_exists(api, tag):
     return True
 
 
-def _list_releases(api):
+def _list_releases(api, *, measured=None):
     releases = []
     complete = False
     for page in range(1, MAX_PAGES + 1):
-        _status, document = api.get_json(
-            "GET", f"repos/{DIST_REPO}/releases?per_page=100&page={page}",
-            allowed=(200,))
+        route = (f"repos/{DIST_REPO}/releases"
+                 f"?per_page={RELEASES_PAGE_SIZE}&page={page}")
+        try:
+            if hasattr(api, "get_json_measured"):
+                _status, document, response_bytes = api.get_json_measured(
+                    "GET", route, allowed=(200,),
+                    limit=RELEASES_RESPONSE_LIMIT)
+            else:
+                _status, document = api.get_json(
+                    "GET", route, allowed=(200,),
+                    limit=RELEASES_RESPONSE_LIMIT)
+                response_bytes = None
+        except Refused as error:
+            if "byte limit" in str(error):
+                raise Refused(
+                    "distribution release listing exceeds its response byte "
+                    "cap; refusing to truncate") from None
+            raise
+        if measured is not None and type(response_bytes) is int:
+            measured.append({"page": page, "bytes": response_bytes})
         _require(type(document) is list, "distribution release listing is invalid")
-        _require(len(document) <= 100, "distribution release page is oversized")
+        _require(len(document) <= RELEASES_PAGE_SIZE,
+                 "distribution release page is oversized")
         for row in document:
             _require(type(row) is dict
                      and type(row.get("id")) is int
@@ -1468,9 +1530,13 @@ def _list_releases(api):
             releases.append(row)
             _require(len(releases) <= MAX_RELEASES,
                      "distribution release listing is too large")
-        if len(document) < 100:
+        if len(document) < RELEASES_PAGE_SIZE:
             complete = True
             break
+        if page == MAX_PAGES:
+            raise Refused(
+                "distribution release listing exceeds its page limit; "
+                "refusing to truncate")
     _require(complete, "distribution release listing is incomplete")
     return releases
 
@@ -1501,7 +1567,8 @@ def _run_preflight(dist_api, client_api, version, *, include_drafts):
     tag = "v" + version
     _require(not _tag_exists(dist_api, tag),
              "distribution tag already exists")
-    releases = _list_releases(dist_api)
+    release_pages = []
+    releases = _list_releases(dist_api, measured=release_pages)
     drafts = []
     for row in releases:
         if row["draft"]:
@@ -1521,6 +1588,11 @@ def _run_preflight(dist_api, client_api, version, *, include_drafts):
     return {
         "latest_release_tag": latest["tag_name"],
         "immutable_releases": "unknown",
+        "release_listing_pages": release_pages,
+        "release_listing_response_bytes": sum(
+            row["bytes"] for row in release_pages),
+        "release_listing_page_size": RELEASES_PAGE_SIZE,
+        "release_listing_response_limit": RELEASES_RESPONSE_LIMIT,
     }
 
 
@@ -1533,10 +1605,12 @@ def preflight_from_environment(environ=None, *, transport=None, sleep=None):
     token = secrets.get(CLIENT_TOKEN_ENV)
     _require(type(token) is str and bool(token),
              "missing release client token")
-    context = _trusted_context(env)
+    context = _require_release_context(
+        _trusted_context(env), "preflight")
     control = inputs_flow._path_env(env, CONTROL_ENV, "control checkout")
     _approved, binding, _binding_sha = _load_trusted_release(
-        control, context["workflow_sha"], context["run_id"])
+        control, context["workflow_sha"], context["run_id"],
+        purpose=context["purpose"])
     version = binding["version"]
     _require(_stable_version(version), "invalid release version")
     transport_object = UrllibTransport() if transport is None else transport
@@ -1550,12 +1624,19 @@ def preflight_from_environment(environ=None, *, transport=None, sleep=None):
         "latest_release_tag": checks["latest_release_tag"],
         "immutable_releases": "unknown",
         "immutable_warning": True,
+        "release_listing_pages": checks["release_listing_pages"],
+        "release_listing_response_bytes":
+            checks["release_listing_response_bytes"],
+        "release_listing_page_size": RELEASES_PAGE_SIZE,
+        "release_listing_response_limit": RELEASES_RESPONSE_LIMIT,
     }
     inputs_flow._write_outputs(env, {
         "passed": "true",
         "version": version,
         "latest_release_tag": result["latest_release_tag"],
         "immutable_releases": "unknown",
+        "release_listing_response_bytes":
+            str(result["release_listing_response_bytes"]),
     })
     return result
 
@@ -1579,7 +1660,8 @@ def prepare_from_environment(environ=None, *, transport=None, sleep=None,
     token = secrets.get(ARTIFACT_TOKEN_ENV)
     _require(type(token) is str and bool(token),
              "missing release artifact token")
-    context = _trusted_context(env)
+    context = _require_release_context(
+        _trusted_context(env), "preparation")
     version = _env_text(env, VERSION_ENV)
     _require(_stable_version(version), "invalid release version")
     source_revision = _env_text(env, SOURCE_REVISION_ENV, COMMIT)
@@ -1590,7 +1672,8 @@ def prepare_from_environment(environ=None, *, transport=None, sleep=None,
     candidate = inputs_flow._path_env(
         env, CANDIDATE_ENV, "candidate checkout")
     _approved, binding, binding_sha = _load_trusted_release(
-        control, context["workflow_sha"], context["run_id"])
+        control, context["workflow_sha"], context["run_id"],
+        purpose=context["purpose"])
     _require(binding["version"] == version
              and binding["sourceRevision"] == source_revision,
              "release inputs differ from the trusted admission")
@@ -1999,13 +2082,14 @@ def _verify_signature_files(program, sums_path, signature_path, *,
 def sign_from_environment(environ=None, *, minisign_path=None, sleep=None,
                           now=None):
     env, secrets = _take_sensitive(environ)
+    context = _require_release_context(
+        _trusted_context(env), "signing")
     secret_key = secrets.get(MINISIGN_SECRET_KEY)
     password = secrets.get(MINISIGN_PASSWORD)
     _require(type(secret_key) is str and bool(secret_key),
              "missing minisign secret key")
     _require(password is None or type(password) is str,
              "invalid minisign password")
-    context = _trusted_context(env)
     control = inputs_flow._path_env(env, CONTROL_ENV, "control checkout")
     candidate = inputs_flow._path_env(
         env, CANDIDATE_ENV, "candidate checkout")
@@ -2184,7 +2268,8 @@ def publish_from_environment(environ=None, *, transport=None,
              "missing release installation token")
     _require(type(write_token) is str and bool(write_token),
              "missing release write token")
-    context = _trusted_context(env)
+    context = _require_release_context(
+        _trusted_context(env), "publication")
     control = inputs_flow._path_env(env, CONTROL_ENV, "control checkout")
     candidate = inputs_flow._path_env(
         env, CANDIDATE_ENV, "candidate checkout")
@@ -2449,7 +2534,8 @@ def publish_from_environment(environ=None, *, transport=None,
 
 def cleanup_from_environment(environ=None, *, transport=None, sleep=None):
     env, secrets = _take_sensitive(environ)
-    context = _trusted_context(env)
+    context = _require_release_context(
+        _trusted_context(env), "cleanup")
     root = _optional_work_root(env)
     if root is None:
         return {"deleted": False, "draft": None}

@@ -114,6 +114,9 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(
             reads[caller, "qualify"],
             {"secrets.PLATFORM_EVIDENCE_TOKEN"})
+        self.assertEqual(
+            reads["workflows/desktop-rehearsal.yml", "qualify"],
+            {"secrets.PLATFORM_EVIDENCE_TOKEN"})
         self.assertNotIn((caller, "publish_preflight"), reads)
         self.assertEqual(
             reads[publish, "publish"], {
@@ -121,9 +124,11 @@ class RepositoryTests(unittest.TestCase):
                 "secrets.MINISIGN_PASSWORD",
                 "secrets.RELEASE_APP_PRIVATE_KEY",
             })
+        rehearsal_name = "workflows/desktop-rehearsal.yml"
         self.assertEqual(
-            {name for name, _ in reads if name in (build, caller, publish)},
-            {build, caller, publish})
+            {name for name, _ in reads
+             if name in (build, caller, rehearsal_name, publish)},
+            {build, caller, rehearsal_name, publish})
         self.assertEqual(rules.unclassified_secret_reads(self.docs), set())
         for name in (build, caller, publish):
             self.assertNotIn("secrets[", self.texts[name])
