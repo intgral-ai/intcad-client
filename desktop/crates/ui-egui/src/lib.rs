@@ -4096,6 +4096,18 @@ pub fn now_ms() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
 }
 
+/// Tests: run `f` as the web build runs, with no background meshing thread.
+#[cfg(feature = "test-support")]
+pub fn test_without_open_meshing_threads<R>(f: impl FnOnce() -> R) -> R {
+    open_meshing::without_threads(f)
+}
+
+/// Tests: whether the view frames from outlines while a design is opened and meshed.
+#[cfg(feature = "test-support")]
+pub fn test_open_meshing_framing(app: &SolveApp) -> bool {
+    open_meshing::framing(app)
+}
+
 #[cfg(test)]
 mod picker_test_support;
 #[cfg(test)]

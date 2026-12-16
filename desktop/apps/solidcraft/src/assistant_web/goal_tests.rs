@@ -12275,3 +12275,58 @@ fn a_refused_control_doc_open_while_a_save_runs_says_the_busy_words() {
     finish_save.send(()).unwrap();
     ui::save_job::tick(&mut usable.app, true);
 }
+
+#[test]
+#[cfg(unix)]
+fn a_non_insert_open_frames_from_outlines_without_meshing_on_the_ui_thread() {
+    let mut usable = Goal::new();
+    let other = usable.root.join("Unmeshed.sc");
+    let mut session = Session::default();
+    session.execute("solid.sphere", &json!({"diameter": 8})).unwrap();
+    std::fs::write(&other, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+    let tabs = ui::documents::open_sessions(&usable.app).len();
+    ui::tickets::test_open_design(&mut usable.app, &other);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    ui::test_without_open_meshing_threads(|| {
+        while !usable.app.file_load.idle() {
+            usable.app.logic(&usable.ctx);
+            assert!(Instant::now() < deadline, "the design did not open");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    assert_eq!(ui::documents::open_sessions(&usable.app).len(), tabs + 1, "the design opened in its own tab");
+    assert_eq!(usable.app.session.path, Some(other.to_string_lossy().into_owned()), "the opened design is active");
+    let world = usable.app.session.world_state().unwrap();
+    assert!(!world.bodies.is_empty(), "the opened design has a body");
+    assert!(world.bodies.iter().all(|body| body.cached_mesh().is_none()),
+        "framing the non-insert open used the unmeshed outlines, building no display mesh on the UI thread");
+    assert!(ui::test_open_meshing_framing(&usable.app), "the open meshes in the background and frames from outlines meanwhile");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_refused_open_restores_the_open_meshing_framing_flag() {
+    let mut usable = Goal::new();
+    let other = usable.root.join("Refused.sc");
+    let mut session = Session::default();
+    session.execute("solid.sphere", &json!({"diameter": 9})).unwrap();
+    std::fs::write(&other, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+    let framing_before = ui::test_open_meshing_framing(&usable.app);
+    assert!(!framing_before, "no open framing is pending before the open");
+    let path_before = usable.app.session.path.clone();
+    let tabs = ui::documents::open_sessions(&usable.app).len();
+    usable.app.disk_prompt = true;
+    ui::tickets::test_open_design(&mut usable.app, &other);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !usable.app.file_load.idle() {
+        usable.app.logic(&usable.ctx);
+        assert!(Instant::now() < deadline, "the refused load did not finish");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    usable.app.logic(&usable.ctx);
+    assert_eq!(ui::documents::open_sessions(&usable.app).len(), tabs, "no tab was opened");
+    assert_eq!(usable.app.session.path, path_before, "the active design stayed as it was");
+    assert_eq!(ui::test_open_meshing_framing(&usable.app), framing_before,
+        "a refused open restores the open-meshing framing flag as it was");
+    usable.app.disk_prompt = false;
+}
