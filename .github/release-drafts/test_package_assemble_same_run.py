@@ -319,6 +319,58 @@ class SameRunAssemblyFixture(agent_fixture.AgentFixture):
 
         return patch.object(native_assemble, "_stage", side_effect=wrapped)
 
+    def run_dmg_lane_stage(self, artifacts, lane, *, context=None, run=None):
+        """Run the DMG lane's stage phase with explicitly simulated tools."""
+        work = artifacts.root / "lane-dmg"
+        work.mkdir()
+        inputs = work / "lane-inputs"
+        inputs.mkdir()
+        prepared = work / "dmg"
+        prepared.mkdir()
+        binding = json.dumps(self.binding).encode()
+        with ZipFile(inputs / "admission.zip", "w") as archive_file:
+            archive_file.writestr("binding.json", binding)
+            archive_file.writestr("admission.json", b"{}")
+        shutil.copyfile(artifacts.approval, prepared / "approval.json")
+        shutil.copytree(artifacts.stage, prepared / "stage")
+        shutil.copytree(artifacts.kit, prepared / "kit")
+        shutil.copyfile(lane.payload, inputs / "native-payload-dmg.zip")
+        output = artifacts.root / "lane-outputs"
+        output.touch()
+        env = {
+            "ADMISSION_SHA256": sha((inputs / "admission.zip").read_bytes()),
+            "RELEASE_BINDING_SHA256": sha(binding),
+            "NATIVE_APPROVAL_SHA256": artifacts.approval_sha256,
+            "PAYLOAD_SHA256": sha(lane.payload.read_bytes()),
+            "PAYLOAD_BINARY_PINS": json.dumps(lane.facts),
+            "RELEASE_SOURCE_DATE_EPOCH": lane.shared.source_date_epoch,
+            "INTCAD_LINUX_TAR_OUTPUT": str(output),
+        }
+        codesign = CodesignStandIn()
+        created = {}
+
+        def simulated(argv, *, work):
+            argv = [str(part) for part in argv]
+            if Path(argv[0]).name == "codesign":
+                return codesign(argv, work=work)
+            if argv[1] == "create":
+                created["source"] = Path(argv[argv.index("-srcfolder") + 1])
+                Path(argv[-1]).write_bytes(b"fixture image")
+            elif argv[1] == "attach":
+                shutil.copytree(
+                    created["source"],
+                    argv[argv.index("-mountpoint") + 1],
+                    dirs_exist_ok=True)
+
+        if context is None:
+            context = {"run_id": RUN_ID, "attempt": 1,
+                       "workflow_sha": self.head_sha}
+        with patch.object(native, "_run_dmg_tool",
+                          side_effect=simulated if run is None else run):
+            workflow.stage("dmg", env, work, context)
+        return dict(line.split("=", 1)
+                    for line in output.read_text().splitlines())
+
 
 class SameRunLinuxTests(SameRunAssemblyFixture):
     def test_shared_stage_and_four_lanes_consume_the_linux_lane(self):
@@ -757,56 +809,6 @@ class SameRunNativeTests(SameRunAssemblyFixture):
         return dataclasses.replace(
             lane, payload=path, payload_artifact=pin, facts=facts)
 
-    def run_dmg_lane_stage(self, artifacts, lane):
-        """Run the DMG lane's stage phase with explicitly simulated tools."""
-        work = artifacts.root / "lane-dmg"
-        work.mkdir()
-        inputs = work / "lane-inputs"
-        inputs.mkdir()
-        prepared = work / "dmg"
-        prepared.mkdir()
-        binding = json.dumps(self.binding).encode()
-        with ZipFile(inputs / "admission.zip", "w") as archive_file:
-            archive_file.writestr("binding.json", binding)
-            archive_file.writestr("admission.json", b"{}")
-        shutil.copyfile(artifacts.approval, prepared / "approval.json")
-        shutil.copytree(artifacts.stage, prepared / "stage")
-        shutil.copytree(artifacts.kit, prepared / "kit")
-        shutil.copyfile(lane.payload, inputs / "native-payload-dmg.zip")
-        output = artifacts.root / "lane-outputs"
-        output.touch()
-        env = {
-            "ADMISSION_SHA256": sha((inputs / "admission.zip").read_bytes()),
-            "RELEASE_BINDING_SHA256": sha(binding),
-            "NATIVE_APPROVAL_SHA256": artifacts.approval_sha256,
-            "PAYLOAD_SHA256": sha(lane.payload.read_bytes()),
-            "PAYLOAD_BINARY_PINS": json.dumps(lane.facts),
-            "RELEASE_SOURCE_DATE_EPOCH": lane.shared.source_date_epoch,
-            "INTCAD_LINUX_TAR_OUTPUT": str(output),
-        }
-        codesign = CodesignStandIn()
-        created = {}
-
-        def run(argv, *, work):
-            argv = [str(part) for part in argv]
-            if Path(argv[0]).name == "codesign":
-                return codesign(argv, work=work)
-            if argv[1] == "create":
-                created["source"] = Path(argv[argv.index("-srcfolder") + 1])
-                Path(argv[-1]).write_bytes(b"fixture image")
-            elif argv[1] == "attach":
-                shutil.copytree(
-                    created["source"],
-                    argv[argv.index("-mountpoint") + 1],
-                    dirs_exist_ok=True)
-
-        with patch.object(native, "_run_dmg_tool", side_effect=run):
-            workflow.stage("dmg", env, work, {
-                "run_id": RUN_ID, "attempt": 1,
-                "workflow_sha": self.head_sha})
-        return dict(line.split("=", 1)
-                    for line in output.read_text().splitlines())
-
 
 class SameRunRefusalTests(SameRunAssemblyFixture):
     def test_wrong_lane_binding_candidate_and_mixed_types_are_refused(self):
@@ -890,6 +892,178 @@ class SameRunRefusalTests(SameRunAssemblyFixture):
         with self.assertRaisesRegex(assemble_module.Refused, "artifact pin|smoke"):
             self.assemble_lane(
                 "msi", msi, bad_smoke, self.work_dir("bad-smoke-pin"))
+
+    def test_rehearsal_agent_names_are_refused_under_a_release_binding(self):
+        for lane_name in ("linux", "msi", "dmg"):
+            lane, agent = self.inputs(lane_name)
+            self.assertEqual(lane.shared.purpose, "release")
+            for field in agent_pin_fields(lane_name):
+                with self.subTest(lane=lane_name, pin=field):
+                    pin = getattr(agent, field)
+                    renamed = dataclasses.replace(
+                        agent, **{field: dataclasses.replace(
+                            pin, name="rehearsal-" + pin.name)})
+                    with self.assertRaisesRegex(
+                            assemble_module.Refused,
+                            "agent (tree|smoke) artifact pin"):
+                        assemble_agent_lane(self, lane_name, lane, renamed)
+
+
+def agent_pin_fields(lane_name):
+    return (("tree_artifact",) if lane_name == "linux"
+            else ("tree_artifact", "smoke_artifact"))
+
+
+def assemble_agent_lane(case, lane_name, lane, agent, label="lane"):
+    """Run the lane's own first assembly step that takes the agent pins."""
+    work = case.work_dir(f"{label}-{lane_name}")
+    if lane_name == "linux":
+        return case.assemble_lane("tar", lane, agent, work)
+    if lane_name == "msi":
+        return case.assemble_lane("msi", lane, agent, work)
+    staged = native_assemble.stage_dmg(
+        lane, agent, case.tools_lock, work, source=case.candidate)
+    return native_assemble.assemble_dmg(
+        staged.manifest, lane, agent, case.tools_lock,
+        case.work_dir(f"{label}-dmg-final"), source=case.candidate,
+        opener=case.opener(), image=SEQUOIA)
+
+
+class RehearsalSameRunAssemblyTests(SameRunAssemblyFixture):
+    """A protected rehearsal run: every upload is named ``rehearsal-*``.
+
+    The lane and the agent come from the real ``load_inputs`` and
+    ``load_agent_inputs`` reading the run's own artifact listing, so the
+    agent pins carry the names the workflow actually uploads.
+    """
+
+    PURPOSE = "rehearsal"
+
+    def test_three_lanes_assemble_from_measured_rehearsal_agent_pins(self):
+        for lane_name in ("linux", "msi", "dmg"):
+            with self.subTest(lane=lane_name):
+                lane, agent = self.inputs(lane_name)
+                platform = assemble_module.LANE_PLATFORMS[lane_name][0]
+                self.assertEqual(lane.shared.purpose, "rehearsal")
+                self.assertEqual(lane.shared.binding["purpose"], "rehearsal")
+                self.assertEqual(agent.tree_artifact.name,
+                                 "rehearsal-intcad-agent-tree-" + platform)
+                if lane_name != "linux":
+                    self.assertEqual(agent.smoke_artifact.name,
+                                     "rehearsal-intcad-agent-smoke-" + platform)
+                artifacts = assemble_agent_lane(
+                    self, lane_name, lane, agent, "rehearsal")
+                pins = json.loads(artifacts.evidence["releasePlatform"]
+                                  .read_bytes())["artifactPins"]
+                self.assertEqual(pins["agentTree"], self.pin(agent.tree_artifact))
+                if lane_name != "linux":
+                    self.assertEqual(pins["agentSmoke"],
+                                     self.pin(agent.smoke_artifact))
+                self.assertTrue(all(pin["name"].startswith("rehearsal-")
+                                    for pin in pins.values()), pins)
+
+    def test_release_agent_names_are_refused_under_a_rehearsal_binding(self):
+        for lane_name in ("linux", "msi", "dmg"):
+            lane, agent = self.inputs(lane_name)
+            for field in agent_pin_fields(lane_name):
+                with self.subTest(lane=lane_name, pin=field):
+                    pin = getattr(agent, field)
+                    renamed = dataclasses.replace(
+                        agent, **{field: dataclasses.replace(
+                            pin, name=pin.name.removeprefix("rehearsal-"))})
+                    with self.assertRaisesRegex(
+                            assemble_module.Refused,
+                            "agent (tree|smoke) artifact pin"):
+                        assemble_agent_lane(self, lane_name, lane, renamed)
+
+    def test_lane_purpose_must_match_its_binding(self):
+        lane, agent = self.inputs("msi")
+        shared = dataclasses.replace(lane.shared, purpose="release")
+        with self.assertRaisesRegex(assemble_module.Refused, "purpose"):
+            assemble_agent_lane(
+                self, "msi", dataclasses.replace(lane, shared=shared),
+                dataclasses.replace(agent, shared=shared))
+
+    def test_rehearsal_native_stage_writes_its_record_without_fchmod(self):
+        from test_package_assemble_native import simulated_dmg_tools, without_fchmod
+
+        lane, agent = self.inputs("dmg")
+        artifacts = assemble_agent_lane(self, "dmg", lane, agent, "record")
+        with without_fchmod():
+            outputs = self.run_dmg_lane_stage(
+                artifacts, lane, context=self.stage_context("dmg"),
+                run=simulated_dmg_tools())
+        record = Path(outputs["readback_record"])
+        self.assertEqual(record.name, "dmg-readback.json")
+        document = json.loads(record.read_bytes())
+        self.assertEqual((document["kind"], document["purpose"]),
+                         ("intcad-client-rehearsal-dmg-record", "rehearsal"))
+        lane, agent = self.inputs("msi")
+        artifacts = assemble_agent_lane(self, "msi", lane, agent, "record")
+        with without_fchmod():
+            outputs = self.run_msi_lane_stage(
+                artifacts, lane, context=self.stage_context("msi"))
+        record = Path(outputs["readback_record"])
+        self.assertEqual(record.name, "msi-readback.json")
+        document = json.loads(record.read_bytes())
+        self.assertEqual((document["kind"], document["purpose"]),
+                         ("intcad-client-rehearsal-msi-record", "rehearsal"))
+
+    def stage_context(self, lane_name):
+        return {"run_id": RUN_ID, "attempt": 1, "workflow_sha": self.head_sha,
+                "purpose": "rehearsal", "lane": lane_name}
+
+    def run_msi_lane_stage(self, artifacts, lane, *, context):
+        """Run the MSI lane's stage phase with a stand-in for wix.exe."""
+        from test_package_assemble_native import decompiled, msi_tables, wxs_layout
+
+        work = artifacts.root / "lane-msi"
+        work.mkdir()
+        binding = json.dumps(self.binding).encode()
+        with ZipFile(work / "admission.zip", "w") as archive_file:
+            archive_file.writestr("binding.json", binding)
+            archive_file.writestr("admission.json", b"{}")
+        shutil.copyfile(artifacts.archive, work / "approval.zip")
+        shutil.copyfile(lane.payload, work / "payload.zip")
+        output = artifacts.root / "lane-outputs"
+        output.touch()
+        env = {
+            "ADMISSION_SHA256": sha((work / "admission.zip").read_bytes()),
+            "RELEASE_BINDING_SHA256": sha(binding),
+            "NATIVE_APPROVAL_SHA256": artifacts.approval_sha256,
+            "PAYLOAD_SHA256": sha(lane.payload.read_bytes()),
+            "PAYLOAD_BINARY_PINS": json.dumps(lane.facts),
+            "RELEASE_SOURCE_DATE_EPOCH": lane.shared.source_date_epoch,
+            "INTCAD_LINUX_TAR_OUTPUT": str(output),
+        }
+        approval = json.loads(artifacts.approval.read_bytes())
+        tables, directories = msi_tables(
+            approval["fileIds"], approval["files"], self.binding["version"])
+
+        def wix(argv, *, work):
+            argv = [str(part) for part in argv]
+            if argv[1] == "build":
+                Path(argv[argv.index("-o") + 1]).write_bytes(
+                    bytes.fromhex("d0cf11e0a1b11ae1") + b"fixture database")
+                return
+            layout = wxs_layout((Path(work) / "wix/package.wxs").read_bytes())
+            extracted = Path(argv[argv.index("-x") + 1]) / "File"
+            extracted.mkdir(parents=True)
+            for identity, path in layout.items():
+                shutil.copyfile(work.parent / "stage" / path, extracted / identity)
+                (extracted / identity).chmod(
+                    int(approval["files"][path]["mode"], 8))
+            Path(argv[argv.index("-o") + 1]).write_bytes(decompiled(layout))
+
+        with patch.object(native, "_run_wix", side_effect=wix), \
+                patch.object(native, "read_tables", return_value=tables), \
+                patch.object(native, "read_summary_word_count",
+                             return_value=native.SUMMARY_COMPRESSED), \
+                patch.object(native, "embedded_cabinet_directories",
+                             return_value=directories):
+            workflow.stage("msi", env, work, context)
+        return dict(line.split("=", 1)
+                    for line in output.read_text().splitlines())
 
 
 if __name__ == "__main__":

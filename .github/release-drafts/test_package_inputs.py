@@ -176,7 +176,14 @@ class FakeReader:
 
 
 class ReleaseFixture(unittest.TestCase):
-    """One protected release run with exact, own, approved artifacts."""
+    """One protected release run with exact, own, approved artifacts.
+
+    A subclass sets ``PURPOSE = "rehearsal"`` for a protected rehearsal run:
+    the binding and admission carry the purpose, the run is the rehearsal
+    caller's, and every uploaded artifact name has the rehearsal prefix.
+    """
+
+    PURPOSE = "release"
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -244,7 +251,7 @@ class ReleaseFixture(unittest.TestCase):
         self.metadata_overrides = {}
         self.binding = release_admission.build_release_binding(
             self.approved, repository_id=REPOSITORY_ID, run_id=RUN_ID,
-            run_attempt=1, workflow_sha=self.head_sha,
+            run_attempt=1, workflow_sha=self.head_sha, purpose=self.PURPOSE,
         )
         self.binding_raw = encode(self.binding)
         inventory = linux_fixture.base_inventory(
@@ -280,6 +287,8 @@ class ReleaseFixture(unittest.TestCase):
                 "archiveSha256": PLATFORM_PINS["archiveSha256"],
             },
         }
+        if self.PURPOSE == "rehearsal":
+            self.admission["purpose"] = "rehearsal"
         self.admission_archive = self.admission_zip()
 
         self.native_archives = {
@@ -293,7 +302,10 @@ class ReleaseFixture(unittest.TestCase):
             for kind, raw in self.native_receipts.items()
         }
         self.run = {
-            "id": RUN_ID, "path": ".github/workflows/desktop-release.yml",
+            "id": RUN_ID, "path": (
+                package_inputs.REHEARSAL_WORKFLOW_PATH
+                if self.PURPOSE == "rehearsal"
+                else ".github/workflows/desktop-release.yml"),
             "event": "workflow_dispatch", "head_branch": "main",
             "head_sha": self.head_sha, "run_attempt": 1,
             "status": "in_progress", "conclusion": None,
@@ -402,10 +414,17 @@ class ReleaseFixture(unittest.TestCase):
         return archive({"binding.json": self.binding_raw,
                         "admission.json": encode(self.admission)})
 
+    def uploaded_name(self, name):
+        """The name the workflow uploads a logical artifact under."""
+        if self.PURPOSE == "rehearsal" and not name.startswith("rehearsal-"):
+            return "rehearsal-" + name
+        return name
+
     def record(self, artifact_id, name, content, *, run_id=RUN_ID,
                head_sha=None, expired=False, expires_at=EXPIRES):
         return {
-            "id": artifact_id, "name": name, "expired": expired,
+            "id": artifact_id, "name": self.uploaded_name(name),
+            "expired": expired,
             "size_in_bytes": len(content), "digest": sha(content),
             "created_at": "2026-12-14T10:00:00Z",
             "updated_at": "2026-12-14T10:00:00Z",
@@ -962,6 +981,7 @@ class SameRunFixture(ReleaseFixture):
             self._counter += 1
             work = self.directory / f"inputs-{lane}-{self._counter}"
         self.reader = FakeReader(self.routes() if routes is None else routes)
+        kwargs.setdefault("purpose", self.PURPOSE)
         return package_inputs.load_inputs(
             RUN_ID, self.reader, work, control=self.control,
             trusted_control_sha=self.head_sha if trusted_control_sha is None

@@ -535,6 +535,12 @@ def _context(release):
         "release binding names another run")
     intake._require(shared.version == binding["version"],
                     "release lane version differs from binding")
+    try:
+        purpose = rehearsal.binding_purpose(binding)
+    except ValueError as error:
+        raise Refused(str(error)) from None
+    intake._require(purpose == shared.purpose,
+                    "release lane purpose differs from its binding")
     epoch = shared.source_date_epoch
     intake._require(
         type(epoch) is str and re.fullmatch(r"[1-9][0-9]{0,11}", epoch)
@@ -576,6 +582,29 @@ def _context(release):
         source_date_epoch=epoch, shared=shared, lane=release)
 
 
+def _purpose(context):
+    """Return the validated binding's purpose, which the lane must share.
+
+    The binding's ``purpose`` field (absent for a release) is part of its
+    digest; the lane loader records the purpose it admitted the run under.
+    """
+    try:
+        purpose = rehearsal.binding_purpose(context.binding)
+    except ValueError as error:
+        raise Refused(str(error)) from None
+    intake._require(purpose == context.shared.purpose,
+                    "release lane purpose differs from its binding")
+    return purpose
+
+
+def _uploaded_name(logical, purpose):
+    """The exact name the workflow uploads ``logical`` under for ``purpose``."""
+    try:
+        return rehearsal.artifact_name(logical, purpose)
+    except ValueError as error:
+        raise Refused(str(error)) from None
+
+
 def _require_selected_lane(context, kind):
     """Require exactly the lane selected by the package ``kind``."""
     if kind == "linux":
@@ -613,12 +642,8 @@ def _linux_facts(release, context=None):
         and facts.get("runAttempt") == context.run_attempt
         and facts.get("workflowSha") == context.workflow_sha,
         "verified payload run mismatch")
-    try:
-        expected_name = rehearsal.artifact_name(
-            intake.payload.ARTIFACT_NAME,
-            rehearsal.binding_purpose(context.binding))
-    except ValueError as error:
-        raise Refused(str(error)) from None
+    expected_name = _uploaded_name(intake.payload.ARTIFACT_NAME,
+                                   _purpose(context))
     intake._require(
         facts.get("artifactId") == lane.payload_artifact.artifact_id
         and facts.get("artifactName") == intake.payload.ARTIFACT_NAME
@@ -679,9 +704,12 @@ def _prepare_agent(agent, context, *, lane, local_reference):
     intake._require(type(agent.agent) is package_tools.AgentBuild
                     and agent.agent.target == target,
                     "agent inputs carry an invalid agent build")
+    purpose = _purpose(context)
     _validate_pin(agent.tree_artifact, "agent tree artifact pin")
-    intake._require(agent.tree_artifact.name == AGENT_TREE_PREFIX + platform,
-                    "agent tree artifact pin names another lane")
+    intake._require(
+        agent.tree_artifact.name == _uploaded_name(
+            AGENT_TREE_PREFIX + platform, purpose),
+        "agent tree artifact pin names another lane or purpose")
     intake._require(intake._matches(intake.SHA, agent.tree_sha256)
                     and intake._matches(intake.SHA, agent.record_sha256),
                     "invalid agent tree digests")
@@ -691,8 +719,10 @@ def _prepare_agent(agent, context, *, lane, local_reference):
                         "the Linux agent lane has no separate smoke artifact")
     else:
         _validate_pin(agent.smoke_artifact, "agent smoke artifact pin")
-        intake._require(agent.smoke_artifact.name == AGENT_SMOKE_PREFIX + platform,
-                        "agent smoke artifact pin names another lane")
+        intake._require(
+            agent.smoke_artifact.name == _uploaded_name(
+                AGENT_SMOKE_PREFIX + platform, purpose),
+            "agent smoke artifact pin names another lane or purpose")
         intake._require(intake._matches(intake.SHA, agent.smoke_sha256),
                         "invalid agent smoke digest")
     pins = [context.shared.admission_artifact,
