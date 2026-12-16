@@ -46,6 +46,10 @@ const MAX_INDEX_BYTES: usize = MAX_TRACKED_KEYS * (MAX_KEY_BYTES + 1);
 const MAX_LEGACY_INDEX_BYTES: usize = 64 * 1024;
 const INDEX_SEPARATOR: &str = ",";
 const INDEX_HEAD_PREFIX: &str = "intcad-credential-index/1/";
+// One OS credential value on Windows is capped at 2560 UTF-16LE bytes. UTF-8 byte length N
+// expands to at most 2N bytes in UTF-16LE, so this bound leaves margin under the cap while
+// covering server-issued tokens, proofs, settlement and installation credentials.
+const MAX_STORED_SECRET_BYTES: usize = 1200;
 pub(crate) const MAX_ACCOUNT_BYTES: usize = 128;
 const MAX_IDENTIFIER_BYTES: usize = 80;
 const MAX_SESSION_BINDING_BYTES: usize = 128;
@@ -125,6 +129,10 @@ pub(crate) fn has_control(value: &str) -> bool {
 
 pub(crate) fn safe_token(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+fn valid_stored_secret(value: &str) -> bool {
+    !value.is_empty() && value.len() <= MAX_STORED_SECRET_BYTES && !has_control(value)
 }
 
 /// A headless store with no secure storage: every write is refused, so no plaintext is kept.
@@ -640,7 +648,7 @@ impl CredentialSession {
     /// For a shared keyring, all desktop/CLI writers in other processes must also honor the
     /// per-user `account-keyring.lock`; the credential-store interface has no cross-process CAS.
     pub fn update_product_session(&self, expected_scope: &AuthenticatedHostScope, token: &Secret) -> Result<(), CredentialError> {
-        if token.is_empty() || has_control(token.expose_secret()) {
+        if !valid_stored_secret(token.expose_secret()) {
             return Err(unavailable());
         }
         let generation = self.authority_generation();
@@ -878,7 +886,7 @@ impl CredentialSession {
     /// Persist a completed WorkOS provider login. Old authority (product and provider) is deleted
     /// first; this never activates an Intcad product session and never persists a refresh token.
     pub fn complete_provider_login(&self, provider_account: &str, access_token: &str) -> Result<ProviderLogin, CredentialError> {
-        if !safe_token(provider_account, MAX_ACCOUNT_BYTES) || access_token.is_empty() || has_control(access_token) {
+        if !safe_token(provider_account, MAX_ACCOUNT_BYTES) || !valid_stored_secret(access_token) {
             return Err(unavailable());
         }
         // A sign-out or account switch advances the epoch and sets the barrier before any store
@@ -949,15 +957,11 @@ impl CredentialSession {
         generation: u64,
         current: &dyn Fn() -> bool,
     ) -> Result<StagedLogin, CredentialError> {
-        if !safe_token(&provider.account_id, MAX_ACCOUNT_BYTES)
-            || provider.access_token.is_empty()
-            || has_control(provider.access_token.expose_secret())
-        {
+        if !safe_token(&provider.account_id, MAX_ACCOUNT_BYTES) || !valid_stored_secret(provider.access_token.expose_secret()) {
             return Err(unavailable());
         }
         let account = product.account_id().to_owned();
-        if !safe_token(&account, MAX_ACCOUNT_BYTES) || product.product_session().is_empty() || has_control(product.product_session().expose_secret())
-        {
+        if !safe_token(&account, MAX_ACCOUNT_BYTES) || !valid_stored_secret(product.product_session().expose_secret()) {
             return Err(unavailable());
         }
         if let Some(expires_at) = product.expires_at_unix_seconds() {
@@ -967,6 +971,17 @@ impl CredentialSession {
             }
         }
 
+        let installation = match installation {
+            Some(installation) => {
+                let id = installation.installation_id().to_owned();
+                let credential = installation.into_credential();
+                if !safe_token(&id, MAX_IDENTIFIER_BYTES) || !valid_stored_secret(credential.expose_secret()) {
+                    return Err(unavailable());
+                }
+                Some((id, credential))
+            }
+            None => None,
+        };
         let generation = u128::from(generation);
         // Attempt counters are local to a session. Independent hosts can stage
         // the same account with the same counter, so mint a fresh owner token.
@@ -974,7 +989,7 @@ impl CredentialSession {
         rustls::crypto::ring::default_provider().secure_random.fill(&mut nonce).map_err(|_| unavailable())?;
         let binding = session_binding_digest(
             &account,
-            installation.as_ref().map_or("", |installation| installation.installation_id()),
+            installation.as_ref().map_or("", |(id, _)| id.as_str()),
             provider.access_token.expose_secret(),
             u128::from_le_bytes(nonce),
         );
@@ -992,9 +1007,7 @@ impl CredentialSession {
             write_binding(&mut state, LOGIN_STAGE_BINDING_KEY, &binding)?;
             write_provider_login(&mut state, &provider.account_id, provider.access_token.expose_secret())?;
             write_product_login(&mut state, &account, product.product_session().expose_secret())?;
-            if let Some(installation) = installation {
-                let id = installation.installation_id().to_owned();
-                let credential = installation.into_credential();
+            if let Some((id, credential)) = installation {
                 // The bootstrap decoder checked this opaque value. Write it under this
                 // transaction's lock; the ordinary handoff rejects all writes while locked.
                 state.store.set(INSTALLATION_CREDENTIAL_KEY, credential.expose_secret()).map_err(|error| store_failure(&mut state, error))?;
@@ -1109,8 +1122,7 @@ impl CredentialSession {
         };
         let product = exchange.exchange(&provider).map_err(product_exchange_error)?;
         let account = product.account_id().to_owned();
-        if !safe_token(&account, MAX_ACCOUNT_BYTES) || product.product_session().is_empty() || has_control(product.product_session().expose_secret())
-        {
+        if !safe_token(&account, MAX_ACCOUNT_BYTES) || !valid_stored_secret(product.product_session().expose_secret()) {
             return Err(unavailable());
         }
         if let Some(expires_at) = product.expires_at_unix_seconds() {
@@ -1351,7 +1363,14 @@ fn clear_product_authority_inner(state: &mut SessionState) -> Result<(), Credent
     for key in LOGIN_STAGE_KEYS {
         state.store.delete(key).map_err(|_| unavailable())?;
     }
-    let tracked = load_index(state)?;
+    // Wiping must never be blocked by a torn or unreadable index. Collect every key named by
+    // any readable, well-formed chunk or legacy value leniently for deletion only; never trust
+    // those values for authority. Keys that can no longer be named stay unreachable: the commit
+    // is revoked and the product session, session binding, account label, installation id and
+    // installation credential are deleted here, so no scope read can resolve a scope digest and
+    // a fresh sign-in obtains a new installation identity.
+    let mut tracked = state.index.clone();
+    tracked.extend(collect_index_keys_for_cleanup(state));
     for key in tracked {
         state.store.delete(&key).map_err(|_| unavailable())?;
     }
@@ -1625,18 +1644,60 @@ fn write_index(state: &mut SessionState) -> Result<(), CredentialError> {
     Ok(())
 }
 
-fn delete_index_storage(state: &mut SessionState) -> Result<(), CredentialError> {
-    let count = match state.store.get(INDEX_HEAD_KEY).map_err(|_| unavailable())? {
-        Some(raw) => parse_index_head(&raw)?.0,
-        None => 0,
-    };
-    for index in 0..count {
-        state.store.delete(&index_chunk_key(index)).map_err(|_| unavailable())?;
+fn cleanup_keys_from_chunk(raw: &str) -> Vec<String> {
+    if raw.is_empty() || raw.len() > MAX_INDEX_CHUNK_BYTES || has_control(raw) || !raw.is_ascii() {
+        return Vec::new();
     }
-    let mut index = count;
+    raw.split(INDEX_SEPARATOR).filter(|key| valid_stored_key(key)).map(str::to_owned).collect()
+}
+
+fn cleanup_keys_from_legacy(raw: &str) -> Vec<String> {
+    if raw.len() > MAX_LEGACY_INDEX_BYTES {
+        return Vec::new();
+    }
+    raw.split('\n').filter(|line| !line.is_empty() && valid_stored_key(line)).map(str::to_owned).collect()
+}
+
+fn collect_index_keys_for_cleanup(state: &SessionState) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    if let Ok(Some(raw)) = state.store.get(INDEX_KEY) {
+        keys.extend(cleanup_keys_from_legacy(&raw));
+    }
+    let committed = match state.store.get(INDEX_HEAD_KEY) {
+        Ok(Some(raw)) => parse_index_head(&raw).ok().map(|(count, _)| count),
+        _ => None,
+    };
+    let mut index = 0;
+    while index < MAX_INDEX_CHUNKS {
+        let chunk = match state.store.get(&index_chunk_key(index)) {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) if committed.is_some_and(|count| index < count) => {
+                index += 1;
+                continue;
+            }
+            _ => break,
+        };
+        keys.extend(cleanup_keys_from_chunk(&chunk));
+        index += 1;
+    }
+    keys
+}
+
+fn delete_index_storage(state: &mut SessionState) -> Result<(), CredentialError> {
+    let committed = match state.store.get(INDEX_HEAD_KEY) {
+        Ok(Some(raw)) => parse_index_head(&raw).ok().map(|(count, _)| count),
+        _ => None,
+    };
+    let mut index = 0;
     while index < MAX_INDEX_CHUNKS {
         let key = index_chunk_key(index);
-        if state.store.get(&key).map_err(|_| unavailable())?.is_none() {
+        let committed_slot = committed.is_some_and(|count| index < count);
+        let present = match state.store.get(&key) {
+            Ok(Some(_)) => true,
+            Ok(None) => committed_slot,
+            Err(_) => committed_slot,
+        };
+        if !present {
             break;
         }
         state.store.delete(&key).map_err(|_| unavailable())?;
@@ -1648,7 +1709,7 @@ fn delete_index_storage(state: &mut SessionState) -> Result<(), CredentialError>
 }
 
 fn set_secret(state: &mut SessionState, key: &str, secret: &str) -> Result<(), CredentialError> {
-    if state.locked || secret.is_empty() || has_control(secret) {
+    if state.locked || !valid_stored_secret(secret) {
         return Err(unavailable());
     }
     remember_key(state, key)?;
@@ -1915,7 +1976,7 @@ impl CredentialHandoff for CredentialSession {
         if state.locked || state.account.is_none() {
             return Err(handoff_refusal());
         }
-        if !safe_token(installation_id, MAX_IDENTIFIER_BYTES) {
+        if !safe_token(installation_id, MAX_IDENTIFIER_BYTES) || !valid_stored_secret(credential.expose_secret()) {
             return Err(handoff_refusal());
         }
         let persisted = state.store.get(INSTALLATION_ID_KEY).map_err(|_| handoff_refusal())?;
@@ -1957,7 +2018,7 @@ impl CredentialHandoff for CredentialSession {
         if &active_product != expected_product_session {
             return Err(handoff_refusal());
         }
-        if !safe_token(installation_id, MAX_IDENTIFIER_BYTES) {
+        if !safe_token(installation_id, MAX_IDENTIFIER_BYTES) || !valid_stored_secret(credential.expose_secret()) {
             return Err(handoff_refusal());
         }
         if state.installation.is_some() || state.store.get(INSTALLATION_ID_KEY).map_err(|_| handoff_refusal())?.is_some() {
@@ -2415,7 +2476,7 @@ mod tests {
         let still_nameable = still_nameable_keys(&clear_store);
         let mut clearing = CredentialSession::new(Box::new(clear_store.clone()));
         clearing.complete_provider_login("provider_account_two", "provider_access_token_two").unwrap();
-        assert_fixed_cleared(&clear_store);
+        assert_old_authority_cleared(&clear_store);
         for key in &still_nameable {
             assert!(clear_store.value(key).is_none(), "a still-nameable credential remains after clear");
         }
@@ -2428,7 +2489,7 @@ mod tests {
         let still_nameable = still_nameable_keys(&switch_store);
         let mut switching = CredentialSession::new(Box::new(switch_store.clone()));
         switching.switch_account("account_two").unwrap();
-        assert_fixed_cleared(&switch_store);
+        assert_old_authority_cleared(&switch_store);
         for key in &still_nameable {
             assert!(switch_store.value(key).is_none(), "a still-nameable credential remains after account change");
         }
@@ -2449,6 +2510,19 @@ mod tests {
             assert!(add_billed_operation(&mut fresh, index).is_ok(), "fresh operation {index} must persist");
         }
         assert!(fresh.authenticated_scope().is_some());
+    }
+
+    fn assert_old_authority_cleared(store: &BoundedStore) {
+        assert!(store.value(INDEX_KEY).is_none(), "the legacy index value remains");
+        assert!(store.index_keys().is_empty(), "an index entry remains");
+        assert!(store.value(INSTALLATION_ID_KEY).is_none(), "the installation label remains");
+        assert!(store.value(INSTALLATION_CREDENTIAL_KEY).is_none(), "the installation credential remains");
+        assert!(store.value(PRODUCT_SESSION_KEY).is_none(), "the product session remains");
+        assert!(store.value(SESSION_BINDING_KEY).is_none(), "the session binding remains");
+        for key in store.keys() {
+            assert!(!key.starts_with("auth/"), "an auth key remains");
+            assert!(!key.starts_with("install/"), "an installation key remains");
+        }
     }
 
     fn assert_fixed_cleared_allow_new_login(store: &BoundedStore) {
