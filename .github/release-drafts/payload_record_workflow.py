@@ -15,8 +15,9 @@ receipt and native package-input outer upload artifacts must have distinct exact
 live IDs, names and digests.  The ``inputs_windows`` and ``inputs_macos`` pins
 are parsed strictly, checked against their successful jobs, the measured lane
 and binding, and the committed control tool lock; their outer upload artifacts
-are then downloaded, measured and matched member-for-member to the pinned
-member digests before being recorded by digest and upload identity.
+are then downloaded, streamed through the shared per-lane member limits and
+matched member-for-member to the pinned member digests before being recorded
+by digest and upload identity.
 
 The record keeps provenance identity (repository, actor, run, attempt,
 workflow SHA, binding and admission pins) separate from reusable identity
@@ -81,7 +82,6 @@ KIND = "intcad-client-payload-record"
 LANES = ("linux", "msi", "dmg")
 MAX_RECORD_BYTES = 256 * 1024
 MAX_BINARY_BYTES = 2 * 1024 * 1024 * 1024
-MAX_INPUTS_ARTIFACT_BYTES = 1024 * 1024 * 1024
 
 TOKEN_ENV = inputs_workflow.TOKEN_ENV
 CONTROL_ENV = inputs_workflow.CONTROL_ENV
@@ -423,29 +423,15 @@ def _lane_record(lane, lane_input):
     }
 
 
-def _input_member_limits(lane):
-    limits = {}
-    for name in inputs_workflow.member_set(lane):
-        if name.startswith("approval-"):
-            limits[name] = (
-                inputs_workflow.MSI_APPROVAL_BYTES
-                if lane == "msi" else intake.MAX_APPROVAL_BYTES)
-        elif name == inputs_workflow.MANIFEST_MEMBER:
-            limits[name] = native_assemble.MAX_STAGE_MANIFEST_BYTES
-        else:
-            limits[name] = inputs_workflow.EVIDENCE_LIMIT
-    return limits
-
-
-def _verify_input_upload(reader, context, upload, destination, *, now,
-                         min_lifetime):
+def _verify_input_upload(reader, context, upload, destination, *, limit,
+                         now, min_lifetime):
     records = package_inputs._artifact_listing(reader, context["run_id"])
     record = package_inputs._located_artifact(
         records, upload["artifactName"], artifact_id=upload["artifactId"],
         digest=upload["digest"], run_id=context["run_id"],
         workflow_sha=context["workflow_sha"])
     _, actual = package_inputs._download_checked(
-        reader, record, upload["artifactName"], MAX_INPUTS_ARTIFACT_BYTES,
+        reader, record, upload["artifactName"], limit,
         destination, context, now=now, min_lifetime=min_lifetime)
     return package_inputs._artifact_pin(actual)
 
@@ -510,14 +496,15 @@ def _load_input_pins(raw_text, context, tools_lock, lane, lane_input, *,
              f"trusted {lane} inputs pins differ from the measured payload "
              "or receipt")
     actual = _verify_input_upload(
-        reader, context, upload, destination, now=now,
+        reader, context, upload, destination,
+        limit=inputs_workflow.upload_limit(lane), now=now,
         min_lifetime=min_lifetime)
-    limits = _input_member_limits(lane)
+    limits = inputs_workflow.member_limits(lane)
     _require(type(document["members"]) is dict
              and set(document["members"]) == set(limits),
              f"trusted {lane} inputs members differ from their pins")
-    members = intake._read_zip_entries(destination, limits)
-    measured = {name: intake._sha(data) for name, data in members.items()}
+    measured = intake._measure_zip_entries(
+        destination, limits, label=f"trusted {lane} inputs outer archive")
     _require(measured == document["members"],
              f"trusted {lane} inputs outer members differ from their pins")
     return raw, document, actual

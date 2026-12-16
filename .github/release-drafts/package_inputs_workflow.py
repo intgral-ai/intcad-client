@@ -202,6 +202,38 @@ def member_set(lane):
     return {MANIFEST_MEMBER}
 
 
+def member_limits(lane):
+    """Return the exact size limit of each inner member for one lane.
+
+    This is the single source for the producer's copies and publish validation
+    and for downstream consumers such as ``payload_record``.  Approval-archive
+    ZIPs carry the complete native approval tree (up to the native payload ZIP
+    limit for MSI and the Linux transport limit for Linux); the inner
+    ``approval.json``, DMG manifest and evidence documents keep their own
+    unchanged limits.
+    """
+    _require(lane in LANES, "invalid package input lane")
+    limits = {}
+    for name in member_set(lane):
+        if name.startswith("approval-"):
+            limits[name] = (
+                native_workflow.ZIP_LIMIT if lane == "msi"
+                else intake.MAX_APPROVAL_ARCHIVE_BYTES)
+        elif name == AUXILIARY_MEMBER:
+            limits[name] = intake.MAX_AUXILIARY_ARCHIVE_BYTES
+        elif name == MANIFEST_MEMBER:
+            limits[name] = package_assemble_native.MAX_STAGE_MANIFEST_BYTES
+        else:
+            limits[name] = EVIDENCE_LIMIT
+    return limits
+
+
+def upload_limit(lane):
+    """Return the outer upload bound derived from the lane member limits."""
+    limits = member_limits(lane)
+    return sum(limits.values()) + 1024 * 1024
+
+
 def _lane(environ):
     lane = environ.get(LANE_ENV)
     _require(lane in LANES, "invalid package input lane")
@@ -439,14 +471,17 @@ def _artifact_pins(lane_input, agent):
 
 def _format_record(publisher, kind, artifacts, *, approval_limit):
     member = approval_member(kind)
+    limits = None if kind == "flatpak" else member_limits(
+        "msi" if kind == "msi" else "linux")
     if hasattr(artifacts, "kit_archive"):
-        archive, archive_expected, archive_limit = (
-            artifacts.kit_archive, artifacts.kit_archive_sha256,
-            intake.MAX_APPROVAL_ARCHIVE_BYTES)
+        archive, archive_expected = (
+            artifacts.kit_archive, artifacts.kit_archive_sha256)
     else:
-        archive, archive_expected, archive_limit = (
-            artifacts.archive, artifacts.archive_sha256,
-            native_workflow.ZIP_LIMIT)
+        archive, archive_expected = (
+            artifacts.archive, artifacts.archive_sha256)
+    archive_limit = (
+        limits[member] if limits is not None
+        else intake.MAX_APPROVAL_ARCHIVE_BYTES)
     _, archive_digest = publisher.add_file(
         member, archive, expected=archive_expected,
         limit=archive_limit, label=f"{kind} approval archive")
@@ -464,7 +499,9 @@ def _format_record(publisher, kind, artifacts, *, approval_limit):
         path = artifacts.evidence[key]
         evidence_key = evidence_member(kind, key)
         _, digest = publisher.add_file(
-            evidence_key, path, limit=EVIDENCE_LIMIT,
+            evidence_key, path,
+            limit=(limits[evidence_key] if limits is not None
+                   else EVIDENCE_LIMIT),
             label=f"{kind} evidence {key}")
         record["evidence"][key] = {"member": evidence_key, "sha256": digest}
         if kind in ("tar", "deb", "rpm", "appimage"):
@@ -473,7 +510,9 @@ def _format_record(publisher, kind, artifacts, *, approval_limit):
     if hasattr(artifacts, "inventory"):
         inventory_key = inventory_member(kind)
         _, digest = publisher.add_file(
-            inventory_key, artifacts.inventory, limit=EVIDENCE_LIMIT,
+            inventory_key, artifacts.inventory,
+            limit=(limits[inventory_key] if limits is not None
+                   else EVIDENCE_LIMIT),
             label=f"{kind} inventory")
         record["inventory"] = {"member": inventory_key, "sha256": digest}
     return record
@@ -506,7 +545,7 @@ def _assemble_linux(lane_input, agent, tools_lock, candidate, root,
     _, auxiliary_digest = publisher.add_file(
         AUXILIARY_MEMBER, staged.auxiliary_archive,
         expected=staged.auxiliary_archive_sha256,
-        limit=intake.MAX_AUXILIARY_ARCHIVE_BYTES,
+        limit=member_limits("linux")[AUXILIARY_MEMBER],
         label="Linux shared auxiliary archive")
     formats = {}
     for kind in LINUX_FORMATS:
@@ -549,14 +588,13 @@ def _assemble_dmg(lane_input, agent, tools_lock, candidate, root, publisher):
     _require(not (dmg_root / "kit").exists()
              and not (dmg_root / "tools").exists(),
              "DMG staging acquired Apple tools")
+    manifest_limit = member_limits("dmg")[MANIFEST_MEMBER]
     size, digest = publisher.add_file(
         MANIFEST_MEMBER, staged.manifest,
         expected=staged.manifest_sha256,
-        limit=package_assemble_native.MAX_STAGE_MANIFEST_BYTES,
-        label="DMG stage manifest")
+        limit=manifest_limit, label="DMG stage manifest")
     raw = intake._read_regular(
-        publisher.path / MANIFEST_MEMBER,
-        package_assemble_native.MAX_STAGE_MANIFEST_BYTES,
+        publisher.path / MANIFEST_MEMBER, manifest_limit,
         "DMG stage manifest")
     document = intake._json(raw, "DMG stage manifest")
     _require(type(document) is dict and document.get("format") == "dmg"
@@ -807,18 +845,21 @@ def _validate_publish(handoff, publish):
              "package input handoff members differ from the lane allowlist")
     _require({path.name for path in entries} == expected_members,
              "package input publish members differ from the lane allowlist")
+    limits = member_limits(lane)
     for path in entries:
         info = path.lstat()
         _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
                  "package input publish member is not a regular file")
         size, digest = intake._hash_path(path)
+        _require(size <= limits[path.name],
+                 "package input publish member exceeds its size limit")
         _require(digest == handoff["members"][path.name],
                  "package input publish member differs from its pin")
     for kind, record in handoff["formats"].items():
         if lane == "dmg":
             raw = intake._read_regular(
                 publish / record["manifestMember"],
-                package_assemble_native.MAX_STAGE_MANIFEST_BYTES,
+                limits[record["manifestMember"]],
                 "DMG stage manifest")
             _require(len(raw) == record["manifestBytes"]
                      and intake._sha(raw) == record["manifestSha256"],

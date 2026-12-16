@@ -15,11 +15,13 @@ import io
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import unittest
+import warnings
 from unittest.mock import patch
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
 if SCRIPTS not in sys.path:
@@ -34,6 +36,8 @@ import linux_build_payload_github as transport  # noqa: E402
 import linux_tarball_workflow as intake  # noqa: E402
 import package_assemble  # noqa: E402
 import package_assemble_native as native_assemble  # noqa: E402
+import native_package_workflow as native_workflow  # noqa: E402
+import package_assemble_fanout as fanout  # noqa: E402
 import package_inputs  # noqa: E402
 import package_inputs_workflow as inputs_workflow  # noqa: E402
 import payload_record_workflow as module  # noqa: E402
@@ -182,6 +186,29 @@ class PayloadRecordFixture(PackageInputsWorkflowFixture):
         pin_env.update(changes)
         pin_env.pop(module.TOKEN_ENV, None)
         return pin_env
+
+    def outer_members(self, lane):
+        artifact_name = inputs_workflow.ARTIFACT_NAMES[lane]
+        with ZipFile(io.BytesIO(self.blobs[artifact_name])) as archive:
+            return {name: archive.read(name)
+                    for name in archive.namelist()}
+
+    def make_outer(self, members, *, compression=ZIP_DEFLATED):
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w", compression=compression) as archive:
+            for name in sorted(members):
+                archive.writestr(name, members[name])
+        return buffer.getvalue()
+
+    def install_input_pins(self, lane, pins, outer):
+        artifact_name = inputs_workflow.ARTIFACT_NAMES[lane]
+        record = self.records[artifact_name]
+        document = copy.deepcopy(pins)
+        document["upload"]["digest"] = sha(outer)
+        text = json.dumps(document, sort_keys=True, separators=(",", ":"))
+        self.replace(artifact_name, record["id"], outer)
+        self._native_input_pins[lane] = (text, document)
+        return document
 
     def refusal(self):
         return self.assertRaises(package_inputs.Refused)
@@ -804,6 +831,174 @@ class RefusalRecordTests(PayloadRecordFixture):
                 mutate(changed)
                 with self.refusal():
                     module._validate_record(changed)
+
+    def test_large_msi_approval_member_above_16mib_is_accepted(self):
+        artifact_name = inputs_workflow.ARTIFACT_NAMES["msi"]
+        pins_text, pins = self._native_input_pins["msi"]
+        original_record = copy.deepcopy(self.records[artifact_name])
+        original_blob = self.blobs[artifact_name]
+        try:
+            members = self.outer_members("msi")
+            with ZipFile(io.BytesIO(members["approval-msi.zip"])) as archive:
+                approval = {name: archive.read(name)
+                            for name in archive.namelist()}
+            approval["files/mastra-agent/node.exe"] = (
+                b"\0" * (17 * 1024 * 1024))
+            buffer = io.BytesIO()
+            with ZipFile(buffer, "w", compression=ZIP_STORED) as archive:
+                for name in sorted(approval):
+                    archive.writestr(name, approval[name])
+            large = buffer.getvalue()
+            self.assertGreater(len(large), inputs_workflow.MSI_APPROVAL_BYTES)
+            self.assertGreater(len(large), 16 * 1024 * 1024)
+            members["approval-msi.zip"] = large
+            outer = self.make_outer(members)
+            document = copy.deepcopy(pins)
+            document["members"]["approval-msi.zip"] = sha(large)
+            document["formats"]["msi"]["approvalArchiveSha256"] = sha(large)
+            # Persist pins with updated upload digest after building the outer.
+            document["upload"]["digest"] = sha(outer)
+            text = json.dumps(
+                document, sort_keys=True, separators=(",", ":"))
+            self.replace(artifact_name, original_record["id"], outer)
+            self._native_input_pins["msi"] = (text, document)
+            record, env, outputs, _ = self.assemble_record()
+            self.assertEqual(record["packageInputs"]["msi"]["upload"]["digest"],
+                             sha(outer))
+        finally:
+            self.records[artifact_name] = copy.deepcopy(original_record)
+            self.blobs[artifact_name] = original_blob
+            self._native_input_pins["msi"] = (pins_text, pins)
+
+    def test_shared_member_limits_are_single_source_and_bounded_streaming(self):
+        # Shared limits match the producer's archive/evidence/manifest limits.
+        self.assertEqual(
+            inputs_workflow.member_limits("msi")["approval-msi.zip"],
+            native_workflow.ZIP_LIMIT)
+        self.assertGreater(
+            inputs_workflow.member_limits("msi")["approval-msi.zip"],
+            inputs_workflow.MSI_APPROVAL_BYTES)
+        self.assertEqual(
+            inputs_workflow.member_limits("linux")["approval-tar.zip"],
+            intake.MAX_APPROVAL_ARCHIVE_BYTES)
+        self.assertEqual(
+            inputs_workflow.member_limits("linux")["approval-arch.zip"],
+            intake.MAX_APPROVAL_ARCHIVE_BYTES)
+        self.assertEqual(
+            inputs_workflow.member_limits("linux")["auxiliary.zip"],
+            intake.MAX_AUXILIARY_ARCHIVE_BYTES)
+        self.assertEqual(
+            inputs_workflow.member_limits("dmg")["stage-manifest.json"],
+            native_assemble.MAX_STAGE_MANIFEST_BYTES)
+        self.assertEqual(inputs_workflow.MSI_APPROVAL_BYTES,
+                         16 * 1024 * 1024)
+        self.assertEqual(intake.MAX_APPROVAL_BYTES, 16 * 1024 * 1024)
+        self.assertEqual(fanout.MAX_APPROVAL_BYTES, 64 * 1024)
+        self.assertEqual(inputs_workflow.EVIDENCE_LIMIT, 64 * 1024 * 1024)
+        for lane in ("linux", "msi", "dmg"):
+            limits = inputs_workflow.member_limits(lane)
+            self.assertEqual(set(limits), inputs_workflow.member_set(lane))
+            self.assertEqual(
+                inputs_workflow.upload_limit(lane),
+                sum(limits.values()) + 1024 * 1024)
+            self.assertGreaterEqual(
+                inputs_workflow.upload_limit(lane),
+                max(limits.values()))
+        # The producer copies members through the same shared limits.
+        env, _, _ = self.make_env("msi")
+        real = inputs_workflow.member_limits
+
+        def tight(lane):
+            limits = dict(real(lane))
+            if lane == "msi":
+                limits["approval-msi.zip"] = 1
+            return limits
+
+        with patch.object(inputs_workflow, "member_limits", side_effect=tight):
+            with self.refusal():
+                self.assemble("msi", env=env)
+
+    def test_outer_member_over_limit_declared_mismatch_and_duplicates_refused(self):
+        artifact_name = inputs_workflow.ARTIFACT_NAMES["dmg"]
+        pins_text, pins = self._native_input_pins["dmg"]
+        original_record = copy.deepcopy(self.records[artifact_name])
+        original_blob = self.blobs[artifact_name]
+
+        def restore():
+            self.records[artifact_name] = copy.deepcopy(original_record)
+            self.blobs[artifact_name] = original_blob
+            self._native_input_pins["dmg"] = (pins_text, pins)
+
+        def run_refused():
+            env, _, output = self.record_env()
+            with self.refusal():
+                module.assemble_from_environment(
+                    env, reader=FakeReader(self.routes()), now=NOW)
+            self.assertNotIn("publish", read_outputs(output))
+
+        try:
+            # Member just over the shared DMG manifest limit.
+            too_big = b"\0" * (
+                inputs_workflow.member_limits("dmg")["stage-manifest.json"] + 1)
+            members = self.outer_members("dmg")
+            members["stage-manifest.json"] = too_big
+            outer = self.make_outer(members)
+            doc = copy.deepcopy(pins)
+            doc["members"]["stage-manifest.json"] = sha(too_big)
+            doc["formats"]["dmg"]["manifestSha256"] = sha(too_big)
+            doc["formats"]["dmg"]["manifestBytes"] = len(too_big)
+            doc["upload"]["digest"] = sha(outer)
+            text = json.dumps(doc, sort_keys=True, separators=(",", ":"))
+            self.replace(artifact_name, original_record["id"], outer)
+            self._native_input_pins["dmg"] = (text, doc)
+            run_refused()
+            restore()
+
+            # Declared uncompressed size in the ZIP headers differs from the
+            # actual streamed member bytes (one byte smaller).
+            content = b"manifest-bytes"
+            raw_outer = self.make_outer({"stage-manifest.json": content})
+            changed = bytearray(raw_outer)
+            local = changed.find(b"PK\x03\x04")
+            central = changed.find(b"PK\x01\x02")
+            declared = struct.unpack_from("<I", changed, local + 22)[0]
+            self.assertEqual(declared, len(content))
+            struct.pack_into("<I", changed, local + 22, declared - 1)
+            self.assertEqual(
+                struct.unpack_from("<I", changed, central + 24)[0], declared)
+            struct.pack_into("<I", changed, central + 24, declared - 1)
+            bad_declared = bytes(changed)
+            doc = copy.deepcopy(pins)
+            doc["members"]["stage-manifest.json"] = sha(content)
+            doc["formats"]["dmg"]["manifestSha256"] = sha(content)
+            doc["formats"]["dmg"]["manifestBytes"] = len(content)
+            doc["upload"]["digest"] = sha(bad_declared)
+            text = json.dumps(doc, sort_keys=True, separators=(",", ":"))
+            self.replace(artifact_name, original_record["id"], bad_declared)
+            self._native_input_pins["dmg"] = (text, doc)
+            run_refused()
+            restore()
+
+            # Duplicate member names in the outer archive.
+            buffer = io.BytesIO()
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
+                    archive.writestr("stage-manifest.json", content)
+                    archive.writestr("stage-manifest.json", content)
+            duplicate = buffer.getvalue()
+            doc = copy.deepcopy(pins)
+            doc["members"]["stage-manifest.json"] = sha(content)
+            doc["formats"]["dmg"]["manifestSha256"] = sha(content)
+            doc["formats"]["dmg"]["manifestBytes"] = len(content)
+            doc["upload"]["digest"] = sha(duplicate)
+            text = json.dumps(doc, sort_keys=True, separators=(",", ":"))
+            self.replace(artifact_name, original_record["id"], duplicate)
+            self._native_input_pins["dmg"] = (text, doc)
+            run_refused()
+            restore()
+        finally:
+            restore()
 
     def test_pins_step_requires_exact_member_and_upload_identity(self):
         record, env, outputs, root = self.assemble_record()
