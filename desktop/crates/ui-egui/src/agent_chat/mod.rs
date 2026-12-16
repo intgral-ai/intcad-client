@@ -336,6 +336,8 @@ pub enum Item {
         id: u64,
         title: String,
         tool: String,
+        /// The full method and path, shown only under the card's expandable details.
+        details: Option<String>,
         allow_always: bool,
         answer: Option<bool>,
     },
@@ -870,6 +872,11 @@ impl AgentChat {
         let id = self.next_file_id();
         self.loading.push(Loading { id, name: name.clone(), what: Reading::Import(rx) });
         name
+    }
+
+    /// Whether the open session was offered the Work Items catalog (the packaged lane's own tools).
+    pub(crate) fn work_tools_offered(&self) -> bool {
+        self.backend.as_ref().and_then(|b| b.offered_work_tools()) == Some(true)
     }
 
     pub fn state(&self) -> State {
@@ -3173,7 +3180,32 @@ fn plain_permission_title(app: &SolveApp, title: &str) -> String {
     use crate::work_items_session::dispatch;
     let command = title.strip_prefix("intcad-app_").and_then(dispatch::command_of_agent_tool)
         .or_else(|| dispatch::tool_label(title).map(|_| title));
-    command.map_or_else(|| title.to_owned(), |command| dispatch::approval_title(app, command))
+    if let Some(command) = command {
+        return dispatch::approval_title(app, command);
+    }
+    plain_intcad_tool_title(title).unwrap_or_else(|| title.to_owned())
+}
+
+/// An Intcad-owned tool under its packaged or MCP spelling, in the plain words tool cards show:
+/// `intcad-app_set_parameter` reads "Intcad app set parameter".
+#[cfg(not(target_arch = "wasm32"))]
+fn plain_intcad_tool_title(title: &str) -> Option<String> {
+    let tool = if let Some(rest) = title.strip_prefix("intcad-app_") {
+        rest
+    } else if let Some(rest) = title.strip_prefix("mcp__") {
+        let (server, tool) = rest.split_once("__")?;
+        let server = server.to_ascii_lowercase();
+        if !(server == acp::BRIDGE_NAME || server.contains("intcad") || server.contains("solidcraft")) {
+            return None;
+        }
+        tool
+    } else {
+        return None;
+    };
+    if tool.is_empty() || tool.starts_with('_') {
+        return None;
+    }
+    Some(format!("Intcad app {}", tool.replace('_', " ")))
 }
 
 /// The browser has no native dispatch; the agent's title is shown as it came.
@@ -4177,10 +4209,11 @@ fn pump_tools(app: &mut SolveApp) {
                     ));
                     crate::work_items_session::dispatch::approval_title(app, &tool)
                 } else { title };
+                let details = if project_command.is_some() { None } else { gate::details(&req.method, &req.params) };
                 let chat = &mut app.agent_chat;
                 chat.next_approval += 1;
                 let id = chat.next_approval;
-                chat.push(Item::Approval { id, title, tool, allow_always: project_command.is_none(), answer: None });
+                chat.push(Item::Approval { id, title, tool, details, allow_always: project_command.is_none(), answer: None });
                 chat.held.push(Held { id, req, since: crate::now_ms() });
             }
             gate::Verdict::Refuse(e) => {
@@ -5038,7 +5071,7 @@ pub fn status(app: &SolveApp) -> Value {
             Item::Permission { title, options, answer, .. } => {
                 json!({"permission": title, "index": index, "options": options.iter().map(|o| json!({"id": o.id, "name": o.name, "kind": o.kind})).collect::<Vec<_>>(), "answer": answer.as_ref().map(Phrase::words)})
             }
-            Item::Approval { id, title, answer, .. } => json!({"approval": title, "id": id, "answer": answer}),
+            Item::Approval { id, title, details, answer, .. } => json!({"approval": title, "details": details, "id": id, "answer": answer}),
             Item::Changes { steps, undone, .. } => json!({"changes": steps, "undone": undone}),
             Item::Notice { text, error } => json!({"notice": text.reading(), "error": error}),
             Item::Problem { kind, name, .. } => json!({"notice": kind.words(name), "error": true}),

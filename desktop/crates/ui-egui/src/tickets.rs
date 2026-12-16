@@ -2267,10 +2267,19 @@ fn bound_work_items_goal(app: &mut SolveApp) -> Option<String> {
     let key = item.key.as_deref().unwrap_or_default();
     let title = cut(&item.title, TITLE_CHARS);
     let named = if key.is_empty() { format!("\"{title}\"") } else { format!("{key} \"{title}\"") };
-    Some(format!(
+    let line = format!(
         "Work Items goal in hand: {named}, and the id the Work Items tools take is {goal}; it is this chat's bound goal."
-    ))
+    );
+    // Only a session offered the Work Items catalog gets the lane's own rules: the controlled
+    // design reads are refused there and the app measures through the Work Items gate.
+    let offered = app.agent_chat.work_tools_offered();
+    Some(if offered { format!("{line} {WORK_ITEMS_MEASURED_CHAIN}") } else { line })
 }
+
+/// Model-only guidance for a goal-bound packaged Assistant session offered the Work Items catalog:
+/// the controlled design reads are refused on this lane, and the app measures through the gate.
+#[cfg(not(target_arch = "wasm32"))]
+const WORK_ITEMS_MEASURED_CHAIN: &str = "Work Items turn: `intcad-app_measure`, `intcad-app_inspect_design` and `expect` on `intcad-app_execute`/`intcad-app_batch` are not available here — do not call or retry them. Read sizes with `intcad-app_execute` `parameters.list` and change geometry with `intcad-app_set_parameter` (or `parameters.change` / timeline edits) in your own contribution copy. After editing: `work_item_save`, then `work_item_integrate` for the ticket and `work_item_integrate_publish`, then `work_item_integrate` for the goal; `work_item_gate` returns the app-measured values for each requirement. Iterate until the gate passes. You cannot confirm requirements, accept or deliver: when the gate passes, tell the person the goal is ready for review.";
 
 /// [`note`] for these tickets and goals, seen by the Assistant `by`.
 #[cfg(not(target_arch = "wasm32"))]

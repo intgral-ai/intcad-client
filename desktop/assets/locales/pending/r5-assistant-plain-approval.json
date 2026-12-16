@@ -1,0 +1,8 @@
+{
+  "en": {
+    "ui.agent_chat_approval_file": "Allow the agent to save {file}?"
+  },
+  "zh": {
+    "ui.agent_chat_approval_file": "允许智能体保存 {file} 吗？"
+  }
+}

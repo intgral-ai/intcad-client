@@ -34,7 +34,10 @@ pub enum Verdict {
 
 /// Methods the bridged MCP server uses; nothing else (clicks, preferences, quitting, the chat
 /// itself) is the agent's.
-const METHODS: &[&str] = &["engine.commands", "document.inspect", "engine.execute", "engine.batch", "ui.view", "ui.render", "ui.screenshot"];
+const METHODS: &[&str] = &[
+    "engine.commands", "document.inspect", "engine.execute", "engine.batch", "ui.view", "ui.render", "ui.screenshot",
+    "control.running", "control.pending",
+];
 
 /// Parameter names that hold a file or folder and nothing else.
 const FILE_KEYS: &[&str] = &["file", "files", "dir", "folder", "out", "output", "filename", "target_path"];
@@ -240,7 +243,7 @@ pub fn request(method: &str, params: &Value, undo_left: usize) -> Verdict {
         // A picture saved to a file names it.
         "ui.screenshot" | "ui.render" => match names_a_file("ui.render.export", params) {
             Some(_) if is_scratch(params) => Verdict::Run { change: false },
-            Some(p) => Verdict::Ask(format!("{method}: {p}")),
+            Some(p) => Verdict::Ask(crate::i18n::format("ui.agent_chat_approval_file", &[("file", file_name(&p))])),
             None => Verdict::Run { change: false },
         },
         _ => Verdict::Run { change: false },
@@ -274,21 +277,56 @@ pub fn describe(method: &str, params: &Value) -> String {
     }
 }
 
+/// The full method and path of an approval card's request, for its expandable details only.
+pub fn details(method: &str, params: &Value) -> Option<String> {
+    match method {
+        "ui.screenshot" | "ui.render" => params.get("path").and_then(Value::as_str).map(|p| format!("{method}: {p}")),
+        _ => None,
+    }
+}
+
+/// A path's parts with either separator, without the Windows verbatim prefix (`\\?\`).
+fn path_parts(text: &str) -> Vec<String> {
+    let text = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else {
+        text.strip_prefix(r"\\?\").unwrap_or(text).to_string()
+    };
+    text.replace('\\', "/").split('/').filter(|p| !p.is_empty()).map(str::to_string).collect()
+}
+
+fn windows_path(text: &str) -> bool {
+    text.starts_with(r"\\") || text.as_bytes().get(1) == Some(&b':')
+}
+
+fn same_part(a: &str, b: &str, windows: bool) -> bool {
+    if windows { a.eq_ignore_ascii_case(b) } else { a == b }
+}
+
+/// The file name alone, with either separator, for a plain approval sentence.
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).find(|p| !p.is_empty()).unwrap_or(path)
+}
+
 /// The MCP server saves the pictures it hands back in its own scratch folder, inside its
-/// `allow_paths`; those need no question.
+/// `allow_paths`; those need no question. Both sides are compared without the Windows verbatim
+/// prefix and with either separator, so a plain `C:\…` path matches its canonical `\\?\C:\…` root.
 fn is_scratch(params: &Value) -> bool {
     let Some(path) = params.get("path").and_then(Value::as_str) else { return false };
-    let path = std::path::Path::new(path);
-    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+    let parts = path_parts(path);
+    if parts.iter().any(|p| p == "..") {
         return false;
     }
-    let ok = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    let ok = parts.last().and_then(|f| f.rsplit_once('.')).is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("png"));
     ok && params.get("allow_paths").and_then(Value::as_array).is_some_and(|roots| {
-        roots
-            .iter()
-            .filter_map(Value::as_str)
-            .map(std::path::Path::new)
-            .any(|r| r.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("solidcraft-mcp-")) && path.starts_with(r))
+        roots.iter().filter_map(Value::as_str).any(|root| {
+            let root_parts = path_parts(root);
+            let named = root_parts.last().is_some_and(|n| n.starts_with("solidcraft-mcp-"));
+            let windows = windows_path(path) || windows_path(root);
+            named
+                && root_parts.len() < parts.len()
+                && root_parts.iter().zip(&parts).all(|(a, b)| same_part(a, b, windows))
+        })
     })
 }
 

@@ -3537,6 +3537,10 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
             DESIGN_WATCH.publish(&app.session.document_id, revision);
             ok(json!({"document_id": app.session.document_id, "revision": revision}))
         }
+        // Free helper reads the tools layer makes: this window runs its queued requests one at
+        // a time, so none is left running behind a helper answered here.
+        "control.running" => ok(json!({"running": []})),
+        "control.pending" => ok(json!({"pending": null})),
         "ui.messages" => ok(crate::messages::control(app, p)),
         "ui.inspect" => ok(json!({
             "assistant": crate::agent_chat::inspect(app),

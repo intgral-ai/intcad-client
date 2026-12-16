@@ -2152,11 +2152,16 @@ fn conversation(app: &mut SolveApp, ui: &mut egui::Ui) {
                     }
                 });
             }
-            Item::Approval { id, title, tool, allow_always, answer: given } => {
+            Item::Approval { id, title, tool, details, allow_always, answer: given } => {
                 ui_kit::assistant_approval(ui, tr("ui.agent_chat_approval"), |ui| {
                     ui_kit::assistant_tool_detail(ui, |ui| {
-                        super::markdown_view::selectable(ui, egui::Label::new(RichText::new(title).monospace().size(t.font_caption)).wrap());
+                        super::markdown_view::selectable(ui, egui::Label::new(RichText::new(title).size(t.font_caption)).wrap());
                     });
+                    if let Some(details) = details {
+                        egui::CollapsingHeader::new(tr("ui.ai_tool_details")).id_salt(("approval_details", id)).show(ui, |ui| {
+                            super::markdown_view::selectable(ui, egui::Label::new(RichText::new(details).monospace().size(t.font_caption)).wrap());
+                        });
+                    }
                     match given {
                         Some(true) => {
                             ui.label(RichText::new(tr("ui.agent_chat_allowed")).color(t.text_dim));
