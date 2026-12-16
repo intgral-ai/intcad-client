@@ -543,8 +543,26 @@ def load_inputs(
     return result
 
 
-def export_candidate(repository: Path, release: ReleaseInputs,
-                     destination: Path) -> Path:
+def _candidate_binding(release):
+    """Return the admitted binding of a ReleaseInputs or verified lane context."""
+    if type(release) is ReleaseInputs:
+        binding = release.binding
+    elif type(release) is SharedInputs:
+        binding = release.binding
+    elif type(release) in (LinuxInputs, NativeInputs):
+        shared = release.shared
+        intake._require(type(shared) is SharedInputs, "invalid release inputs")
+        binding = shared.binding
+    else:
+        raise Refused("invalid release inputs")
+    intake._require(type(binding) is dict, "invalid release inputs")
+    return binding
+
+
+def export_candidate(repository: Path,
+                      release: ReleaseInputs | SharedInputs | LinuxInputs
+                      | NativeInputs,
+                      destination: Path) -> Path:
     """Materialise the admitted commit's tree into a new, empty directory.
 
     Objects, not the working tree or ``git archive``, are the source: the
@@ -552,15 +570,18 @@ def export_candidate(repository: Path, release: ReleaseInputs,
     and only regular blobs are written (symlinks, gitlinks, devices and unsafe
     paths are refused) with modes 0644/0755. The exported inventory is re-hashed
     against the tree listing and ``desktop/Cargo.lock`` must equal the binding.
-    This does not build, qualify or accept the candidate.
+    ``release`` may be the waiting-run ``ReleaseInputs`` or a same-run verified
+    ``SharedInputs``, ``LinuxInputs`` or ``NativeInputs``; the admitted binding
+    checks are the same. This does not build, qualify or accept the candidate.
     """
     _require_posix()
-    intake._require(type(release) is ReleaseInputs, "invalid release inputs")
+    binding = _candidate_binding(release)
     intake._require(isinstance(repository, Path) and repository.is_absolute()
                     and repository.is_dir(),
                     "candidate repository is missing")
-    binding = release.binding
-    revision = binding["sourceRevision"]
+    revision = binding.get("sourceRevision")
+    intake._require(intake._matches(intake.COMMIT, revision),
+                    "invalid admitted source revision")
     with tempfile.TemporaryDirectory(prefix="intcad-export-git-") as home:
         resolved = _git_text(
             repository, "candidate commit", home, "rev-parse", "--verify",
@@ -596,7 +617,9 @@ class CandidateTree:
     blobs: Mapping[str, tuple[str, str]]
 
 
-def read_candidate(source: Path, release: ReleaseInputs) -> CandidateTree:
+def read_candidate(source: Path,
+                   release: ReleaseInputs | SharedInputs | LinuxInputs
+                   | NativeInputs) -> CandidateTree:
     """Re-hash an exported tree and require the admitted Git tree identity.
 
     Every file below ``source`` is read and hashed as a Git blob, the Git tree
@@ -607,12 +630,14 @@ def read_candidate(source: Path, release: ReleaseInputs) -> CandidateTree:
     0644 and 0755 and empty directories, none of which an export holds, are
     refused. ``blobs`` maps every path to its Git mode and blob id;
     ``read_candidate_file`` uses it to verify a file again when it is read.
+    ``release`` may be ``ReleaseInputs`` or a same-run verified ``SharedInputs``,
+    ``LinuxInputs`` or ``NativeInputs``; the admitted tree check is unchanged.
     """
     _require_posix()
-    intake._require(type(release) is ReleaseInputs, "invalid release inputs")
+    binding = _candidate_binding(release)
     intake._require(isinstance(source, Path) and source.is_absolute(),
                     "candidate source tree must be absolute")
-    admitted = release.binding.get("sourceTree")
+    admitted = binding.get("sourceTree")
     intake._require(intake._matches(intake.COMMIT, admitted),
                     "invalid admitted source tree")
     blobs = {}
