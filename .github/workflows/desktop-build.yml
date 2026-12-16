@@ -23,6 +23,18 @@ on:
       run_attempt:
         description: Producer run attempt from the Jammy build job
         value: ${{ jobs.build.outputs.run_attempt }}
+      release_manifest_artifact_id:
+        description: Staged release manifest artifact ID
+        value: ${{ jobs.release_stage.outputs.artifact_id }}
+      release_manifest_archive_sha256:
+        description: Normalized SHA-256 of the staged release manifest archive
+        value: ${{ jobs.release_stage.outputs.archive_sha256 }}
+      release_manifest_sha256:
+        description: SHA-256 of the staged release manifest
+        value: ${{ jobs.release_stage.outputs.manifest_sha256 }}
+      release_source_revision:
+        description: Admitted Client source commit of the release
+        value: ${{ jobs.release_admission.outputs.source_revision }}
 
 permissions:
   contents: read

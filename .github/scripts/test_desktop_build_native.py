@@ -226,11 +226,26 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             "        value: ${{ jobs.build.outputs.run_id }}\n"
             "      run_attempt:\n"
             "        description: Producer run attempt from the Jammy build job\n"
-            "        value: ${{ jobs.build.outputs.run_attempt }}\n",
+            "        value: ${{ jobs.build.outputs.run_attempt }}\n"
+            "      release_manifest_artifact_id:\n"
+            "        description: Staged release manifest artifact ID\n"
+            "        value: ${{ jobs.release_stage.outputs.artifact_id }}\n"
+            "      release_manifest_archive_sha256:\n"
+            "        description: Normalized SHA-256 of the staged release manifest archive\n"
+            "        value: ${{ jobs.release_stage.outputs.archive_sha256 }}\n"
+            "      release_manifest_sha256:\n"
+            "        description: SHA-256 of the staged release manifest\n"
+            "        value: ${{ jobs.release_stage.outputs.manifest_sha256 }}\n"
+            "      release_source_revision:\n"
+            "        description: Admitted Client source commit of the release\n"
+            "        value: ${{ jobs.release_admission.outputs.source_revision }}\n",
         )
         self.assertEqual(
             re.findall(r"^      ([a-z0-9_]+):$", block, flags=re.M),
-            ["artifact_id", "archive_sha256", "receipt_artifact_id", "run_id", "run_attempt"],
+            ["artifact_id", "archive_sha256", "receipt_artifact_id", "run_id",
+             "run_attempt", "release_manifest_artifact_id",
+             "release_manifest_archive_sha256", "release_manifest_sha256",
+             "release_source_revision"],
         )
         self.assertNotIn("inputs:", top)
 

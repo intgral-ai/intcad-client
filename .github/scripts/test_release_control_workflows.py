@@ -102,11 +102,12 @@ class RepositoryTests(unittest.TestCase):
         }))
         self.assertLessEqual(rules.signing_jobs(self.docs), rules.SIGNING_JOBS)
 
-    def test_desktop_build_and_caller_read_only_the_admitted_platform_secret(self):
+    def test_release_jobs_read_only_the_allowed_credentials(self):
         rules.check_secret_reads(self.docs)
         reads = rules.secret_reads(self.docs)
         build = "workflows/desktop-build.yml"
         caller = "workflows/desktop-release.yml"
+        publish = "workflows/release-publish.yml"
         self.assertEqual(
             reads[build, "release_admission"],
             {"secrets.PLATFORM_EVIDENCE_TOKEN"})
@@ -114,11 +115,20 @@ class RepositoryTests(unittest.TestCase):
             reads[caller, "qualify"],
             {"secrets.PLATFORM_EVIDENCE_TOKEN"})
         self.assertEqual(
-            {name for name, _ in reads if name in (build, caller)},
-            {build, caller})
+            reads[caller, "publish_preflight"],
+            {"secrets.RELEASE_APP_PRIVATE_KEY"})
+        self.assertEqual(
+            reads[publish, "publish"], {
+                "secrets.MINISIGN_SECRET_KEY",
+                "secrets.MINISIGN_PASSWORD",
+                "secrets.RELEASE_APP_PRIVATE_KEY",
+            })
+        self.assertEqual(
+            {name for name, _ in reads if name in (build, caller, publish)},
+            {build, caller, publish})
         self.assertEqual(rules.unclassified_secret_reads(self.docs), set())
-        self.assertNotIn("secrets[", self.texts[build])
-        self.assertNotIn("secrets[", self.texts[caller])
+        for name in (build, caller, publish):
+            self.assertNotIn("secrets[", self.texts[name])
 
 
 class SigningRuleTests(unittest.TestCase):

@@ -1,9 +1,9 @@
 # Manual, protected, same-revision release qualification caller.
 #
 # This file is the only registered entry root for the release admission. It
-# adds no dispatch inputs, package lane, environment or
-# secret inheritance: it only reuses the reviewed desktop build at this same
-# revision and forwards the one read-only Platform evidence credential.
+# runs the read-only publication preflight before the build, reuses the
+# reviewed desktop build at this same revision for qualification and staging,
+# and calls the reusable publisher only for the first protected attempt.
 name: Protected Client release qualification
 
 on:
@@ -13,8 +13,53 @@ permissions:
   contents: read
 
 jobs:
+  publish_preflight:
+    name: Check the distribution repository is ready for publication
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    env:
+      INTCAD_RELEASE_PUBLISH_CONTROL: ${{ github.workspace }}/control
+    outputs:
+      passed: ${{ steps.preflight.outputs.passed }}
+      version: ${{ steps.preflight.outputs.version }}
+      latest_release_tag: ${{ steps.preflight.outputs.latest_release_tag }}
+      immutable_releases: ${{ steps.preflight.outputs.immutable_releases }}
+    steps:
+      - name: Check out the trusted workflow revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: control
+          persist-credentials: false
+      - name: Create a read-only publisher App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: intgral-ai
+          repositories: intcad-releases
+          permission-contents: read
+          permission-administration: read
+      - name: Verify the publication preflight
+        id: preflight
+        env:
+          INTCAD_RELEASE_PUBLISH_TOKEN: ${{ steps.app.outputs.token }}
+        run: python3 -B control/.github/release-drafts/release_publish.py preflight
+
   qualify:
     name: Qualify the pinned Client with the protected desktop build
+    needs: publish_preflight
     if: >-
       github.event_name == 'workflow_dispatch' &&
       github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
@@ -33,3 +78,33 @@ jobs:
     uses: ./.github/workflows/desktop-build.yml
     secrets:
       PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}
+
+  publish:
+    name: Publish the verified release to intcad-releases
+    needs: [qualify, publish_preflight]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'workflow_dispatch' &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      needs.publish_preflight.result == 'success' &&
+      needs.publish_preflight.outputs.passed == 'true' &&
+      needs.publish_preflight.outputs.version != '' &&
+      needs.qualify.result == 'success' &&
+      needs.qualify.outputs.release_source_revision != '' &&
+      needs.qualify.outputs.release_manifest_artifact_id != '' &&
+      needs.qualify.outputs.release_manifest_archive_sha256 != '' &&
+      needs.qualify.outputs.release_manifest_sha256 != ''
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/release-publish.yml
+    with:
+      version: ${{ needs.publish_preflight.outputs.version }}
+      source_revision: ${{ needs.qualify.outputs.release_source_revision }}
+      manifest_artifact_id: ${{ needs.qualify.outputs.release_manifest_artifact_id }}
+      manifest_archive_sha256: ${{ needs.qualify.outputs.release_manifest_archive_sha256 }}
+      manifest_sha256: ${{ needs.qualify.outputs.release_manifest_sha256 }}

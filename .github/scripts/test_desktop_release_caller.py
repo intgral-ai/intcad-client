@@ -237,29 +237,55 @@ class ProtectedReleaseCallerTests(unittest.TestCase):
                 self.assertNotIn(forbidden, self.top)
         self.assertNotIn("inputs:", self.top)
         self.assertNotIn("${{ inputs.", self.text)
-        self.assertNotIn("with:", self.text)
+        self.assertNotIn("with:", self.jobs["qualify"])
 
-    def test_caller_makes_one_same_revision_local_call(self):
+    def test_caller_makes_same_revision_calls_and_pinned_preflight(self):
         uses = re.findall(r"^\s+uses: (.+)$", self.text, flags=re.M)
-        self.assertEqual(uses, ["./.github/workflows/desktop-build.yml"])
-        self.assertNotIn("steps:", self.jobs["qualify"])
-        self.assertNotIn("runs-on:", self.jobs["qualify"])
+        self.assertEqual(uses, [
+            "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+            "actions/create-github-app-token@"
+            "f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
+            "./.github/workflows/desktop-build.yml",
+            "./.github/workflows/release-publish.yml",
+        ])
+        for job in ("qualify", "publish"):
+            with self.subTest(job=job):
+                self.assertNotIn("steps:", self.jobs[job])
+                self.assertNotIn("runs-on:", self.jobs[job])
+        self.assertIn("uses: ./.github/workflows/desktop-build.yml",
+                      self.jobs["qualify"])
+        self.assertIn("uses: ./.github/workflows/release-publish.yml",
+                      self.jobs["publish"])
+        self.assertIn("needs: publish_preflight", self.jobs["qualify"])
 
-    def test_caller_passes_only_one_named_secret_without_inheritance(self):
+    def test_caller_passes_only_named_secrets_without_inheritance(self):
         secrets = re.findall(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)", self.text)
-        self.assertEqual(secrets, ["PLATFORM_EVIDENCE_TOKEN"])
+        self.assertEqual(
+            secrets, ["RELEASE_APP_PRIVATE_KEY", "PLATFORM_EVIDENCE_TOKEN"])
         self.assertIn(
             "    secrets:\n"
             "      PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}\n",
             self.jobs["qualify"],
         )
+        self.assertIn(
+            "          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}\n",
+            self.jobs["publish_preflight"],
+        )
+        self.assertNotIn("    secrets:", self.jobs["publish"])
         self.assertNotIn("secrets: inherit", self.text)
         self.assertIsNone(re.search(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_", self.text))
 
-    def test_only_step_free_caller_can_delegate_oidc(self):
+    def test_only_qualify_delegates_oidc_and_all_jobs_are_read_only(self):
         self.assertIn("permissions:\n  contents: read\n", self.top)
         self.assertIn("permissions:\n      actions: read\n      contents: read\n      id-token: write\n", self.jobs["qualify"])
-        self.assertEqual(self.text.count("actions: read"), 1)
+        for job in ("publish_preflight", "publish"):
+            self.assertIn(
+                "    permissions:\n      actions: read\n      contents: read\n",
+                self.jobs[job],
+            )
+        self.assertNotIn("id-token:", self.jobs["publish_preflight"])
+        self.assertNotIn("id-token:", self.jobs["publish"])
+        self.assertEqual(self.text.count("actions: read"), 3)
         self.assertEqual(self.text.count("id-token:"), 1)
         self.assertNotIn("environment:", self.text)
         self.assertIsNone(re.search(
