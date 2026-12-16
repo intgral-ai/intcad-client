@@ -135,7 +135,10 @@ def rehearsal_lane_from_environ(environ):
     path = environ.get("GITHUB_EVENT_PATH")
     _require(type(path) is str and os.path.isabs(path), "missing event path")
     try:
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        # O_BINARY: the MSI lane reads this on Windows, whose C runtime would
+        # otherwise translate the bytes read.
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                             | getattr(os, "O_BINARY", 0))
         with os.fdopen(descriptor, "rb") as stream:
             raw = stream.read(MAX_EVENT_BYTES + 1)
     except OSError:

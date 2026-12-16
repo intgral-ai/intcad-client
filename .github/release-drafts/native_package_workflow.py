@@ -498,33 +498,35 @@ def _finish_dmg_stage(env, work, binding, approval, root, kit, approval_sha):
                        approval["kit"]["hdiutil"]["sha256"], package)
     with _regular(package) as disk:
         size, digest = _measure(disk, byte_limit=ZIP_LIMIT)
-    readback_record = _write_record(work / "dmg-readback.json", {
-        "schemaVersion": 1,
-        "kind": "intcad-client-rehearsal-dmg-record",
-        "purpose": binding.get("purpose", "release"),
-        "version": binding["version"],
-        "buildInfo": "PASS",
-        "tools": {
-            "hdiutil": dict(approval["kit"]["hdiutil"]),
-            "codesign": dict(approval["kit"]["codesign"]),
-        },
-        "sealing": {
-            "signed": signed["signed"],
-            "added": sorted(signed["added"]),
-        },
-        "readback": {
-            "sealedFiles": len(sealed),
-            "sealedInventorySha256": intake._sha(record.read_bytes()),
-            "packageSha256": digest,
-            "packageBytes": size,
-            "mountedReadback": "PASS",
-        },
-    })
-    intake._write_output(env, {
+    outputs = {
         "package": str(package), "name": name, "bytes": size,
         "sha256": digest, "sealed_inventory": str(record),
-        "sealed_inventory_sha256": intake._sha(record.read_bytes()),
-        "readback_record": str(readback_record)})
+        "sealed_inventory_sha256": intake._sha(record.read_bytes())}
+    if _rehearsal_binding(binding):
+        outputs["readback_record"] = str(_write_record(
+            work / "dmg-readback.json", {
+                "schemaVersion": 1,
+                "kind": "intcad-client-rehearsal-dmg-record",
+                "purpose": "rehearsal",
+                "version": binding["version"],
+                "buildInfo": "PASS",
+                "tools": {
+                    "hdiutil": dict(approval["kit"]["hdiutil"]),
+                    "codesign": dict(approval["kit"]["codesign"]),
+                },
+                "sealing": {
+                    "signed": signed["signed"],
+                    "added": sorted(signed["added"]),
+                },
+                "readback": {
+                    "sealedFiles": len(sealed),
+                    "sealedInventorySha256": intake._sha(record.read_bytes()),
+                    "packageSha256": digest,
+                    "packageBytes": size,
+                    "mountedReadback": "PASS",
+                },
+            }))
+    intake._write_output(env, outputs)
 
 
 def _stage_prepared_dmg(env, work, context):
@@ -593,6 +595,18 @@ def _stage_prepared_dmg(env, work, context):
                       env["NATIVE_APPROVAL_SHA256"])
 
 
+def _rehearsal_binding(binding):
+    """Report whether an already validated binding is a rehearsal binding.
+
+    The lane writes its readback record for rehearsal evidence only under a
+    rehearsal binding; a release run writes no extra file.
+    """
+    try:
+        return rehearsal.binding_purpose(binding) == rehearsal.PURPOSE_REHEARSAL
+    except ValueError as error:
+        raise Refused(str(error)) from None
+
+
 def _write_record(path, document):
     raw = (json.dumps(document, sort_keys=True, separators=(",", ":"))
            + "\n").encode("utf-8")
@@ -643,29 +657,31 @@ def stage(kind, env, work, context):
                        stats=stats)
     with _regular(package) as disk:
         size, digest = _measure(disk, byte_limit=ZIP_LIMIT)
-    readback_record = _write_record(work / "msi-readback.json", {
-        "schemaVersion": 1,
-        "kind": "intcad-client-rehearsal-msi-record",
-        "purpose": binding.get("purpose", "release"),
-        "version": binding["version"],
-        "buildInfo": "PASS",
-        "staticCrt": "PASS",
-        "wix": {
-            "fileCount": len(approval["files"]),
-            "fileIdCount": len(approval["fileIds"]),
-            "decompileBytes": stats.get("decompileBytes"),
-            "decompileCapBytes": 16 * 1024 * 1024,
-        },
-        "readback": {
-            "tables": "PASS",
-            "cabinet": "PASS",
-            "packageSha256": digest,
-            "packageBytes": size,
-        },
-    })
-    intake._write_output(env, {"package": str(package), "name": name, "bytes": size,
-                               "sha256": digest,
-                               "readback_record": str(readback_record)})
+    outputs = {"package": str(package), "name": name, "bytes": size,
+               "sha256": digest}
+    if _rehearsal_binding(binding):
+        outputs["readback_record"] = str(_write_record(
+            work / "msi-readback.json", {
+                "schemaVersion": 1,
+                "kind": "intcad-client-rehearsal-msi-record",
+                "purpose": "rehearsal",
+                "version": binding["version"],
+                "buildInfo": "PASS",
+                "staticCrt": "PASS",
+                "wix": {
+                    "fileCount": len(approval["files"]),
+                    "fileIdCount": len(approval["fileIds"]),
+                    "decompileBytes": stats.get("decompileBytes"),
+                    "decompileCapBytes": 16 * 1024 * 1024,
+                },
+                "readback": {
+                    "tables": "PASS",
+                    "cabinet": "PASS",
+                    "packageSha256": digest,
+                    "packageBytes": size,
+                },
+            }))
+    intake._write_output(env, outputs)
 
 
 def readback(kind, env, work, context, *, token=None):

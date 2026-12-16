@@ -10,6 +10,7 @@ table, cabinet, identity and member readback) and the DMG sealing and
 ``wix.exe``, ``hdiutil`` and ``codesign``. No MSI or DMG is built here.
 """
 
+import contextlib
 import dataclasses
 import difflib
 import hashlib
@@ -29,6 +30,7 @@ from xml.sax.saxutils import quoteattr
 from zipfile import ZipFile
 
 import agent_inputs
+import linux_tarball_workflow as intake
 import native_package_readback as native
 import native_package_workflow as workflow
 import package_assemble as assemble_module
@@ -913,6 +915,80 @@ class DmgTests(NativeCase):
         path = self.agent_roots["dmg"] / name
         path.write_bytes(raw)
         path.chmod(mode)
+
+
+@contextlib.contextmanager
+def without_fchmod():
+    """Model a Windows interpreter, where ``os.fchmod`` does not exist."""
+    saved = os.fchmod
+    del os.fchmod
+    try:
+        yield
+    finally:
+        os.fchmod = saved
+
+
+def simulated_dmg_tools():
+    """Stand-ins for ``codesign`` and ``hdiutil``; no Apple program runs."""
+    codesign, created = CodesignStandIn(), {}
+
+    def run(argv, *, work):
+        argv = [str(part) for part in argv]
+        if Path(argv[0]).name == "codesign":
+            return codesign(argv, work=work)
+        if argv[1] == "create":
+            created["source"] = Path(argv[argv.index("-srcfolder") + 1])
+            Path(argv[-1]).write_bytes(b"fixture image")
+        elif argv[1] == "attach":
+            shutil.copytree(created["source"], argv[argv.index("-mountpoint") + 1],
+                            dirs_exist_ok=True)
+
+    return run
+
+
+class NativeRecordPortabilityTests(NativeCase):
+    """The MSI lane runs on windows-2025: no POSIX-only call on its path."""
+
+    def test_private_write_is_exclusive_and_needs_no_fchmod(self):
+        path = self.root / "private-record.json"
+        with without_fchmod():
+            self.assertFalse(hasattr(os, "fchmod"))
+            intake._write_private(path, b'{"record":1}\n')
+            with self.assertRaises(FileExistsError):
+                intake._write_private(path, b"replaced\n")
+            link = self.root / "private-link.json"
+            link.symlink_to(self.root / "elsewhere.json")
+            with self.assertRaises(FileExistsError):
+                intake._write_private(link, b"through a link\n")
+            self.assertFalse((self.root / "elsewhere.json").exists())
+        self.assertEqual(path.read_bytes(), b'{"record":1}\n')
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        # On POSIX the owner-only mode is still enforced with fchmod.
+        calls = []
+        real = os.fchmod
+        with patch.object(os, "fchmod", side_effect=lambda fd, mode: (
+                calls.append(mode), real(fd, mode))):
+            intake._write_private(self.root / "posix-record.json", b"x\n")
+        self.assertEqual(calls, [0o600])
+
+    def test_native_record_writer_needs_no_fchmod(self):
+        with without_fchmod():
+            path = workflow._write_record(self.root / "msi-readback.json",
+                                          {"schemaVersion": 1})
+        self.assertEqual(path.read_bytes(), b'{"schemaVersion":1}\n')
+
+    def test_release_stage_writes_no_rehearsal_record_and_needs_no_fchmod(self):
+        for kind in ("msi", "dmg"):
+            with self.subTest(kind=kind):
+                artifacts = self.native(kind)
+                with without_fchmod():
+                    work, outputs = self.lane_stage(
+                        artifacts, run_dmg=simulated_dmg_tools())
+                self.assertEqual(outputs["name"],
+                                 f"intcad-99.0.0-{workflow.LANES[kind][1]}.{kind}")
+                self.assertNotIn("readback_record", outputs)
+                self.assertFalse((work / f"{kind}-readback.json").exists())
+                self.assertEqual(sorted(path.name for path in work.glob("*-readback.json")), [])
 
 
 class NativeDeterminismTests(NativeCase):

@@ -351,9 +351,25 @@ def _json(raw, label):
 
 
 def _write_private(path, raw):
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    os.fchmod(descriptor, 0o600)
-    with os.fdopen(descriptor, "wb") as output:
+    """Create ``path`` exclusively and write ``raw`` to it, owner-only on POSIX.
+
+    ``O_CREAT | O_EXCL`` refuses an existing file or link at ``path`` on every
+    platform. POSIX runners set the owner-only mode again with ``fchmod``
+    against the umask. The MSI lane runs on Windows, where ``os.fchmod`` may
+    not exist and POSIX mode bits do not apply, so it is not called there;
+    ``O_BINARY`` keeps Windows from translating the bytes written.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    descriptor = os.open(path, flags, 0o600)
+    try:
+        fchmod = getattr(os, "fchmod", None)
+        if os.name == "posix" and fchmod is not None:
+            fchmod(descriptor, 0o600)
+        output = os.fdopen(descriptor, "wb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    with output:
         output.write(raw)
         output.flush()
         os.fsync(output.fileno())
