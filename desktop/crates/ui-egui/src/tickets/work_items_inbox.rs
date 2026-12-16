@@ -20,6 +20,9 @@ pub struct InboxSnapshot {
     pub human_controls_ready: bool,
     /// A recorded choice's continuation did not start; the bound goal offers to continue.
     pub continuation_stalled: bool,
+    /// The Assistant's chat turn, the same state its header shows; a goal's `session` says
+    /// whether it belongs to that goal.
+    pub assistant_turn: AssistantTurn,
     pub loaded: bool,
     pub unknown: bool,
     pub refreshing: bool,
@@ -30,6 +33,18 @@ pub struct InboxSnapshot {
     pub last_response: Option<ResponseOutcome>,
     pub words: BTreeMap<&'static str, String>,
     pub designs: Vec<DesignChoice>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AssistantTurn {
+    /// No turn runs: the conversation is at rest until the person writes again.
+    #[default]
+    Idle,
+    /// A turn runs, including a hand-off's wait for its first turn.
+    Running,
+    /// The agent asked the person to allow a step, so the turn waits for them.
+    WaitingForPerson,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -415,6 +430,17 @@ pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
     app.tickets.work_items_inbox.requested = true;
     let state = &app.tickets.work_items_inbox;
     let mut snapshot = state.snapshot.clone();
+    // The chat's own turn, as its header reads it: an approval prompt waits for the person even
+    // while the agent's state is busy, and a hand-off's wait for its first turn is already running.
+    snapshot.assistant_turn = if app.agent_chat.waiting() > 0 {
+        AssistantTurn::WaitingForPerson
+    } else if app.agent_chat.goal_handoff.is_some()
+        || matches!(app.agent_chat.state(), crate::agent_chat::State::Busy | crate::agent_chat::State::Starting)
+    {
+        AssistantTurn::Running
+    } else {
+        AssistantTurn::Idle
+    };
     snapshot.human_controls_ready = state.scope.as_ref().is_some_and(|scope| scope.live.copy().is_some());
     snapshot.continuation_stalled = state.continuation_stalled;
     snapshot.words = request_words();

@@ -620,7 +620,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const otherGoals = inbox ? items.filter(row => row.kind === 'goal' && !inbox.goals.some(goal => goal.goal === row.id))
     .map(row => ({ id: row.id, title: row.title, fetched: fetched(row) })) : [];
   const stalled = !!inbox?.continuationStalled && flowGoal?.session != null;
-  const next = flowGoal && goalNextStep(flowGoal, flowRequest, words, stalled);
+  const next = flowGoal && goalNextStep(flowGoal, flowRequest, words, stalled, inbox?.assistantTurn);
   // A stopped handoff that still has a request keeps a way to finish it, after Cancel or a reopen.
   const pendingHandoff = pendingDefinition ?? null;
   const pendingRecorded = pendingHandoff && view.definitionReceipt?.status === 'partial'
@@ -694,6 +694,12 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         </div>
         {next.second && reviewBlocked}
       </>;
+      // While the bound turn runs, the detail keeps the gate's review as the same secondary
+      // action the card offers, so a gate-ready goal never loses its acceptance entry.
+      case 'progress': return next.second ? <>
+        <div className="mt-2 flex flex-wrap gap-2">{reviewEntry('ghost')}</div>
+        {reviewBlocked}
+      </> : null;
       case 'continue': return canWrite && <Button size="sm" variant="primary" disabled={owned || goalBlocks}
         onClick={() => post({ type: 'ticket_work_items_continue_goal', context, goal: flowGoal.goal })}>{next.action}</Button>;
       default: return null;
@@ -954,7 +960,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             {detail.probeError && !detail.error && <ErrorNotice error={detail.probeError} words={words} context={context} />}
             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
             {flowGoal && <WorkItemsGoalFlow goal={flowGoal} request={flowRequest} words={words} language={language}
-              nextAction={goalAction()} stalled={stalled} />}
+              nextAction={goalAction()} stalled={stalled} turn={inbox?.assistantTurn} />}
             {flowGoal && inbox && <WorkItemsRequestCards inbox={inbox} goal={flowGoal} context={context} />}
             {goalReadOnly && !flowGoal && !detail.error && <p role="status">{fetched(detail) ? words.workItemsGoalFetched : words.workItemsGoalProblem}</p>}
             {!goalReadOnly && <Manual className="space-y-3">
