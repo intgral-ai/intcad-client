@@ -3765,7 +3765,7 @@ pub fn test_packaged_cad_tool(
     std::thread::spawn(move || {
         let check: intcad_entitlement::BridgeScopeCheck = Box::new(move || Some(scope.clone()));
         let pin = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(document.clone()))));
-        let (result, _, _) = host_bridge::serve_acp_cad(
+        let (result, _) = host_bridge::serve_acp_cad(
             tools, Some(check), ready, expected, account, expected_account, active, document, pin, working_dir, locale, name, arguments,
         );
         let answer = match result {

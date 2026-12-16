@@ -305,10 +305,14 @@ impl ChatBackend {
                     && let Ok(answer) = solidcraft_mcp::decode_guarded_reply(&value)
                     && self.acp_document.as_ref().is_some_and(|stamp| stamp.document_id == answer.document_stamp.document_id)
                 {
+                    let pre = self.acp_document.clone();
                     self.acp_document = Some(answer.document_stamp.clone());
-                    // The agent's own call moved the design: its turn pin follows what it built.
+                    // The turn pin moves only when this command actually ran on it, to the
+                    // revision the command left: a command stamped with a person's newer design
+                    // (or refused) never becomes what the agent is judged to have seen.
                     if let Some(pin) = self.turn_pin.as_ref()
                         && let Ok(mut pin) = pin.lock()
+                        && pre.as_ref().is_some_and(|pre| pin.as_ref() == Some(pre))
                     {
                         *pin = Some(answer.document_stamp);
                     }
@@ -542,7 +546,7 @@ pub(crate) fn serve_acp_cad(
     locale: crate::i18n::Locale,
     name: String,
     arguments: Value,
-) -> (Result<Value, String>, bool, Option<DocumentStamp>) {
+) -> (Result<Value, String>, bool) {
     let free = solidcraft_mcp::tool_is_free(&name);
     let provenance = check.and_then(|check| check()).filter(AuthenticatedHostScope::is_provable)
         .map(|scope| HostProvenance::new_in(scope, locale));
@@ -571,16 +575,15 @@ pub(crate) fn serve_acp_cad(
         .ok_or_else(|| "The desktop CAD worker did not answer".to_string())
     {
         Ok(reply) => reply,
-        Err(error) => return (Err(error), !free, None),
+        Err(error) => return (Err(error), !free),
     };
-    let pin_end = turn_pin.as_ref().and_then(|slot| slot.lock().ok().and_then(|stamp| stamp.clone()));
     if let Some(result) = reply.get_mut("result") {
         let result = result.take();
         let effect = !free && !proven_no_design_effect(&result);
-        return (Ok(result), effect, pin_end);
+        return (Ok(result), effect);
     }
     let error = reply.pointer("/error/message").and_then(Value::as_str).unwrap_or("The desktop CAD worker refused the request").to_string();
-    (Err(error), !free, pin_end)
+    (Err(error), !free)
 }
 
 /// The desktop CAD worker's backend for one tool call, bound to `stamp`, as [`serve_acp_cad`]
