@@ -427,6 +427,7 @@ def stage_dmg(lane, agent, tools, work, *, source):
     stage = root / "stage"
     files, origins = _stage("dmg", plan, stage, agent_build.root, payload,
                             payload_sha256, pins)
+    _lane(native.verify_installer_tree, stage, files)
     _lane(native.require_macho, stage, native.seal_targets(files))
     base._check_stage_build_info(context, "dmg", stage)
     raw = base._encode(_stage_manifest_document(
@@ -469,6 +470,7 @@ def assemble_dmg(manifest, lane, agent, tools, work, *, source, opener=None,
     stage = root / "stage"
     files, origins = _stage("dmg", plan, stage, agent_build.root, payload,
                             payload_sha256, pins)
+    _lane(native.verify_installer_tree, stage, files)
     _lane(native.require_macho, stage, native.seal_targets(files))
     base._check_stage_build_info(context, "dmg", stage)
     expected = base._encode(_stage_manifest_document(

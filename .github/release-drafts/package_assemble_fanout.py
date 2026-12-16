@@ -495,7 +495,7 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
     """
     intake._require(kind in KIT, f"unknown package kind {kind!r}")
     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
-    base._arguments(release, agent, work, source)
+    same_run = base._arguments(release, agent, work, source)
     intake._require(type(staged) is base.Staged,
                     "a fan-out lane needs the staged tree its tarball was made from")
     intake._require(type(tarball) is Tarball,
@@ -506,6 +506,8 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
     agent_build, pins = base._prepare_agent(
         agent, context, lane="linux", local_reference=local_reference)
     binding = context.binding
+    if not same_run:
+        _require_runtime_check(kind, False, staged, tools, runtime_check)
     candidate = package_inputs.read_candidate(source, release)
     rows = base._agent(agent_build, local_reference)
     version = binding["version"]
@@ -513,13 +515,6 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
     intake._require(version == producer.payload.PRODUCT_VERSION,
                     "release version is not the build policy's product version, "
                     "whose tarball the fan-out lanes look for")
-    intake._require(
-        runtime_check is None or (
-            kind == "flatpak" and type(runtime_check) is RuntimeCheck
-            and runtime_check.subject == "staged-tree"
-            and runtime_check.staged_identity == staged.identity
-            and runtime_check.runtime_commit == FLATPAK_RUNTIME_COMMITS["runtime"]),
-        "runtime check is not of this staged tree in the pinned runtime")
     if kind == "flatpak":
         intake._require(git_tree is not None,
                         "the Flatpak needs the Git tree built in the pinned Sdk")
@@ -535,6 +530,8 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
         staged, base._identity(context, agent_build, rows, candidate,
                                local_reference, pins=pins, facts=facts))
     base._check_stage_build_info(context, "linux", staged.stage)
+    if same_run:
+        _require_runtime_check(kind, True, staged, tools, runtime_check)
     files = dict(staged.files)
     _verify_tarball(tarball, f"intcad-{version}-linux-x86_64", files)
 
@@ -633,6 +630,61 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
         evidence=MappingProxyType(paths), tarball=tarball,
         files=MappingProxyType(files), file_count=len(files),
         total_bytes=sum(row["size"] for row in files.values()))
+
+
+def _require_runtime_check(kind, same_run, staged, tools, runtime_check):
+    """Require the Flatpak runtime evidence; same-run needs a full match."""
+    if not same_run:
+        # Old rehearsal/lane compatibility: a record is optional, but if
+        # supplied it must already be for this staged tree and pinned runtime.
+        intake._require(
+            runtime_check is None or (
+                kind == "flatpak" and type(runtime_check) is RuntimeCheck
+                and runtime_check.subject == "staged-tree"
+                and runtime_check.staged_identity == staged.identity
+                and runtime_check.runtime_commit == FLATPAK_RUNTIME_COMMITS["runtime"]),
+            "runtime check is not of this staged tree in the pinned runtime")
+        return
+    if kind != "flatpak":
+        intake._require(runtime_check is None,
+                        "only the Flatpak lane takes a runtime check")
+        return
+    intake._require(
+        type(runtime_check) is RuntimeCheck
+        and runtime_check.subject == "staged-tree"
+        and runtime_check.bundle_sha256 is None
+        and runtime_check.staged_identity == staged.identity
+        and runtime_check.runtime_commit == FLATPAK_RUNTIME_COMMITS["runtime"],
+        "runtime check is not a verified staged-tree record of this tree in "
+        "the pinned runtime")
+    locked = tools.tool("flatpak").executable_sha256
+    intake._require(
+        intake._matches(intake.SHA, runtime_check.flatpak_sha256)
+        and runtime_check.flatpak_sha256 == locked,
+        "runtime check does not name the locked flatpak program")
+    agent = staged.stage / base.AGENT.rstrip("/")
+    addons = sum(
+        1 for name in staged.files
+        if name.startswith(base.AGENT + "node_modules/") and name.endswith(".node"))
+    intake._require(
+        addons > 0 and type(runtime_check.native_addons) is int
+        and runtime_check.native_addons == addons,
+        "runtime check native add-on count differs from the staged tree inventory")
+    try:
+        with producer._regular(agent / "agent.json") as stream:
+            raw = stream.read(1024 * 1024)
+        manifest = json.loads(raw)
+    except (OSError, ValueError, producer.Refused):
+        raise Refused("runtime check cannot read the staged agent manifest") from None
+    intake._require(
+        intake._sha(raw) == staged.files[base.AGENT + "agent.json"]["sha256"]
+        and type(manifest) is dict and type(manifest.get("node")) is str
+        and bool(manifest["node"]),
+        "staged agent manifest differs from its inventory or names no Node",
+    )
+    intake._require(
+        runtime_check.node_version == "v" + manifest["node"],
+        "runtime check Node version differs from the staged agent")
 
 
 def _runtime_checks(record):
