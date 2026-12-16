@@ -22,6 +22,17 @@ MAX_CONTROL_BYTES = 8 * 1024 * 1024
 GIT_TIMEOUT = 30
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+# The Git child gets only the variables it needs to start on each OS. It must
+# not inherit credentials, proxies, hooks or other caller state.
+_GIT_ENVIRONMENT_KEYS = (
+    "PATH",
+    # Git for Windows needs its system directory, command shell and temp dirs.
+    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT",
+    "TEMP", "TMP", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
+    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA",
+    # POSIX tools and locale.
+    "TMPDIR", "LANG", "LC_ALL",
+)
 
 
 class ControlFileError(ValueError):
@@ -34,7 +45,8 @@ def _require(condition, message):
 
 
 def _git_environment(home):
-    environment = dict(os.environ)
+    environment = {key: os.environ[key] for key in _GIT_ENVIRONMENT_KEYS
+                   if key in os.environ}
     environment.update({
         "GIT_NO_REPLACE_OBJECTS": "1",
         "GIT_TERMINAL_PROMPT": "0",

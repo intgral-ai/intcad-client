@@ -470,21 +470,46 @@ def retired_approval_mentions(texts):
             if RETIRED_APPROVAL.search(text) is not None}
 
 
-def _scan_expressions(text, *, name, line):
-    """Return each complete ${{ ... }} body, refusing malformed fragments.
+def _validate_expression_fragment(text, *, name, line):
+    """Validate the string parts of a bare (implicit-if) expression body."""
+    index, length = 0, len(text)
+    while index < length:
+        char = text[index]
+        if char == '"':
+            raise Refused(
+                f"{name}:{line}: double quotes are not valid in GitHub expressions")
+        if char == "'":
+            index += 1
+            while True:
+                if index >= length:
+                    raise Refused(
+                        f"{name}:{line}: unterminated GitHub expression string")
+                if text[index] == '"':
+                    raise Refused(
+                        f"{name}:{line}: double quotes are not valid in GitHub expressions")
+                if text[index] == "'":
+                    if index + 1 < length and text[index + 1] == "'":
+                        index += 2
+                        continue
+                    index += 1
+                    break
+                index += 1
+            continue
+        index += 1
 
-    String literals (GitHub single quotes with '' escapes, and double quotes
-    for the forms this repository writes) are skipped, so ``}}`` or ``${{``
-    inside a string never closes or nests an expression. An unterminated
-    expression or string, a nested open, or an unmatched ``}}`` is refused.
+
+def _scan_expressions(text, *, name, line):
+    """Return each complete ${{ ... }} body, refusing malformed expressions.
+
+    GitHub expressions use single-quoted strings ('' escapes); double quotes
+    are refused. ``}}`` and ``${{`` inside a string never close or nest an
+    expression. An unterminated expression or string and a nested ``${{`` are
+    refused. A stray ``}}`` outside ``${{`` is ordinary text and is allowed.
     """
     bodies = []
     index, length = 0, len(text)
     while index < length:
         start = text.find("${{", index)
-        stray = text.find("}}", index)
-        if stray != -1 and (start == -1 or stray < start):
-            raise Refused(f"{name}:{line}: unmatched }} outside a GitHub expression")
         if start == -1:
             break
         index = start + 3
@@ -492,33 +517,22 @@ def _scan_expressions(text, *, name, line):
         closed = False
         while index < length:
             char = text[index]
+            if char == '"':
+                raise Refused(
+                    f"{name}:{line}: double quotes are not valid in GitHub expressions")
             if char == "'":
                 index += 1
                 while True:
                     if index >= length:
                         raise Refused(
                             f"{name}:{line}: unterminated GitHub expression string")
+                    if text[index] == '"':
+                        raise Refused(
+                            f"{name}:{line}: double quotes are not valid in GitHub expressions")
                     if text[index] == "'":
                         if index + 1 < length and text[index + 1] == "'":
                             index += 2
                             continue
-                        index += 1
-                        break
-                    index += 1
-                continue
-            if char == '"':
-                index += 1
-                while True:
-                    if index >= length:
-                        raise Refused(
-                            f"{name}:{line}: unterminated GitHub expression string")
-                    if text[index] == "\\":
-                        if index + 1 >= length:
-                            raise Refused(
-                                f"{name}:{line}: unterminated GitHub expression string")
-                        index += 2
-                        continue
-                    if text[index] == '"':
                         index += 1
                         break
                     index += 1
@@ -545,6 +559,7 @@ def _expressions(name, node):
     if bodies:
         yield from bodies
     elif node.path and node.path[-1] == "if":
+        _validate_expression_fragment(text, name=name, line=node.line)
         yield text
 
 

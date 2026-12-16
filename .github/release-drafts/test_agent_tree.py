@@ -1284,6 +1284,54 @@ class CommandTests(Case):
             self.assertEqual(self.main(["build", "--platform", "linux-x64"], environ), 1)
         self.assertEqual(output.read_bytes(), b"")
 
+    def test_fetch_removes_token_before_git_and_hands_it_only_to_reader(self):
+        (self.root / "candidate").mkdir(exist_ok=True)
+        token = "virtual-agent-artifact-token"
+        seen_tokens = []
+        git_envs = []
+        real_run = subprocess.run
+
+        class Reader:
+            def __init__(self, value):
+                seen_tokens.append(value)
+
+        def fake_fetch(reader, artifact_id, digest, platform, work, context):
+            self.assertEqual(artifact_id, 5)
+            self.assertEqual(platform, self.platform)
+            return Path(agent_tree.ARCHIVE_NAME), Path(agent_tree.RECORD_NAME)
+
+        def spy(argv, *args, **kwargs):
+            if isinstance(argv, (list, tuple)) and argv and argv[0] == "git":
+                git_envs.append(dict(kwargs.get("env") or {}))
+            return real_run(argv, *args, **kwargs)
+
+        for platform in ("windows-x64", "macos-arm64"):
+            with self.subTest(platform=platform):
+                self.platform = platform
+                seen_tokens.clear()
+                git_envs.clear()
+                environ, _ = self.environment(
+                    INTCAD_AGENT_ARTIFACT_ID="5",
+                    INTCAD_AGENT_ARTIFACT_SHA256=sha(b"artifact"),
+                    INTCAD_AGENT_ARTIFACT_TOKEN=token,
+                    GITHUB_REPOSITORY="intgral-ai/intcad-client",
+                    GITHUB_REPOSITORY_ID="1472230509")
+                with patch.object(agent_tree.native_workflow, "Reader", Reader), \
+                        patch.object(agent_tree, "fetch_handoff",
+                                     side_effect=fake_fetch), \
+                        patch.object(subprocess, "run", side_effect=spy), \
+                        patch.dict(os.environ,
+                                   {"INTCAD_AGENT_ARTIFACT_TOKEN": token}):
+                    self.assertEqual(
+                        self.main(["fetch", "--platform", platform], environ), 0)
+                    self.assertNotIn("INTCAD_AGENT_ARTIFACT_TOKEN", os.environ)
+                self.assertNotIn("INTCAD_AGENT_ARTIFACT_TOKEN", environ)
+                self.assertEqual(seen_tokens, [token])
+                self.assertTrue(git_envs)
+                for git_env in git_envs:
+                    self.assertNotIn("INTCAD_AGENT_ARTIFACT_TOKEN", git_env)
+                    self.assertNotIn(token, git_env.values())
+
     def test_smoke_verifies_the_digests_before_anything_runs(self):
         (self.root / "candidate").mkdir()
         _, handoff = self.pack(self.agent(MACOS, "cmd"), "runner-temp/intcad-agent-handoff")

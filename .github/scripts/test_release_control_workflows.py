@@ -273,7 +273,6 @@ class SecretRuleTests(unittest.TestCase):
             "mixed case": "${{ SeCrEtS.OTHER_TOKEN }}",
             "spaced dot": "${{ SECRETS . OTHER_TOKEN }}",
             "spaced brackets": "${{ secrets [ 'PLATFORM_EVIDENCE_TOKEN' ] }}",
-            "double quoted brackets": '${{ secrets [ "OTHER" ] }}',
             "whole context": "${{ toJSON(secrets) }}",
             "function argument": "${{ format('{0}', secrets) }}",
             "bare context": "${{ secrets }}",
@@ -312,7 +311,6 @@ class SecretRuleTests(unittest.TestCase):
             "unclosed expression": "${{ secrets.OTHER",
             "unclosed single string": "${{ 'unclosed }}",
             "unclosed double string": '${{ "unclosed }}',
-            "unmatched close": "prefix }} ${{ secrets.OTHER }}",
             "nested open": "${{ format(${{ secrets.OTHER) }}",
         }.items():
             with self.subTest(form=label):
@@ -359,13 +357,78 @@ class SecretRuleTests(unittest.TestCase):
         self.assertIn("secrets.JOB", messages[0])
         self.assertIn("<workflow>", messages[0])
 
+    def test_double_quotes_inside_expressions_are_refused(self):
+        for label, value in {
+            "double quoted literal": '${{ "OTHER" }}',
+            "double quoted bracket index": '${{ secrets["OTHER"] }}',
+            "double quote in function": '${{ format("x") }}',
+            "double quote inside single string": "${{ 'a\"b' }}",
+        }.items():
+            with self.subTest(form=label):
+                text = workflow(job(
+                    "runs-on: x\nenv:\n  TOKEN: " + value))
+                for rule in (rules.secret_reads, rules.check_secret_reads):
+                    with self.assertRaises(Refused):
+                        rule(rules.load({self.BUILD: text}))
+        for label, condition in {
+            "implicit if bracket": 'secrets["OTHER"]',
+            "implicit if literal": '"OTHER" == github.ref',
+        }.items():
+            with self.subTest(form=label):
+                text = workflow(job("runs-on: x\nif: " + condition))
+                with self.assertRaises(Refused):
+                    rules.secret_reads(rules.load({self.BUILD: text}))
+
+    def test_yaml_outer_double_quotes_are_not_expression_double_quotes(self):
+        text = workflow(job(
+            "runs-on: x\n"
+            "if: \"${{ github.event_name == 'push' }}\"\n"
+            "env:\n"
+            '  SAFE: "${{ github.sha }}"\n'
+            "steps:\n"
+            "  - run: true"))
+        docs = rules.load({self.BUILD: text})
+        self.assertEqual(rules.secret_reads(docs), {})
+        rules.check_secret_reads(docs)
+        allowed = workflow(job(
+            "runs-on: x\nenv:\n"
+            '  TOKEN: "${{ secrets.PLATFORM_EVIDENCE_TOKEN }}"',
+            name="release_admission"))
+        docs = rules.load({self.BUILD: allowed})
+        rules.check_secret_reads(docs)
+        self.assertEqual(
+            rules.secret_reads(docs),
+            {(self.BUILD, "release_admission"):
+                {"secrets.PLATFORM_EVIDENCE_TOKEN"}})
+
+    def test_stray_closing_braces_outside_expressions_are_allowed(self):
+        text = workflow(job(
+            "runs-on: x\n"
+            "steps:\n"
+            "  - run: echo '}}' && printf '{{}}'\n"
+            "    name: plain }} text\n"))
+        docs = rules.load({self.BUILD: text})
+        self.assertEqual(rules.secret_reads(docs), {})
+        rules.check_secret_reads(docs)
+
+    def test_expression_single_quote_boundaries_are_valid_and_closed(self):
+        for expression in (
+                "${{ '}}' }}",
+                "${{ '${{' }}",
+                "${{ 'it''s }}' }}"):
+            with self.subTest(expression=expression):
+                text = workflow(job(
+                    "runs-on: x\nenv:\n  TOKEN: " + expression))
+                docs = rules.load({self.BUILD: text})
+                self.assertEqual(rules.secret_reads(docs), {})
+                rules.check_secret_reads(docs)
+
     def expected_ref(self, label):
         return {
             "uppercase": {"secrets.PLATFORM_EVIDENCE_TOKEN"},
             "mixed case": {"secrets.OTHER_TOKEN"},
             "spaced dot": {"secrets.OTHER_TOKEN"},
             "spaced brackets": {"secrets.PLATFORM_EVIDENCE_TOKEN"},
-            "double quoted brackets": {"secrets.OTHER"},
             "whole context": {"secrets"},
             "function argument": {"secrets"},
             "bare context": {"secrets"},
