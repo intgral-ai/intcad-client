@@ -654,6 +654,8 @@ pub fn state(app: &mut SolveApp) -> String {
         ("problemRate", "ui.agent_chat_problem_rate"),
         ("problemNetwork", "ui.agent_chat_problem_network"),
         ("problemModel", "ui.agent_chat_problem_model"),
+        // The wait while a goal hand-off prepares the Assistant conversation.
+        ("workItemsHandoffRecording", "ui.work_items_handoff_recording"),
         // The levels of an agent's reasoning effort, by the value it names them with.
         ("effort", "ui.agent_chat_effort"),
         ("effortOff", "ui.agent_chat_effort_off"),
@@ -747,6 +749,9 @@ pub fn state(app: &mut SolveApp) -> String {
     {
         page["workItemsInbox"] = json!(inbox);
         page["ticketActivation"] = json!(crate::tickets::assistant_page_activation(app));
+        // A goal and its Assistant conversation are being prepared: the composer keeps its own
+        // draft and its send controls stay disabled until the hand-off's first turn starts.
+        page["handoffUnderWay"] = json!(crate::tickets::handoff_attempt_alive(app));
     }
     page.to_string()
 }

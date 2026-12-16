@@ -21,7 +21,7 @@ export function GoalHandoffForm({ editor, context, designs, receipt, pending, in
   editor: Extract<DefinitionEditor, { operation: 'create' }>; context: string; designs: WorkItemsDesignChoice[];
   receipt?: WorkItemDefinitionReceipt | null; inbox?: WorkItemsInbox; words: TicketsState['strings'];
   pending?: string | null;
-  openAssistant: (goal: WorkItemsGoalProgress) => void;
+  openAssistant: (goal: WorkItemsGoalProgress, autoOpen?: boolean) => void;
   canWrite: boolean; visible: boolean; onClose: (receipt?: Recorded) => void; onPark: () => void; onLocked: (locked: boolean) => void;
 }) {
   const [description, setDescription] = useState(editor.resume ? editor.resume.description : [editor.title, editor.description].filter(Boolean).join('\n\n'));
@@ -59,7 +59,7 @@ export function GoalHandoffForm({ editor, context, designs, receipt, pending, in
     const goal = inbox?.loaded ? inbox.goals.find(goal => goal.goal === current.item) : undefined;
     if (autoOpen && canWrite && !goal) return;
     acted.current = true;
-    if (autoOpen && canWrite && goal) openAssistant(goal);
+    if (autoOpen && canWrite && goal) openAssistant(goal, true);
     onClose(current);
   }, [saved, current, inbox, canWrite, openAssistant, onClose]);
 

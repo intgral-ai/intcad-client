@@ -98,13 +98,14 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
   contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded,
   notice, additionalNotices, recordedNotice, language, writeRefusals, activation, inbox, canReturnToMain,
-  designs = [], requirementWrite, handoffNotice, pendingDefinition, mainDeliveryTarget }: {
+  designs = [], requirementWrite, handoffNotice, handoffAttempt, pendingDefinition, mainDeliveryTarget }: {
   inbox?: WorkItemsInbox;
   canReturnToMain?: boolean;
   mainDeliveryTarget?: string | null;
   designs?: TicketsState['workItemsDelegationDesigns'];
   requirementWrite?: TicketsState['workItemsRequirementWrite'];
   handoffNotice?: TicketsState['workItemsHandoffNotice'];
+  handoffAttempt?: TicketsState['workItemsHandoffAttempt'];
   pendingDefinition?: TicketsState['workItemsDelegatedDefinitionPending'];
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean; setupError?: WorkItemsError | null;
   readOnly: boolean; readOnlyNotice?: React.ReactNode;
@@ -255,9 +256,12 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   const refreshButton = useRef<HTMLElement>(null);
   const returnFromDefinition = useRef<'create' | 'edit' | 'recorded' | null>(null);
   const canWrite = canComment && !view.definitionAdmissionError;
-  const openAssistant = (goal: WorkItemsGoalProgress) => {
+  const openAssistant = (goal: WorkItemsGoalProgress, autoOpen = false) => {
     if (!canWrite || owned || inbox?.generation == null || !goal.seen) return;
-    ask({ type: 'ticket_work_items_resume_goal', context, generation: inbox.generation, goal: goal.goal, seen: goal.seen });
+    // Only the auto-open that follows this page's own recording receipt names the attempt it
+    // belongs to; a person's Open Assistant carries no attempt id, so a live hand-off refuses it.
+    ask({ type: 'ticket_work_items_resume_goal', context, generation: inbox.generation, goal: goal.goal, seen: goal.seen,
+      ...(autoOpen ? { autoOpen: true, attempt: handoffAttempt ?? undefined } : {}) });
   };
   const continueUndone = () => {
     if (!canWrite || owned || inbox?.generation == null || !flowGoal?.seen || flowGoal.outcome?.kind !== 'undone'
