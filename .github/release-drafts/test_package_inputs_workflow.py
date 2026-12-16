@@ -1057,6 +1057,34 @@ class SharedPinsParserTests(PackageInputsWorkflowFixture):
                 module.parse_input_pins(
                     pins_text, "linux", context, self.tools_lock)
 
+    def test_verify_input_upload_checks_listing_expiry_before_download(self):
+        pins_text, pins, context, wrapped, artifact_id = self._msi_upload()
+        artifact_name = module.ARTIFACT_NAMES["msi"]
+        cases = {
+            "missing": lambda record: record.pop("expires_at"),
+            "malformed": lambda record: record.__setitem__(
+                "expires_at", "2026-12-20"),
+            "expired": lambda record: record.__setitem__(
+                "expires_at", "2026-12-14T11:00:00Z"),
+            "too soon": lambda record: record.__setitem__(
+                "expires_at", "2026-12-16T12:00:00Z"),
+        }
+        for label, mutate in cases.items():
+            with self.subTest(label=label):
+                original = dict(self.records[artifact_name])
+                self.metadata_overrides[artifact_name] = dict(original)
+                try:
+                    mutate(self.records[artifact_name])
+                    with self.refusal():
+                        module.verify_input_upload(
+                            FakeReader(self.routes()), context, pins,
+                            self.directory / f"listing-{label}.zip",
+                            now=NOW,
+                            min_lifetime=package_inputs.MIN_LIFETIME)
+                finally:
+                    self.records[artifact_name] = original
+                    self.metadata_overrides.pop(artifact_name, None)
+
     def test_verify_input_upload_measures_by_id_and_matches_members(self):
         pins_text, pins, context, wrapped, artifact_id = self._msi_upload()
         destination = self.directory / "shared-msi-outer.zip"

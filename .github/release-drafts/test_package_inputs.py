@@ -1710,6 +1710,25 @@ class LoadInputsTests(SameRunFixture):
                 with self.refusal():
                     self.load_inputs(lane, locators=locators)
 
+    def test_listing_artifact_expiry_is_checked_while_by_id_metadata_is_valid(self):
+        cases = {
+            "missing": lambda record: record.pop("expires_at"),
+            "malformed": lambda record: record.__setitem__(
+                "expires_at", "2026-12-20"),
+            "expired": lambda record: record.__setitem__(
+                "expires_at", "2026-12-14T11:00:00Z"),
+            "too soon": lambda record: record.__setitem__(
+                "expires_at", "2026-12-16T12:00:00Z"),
+        }
+        for label, mutate in cases.items():
+            with self.subTest(label=label):
+                self.setUp()
+                self.metadata_overrides[LINUX_NAME] = dict(
+                    self.records[LINUX_NAME])
+                mutate(self.records[LINUX_NAME])
+                with self.refusal():
+                    self.load_inputs("linux")
+
     def test_by_id_metadata_and_downloaded_bytes_are_checked(self):
         self.metadata_overrides[LINUX_NAME] = deepcopy(
             self.records[LINUX_NAME]) | {"id": LINUX_ARTIFACT + 1}

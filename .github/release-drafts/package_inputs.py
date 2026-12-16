@@ -991,7 +991,8 @@ def _remaining_lifetime(record, name, now, min_lifetime):
 
 def _download_checked(reader, record, name, limit, destination, context, *,
                       now, min_lifetime):
-    """Re-read the by-ID record, then download and measure the exact archive."""
+    """Validate the listing record, re-read the by-ID record, then download."""
+    _remaining_lifetime(record, name, now, min_lifetime)
     actual, _ = intake._download_artifact(
         reader, record["id"], name, record["digest"], limit, destination,
         same_run=context, expected_size=record["size_in_bytes"],

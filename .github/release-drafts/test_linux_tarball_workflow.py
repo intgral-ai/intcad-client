@@ -29,6 +29,7 @@ import linux_tarball_workflow as consumer
 import make_linux_tarball as producer
 import real_tools
 import test_make_linux_tarball as tarball_fixture
+import verify_release_bytes
 
 
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "desktop-build.yml"
@@ -1105,6 +1106,13 @@ class MeasureZipEntriesTests(unittest.TestCase):
         raw = bytes(data)
         with ZipFile(io.BytesIO(raw)) as archive:
             self.assertEqual(archive.read("member"), b"zip64 payload")
+        with ZipFile(io.BytesIO(raw)) as archive:
+            row = archive.getinfo("member")
+            with io.BytesIO(raw) as stream:
+                with self.assertRaisesRegex(
+                        verify_release_bytes.Blocked,
+                        "unsupported ZIP64 transport member"):
+                    verify_release_bytes.read_local_header(stream, row)
         with self.assertRaisesRegex(consumer.Refused, "ZIP64 zip is invalid"):
             self.measure(raw, label="ZIP64 zip")
 
