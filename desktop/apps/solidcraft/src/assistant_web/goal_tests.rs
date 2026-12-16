@@ -7345,12 +7345,14 @@ fn tickets_save_lands_in_the_tab_that_started_it() {
     let mut goal = Goal::with_branches(&[]);
     goal.app.session.execute("solid.sphere", &json!({"diameter": 5})).unwrap();
     assert!(goal.app.session.is_dirty());
-    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})), "the save runs on a worker");
+    // Another design is open when the save of the first starts; switching to it while the
+    // save runs must not let the save replace the design now shown.
     let mut other = Session::default();
     other.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
-    // The save holds the window, so the new tab is inserted without being switched to: the open
-    // reports it as not opened.
-    assert!(ui::documents::open_tab(&mut goal.app, other).is_err(), "a switch blocked by the save is not opened");
+    ui::documents::open_tab(&mut goal.app, other).unwrap();
+    ui::documents::test_switch(&mut goal.app, 0);
+    assert_eq!(goal.app.session.path.as_deref(), Some(goal.root.join("Box.sc").to_string_lossy().as_ref()));
+    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})), "the save runs on a worker");
     ui::documents::test_switch(&mut goal.app, 1);
     let active = goal.app.session.uid;
     ui::save_job::tick(&mut goal.app, true);

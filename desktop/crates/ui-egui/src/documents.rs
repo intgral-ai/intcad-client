@@ -451,7 +451,7 @@ pub(crate) fn reuse_path(app: &mut SolveApp, path: &str) -> Result<bool, String>
         return Err("the design is already open in another tab; select that tab to continue in its own conversation".into());
     }
     if app.file_picker_busy() {
-        return Err("finish choosing a file before switching designs".into());
+        return Err(Refusal::busy().words());
     }
     switch(app, index);
     Ok(true)
@@ -546,14 +546,47 @@ pub(crate) fn same_path(a: &str, b: &str) -> bool {
     false
 }
 
+/// Why a design could not be made this window's active design. It carries a phrase key the UI
+/// words in the person's own language; no technical English reaches normal text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    key: &'static str,
+}
+
+impl Refusal {
+    /// The window is busy with a save, a file dialog or a load: the switch can be tried again.
+    pub fn busy() -> Self {
+        Self { key: "ui.window_work_action_busy" }
+    }
+
+    /// The window already has its fill of open designs.
+    pub fn limit() -> Self {
+        Self { key: "ui.document_tab_limit" }
+    }
+
+    /// The refusal in the person's language.
+    pub fn words(self) -> String {
+        crate::i18n::tr_reading(self.key).to_owned()
+    }
+}
+
 /// Open `session` in a new tab after the active one and switch to it (`fit`: frame its model).
-pub fn open_tab(app: &mut SolveApp, session: Session) -> Result<(), String> {
-    if app.docs.slots.is_empty() {
+/// A switch the window cannot make now is checked before anything is inserted: no tab is left
+/// behind and the caller is told to try again later.
+pub fn open_tab(app: &mut SolveApp, session: Session) -> Result<(), Refusal> {
+    if app.file_picker_busy() {
+        return Err(Refusal::busy());
+    }
+    let had_slots = !app.docs.slots.is_empty();
+    if !had_slots {
         app.docs.slots.push(None);
         app.docs.active = 0;
     }
     if app.docs.slots.len() >= MAX_OPEN {
-        return Err(format!("at most {MAX_OPEN} designs can be open"));
+        if !had_slots {
+            app.docs.slots.clear();
+        }
+        return Err(Refusal::limit());
     }
     let at = app.docs.active + 1;
     let opened = session.path.clone();
@@ -564,9 +597,12 @@ pub fn open_tab(app: &mut SolveApp, session: Session) -> Result<(), String> {
     }
     crate::agent_chat::follow_new_tab(app, |app| switch(app, at));
     if app.session.uid != uid {
-        // The tab exists, but the window did not switch to it (a picker or save holds it): the
-        // caller is told the design was not opened as the active one.
-        return Err("the design opened in its tab, but switching to it is blocked".into());
+        // The window did not take the new tab after all: take the tab back out and refuse.
+        app.docs.slots.remove(at);
+        if !had_slots {
+            app.docs.slots.clear();
+        }
+        return Err(Refusal::busy());
     }
     app.fit_view();
     Ok(())
@@ -579,8 +615,8 @@ pub fn active_is_blank(app: &SolveApp) -> bool {
 }
 
 /// Show `session` (a design built or read elsewhere): in place of a blank active design,
-/// otherwise in a new tab.
-pub fn adopt(app: &mut SolveApp, session: Session) {
+/// otherwise in a new tab. A blocked switch changes nothing and returns the refusal.
+pub fn adopt(app: &mut SolveApp, session: Session) -> Result<(), Refusal> {
     if active_is_blank(app) {
         let rev = app.session.revision;
         crate::execution_guard::invalidate_context(app);
@@ -604,8 +640,9 @@ pub fn adopt(app: &mut SolveApp, session: Session) {
         // The linked designs that changed while it was closed are read again (#9739): last, as a
         // read is taken up only by the design revision it started from.
         crate::linked_source::update_changed(app);
-    } else if let Err(e) = open_tab(app, session) {
-        app.set_status(e, true);
+        Ok(())
+    } else {
+        open_tab(app, session)
     }
 }
 
@@ -634,7 +671,7 @@ pub fn import(app: &mut SolveApp, p: &Value) -> Result<Value, String> {
     }
     let replaced = app.docs.active;
     let opened = inherit_render_provider(&app.session, Session::opened(doc, None));
-    open_tab(app, opened)?;
+    open_tab(app, opened).map_err(Refusal::words)?;
     close(app, replaced, true);
     let errors = app.session.model.results.iter().filter(|r| r.error.is_some()).count();
     let revision = app.session.design_revision();
@@ -670,8 +707,8 @@ pub fn new_design(app: &mut SolveApp) {
         return;
     }
     let session = fresh_session(&app.session);
-    if let Err(e) = open_tab(app, session) {
-        app.set_status(e, true);
+    if let Err(refusal) = open_tab(app, session) {
+        app.set_status(refusal.words(), true);
     } else {
         crate::prefs::apply_new_design(app);
     }
@@ -689,8 +726,8 @@ pub fn new_tab(app: &mut SolveApp) {
     }
     app.home.open = false;
     let session = fresh_session(&app.session);
-    if let Err(e) = open_tab(app, session) {
-        app.set_status(e, true);
+    if let Err(refusal) = open_tab(app, session) {
+        app.set_status(refusal.words(), true);
     } else {
         crate::prefs::apply_new_design(app);
     }
@@ -705,8 +742,8 @@ pub fn prepare_open(app: &mut SolveApp) {
         return;
     }
     let session = fresh_session(&app.session);
-    if let Err(e) = open_tab(app, session) {
-        app.set_status(e, true);
+    if let Err(refusal) = open_tab(app, session) {
+        app.set_status(refusal.words(), true);
     } else {
         crate::prefs::apply_new_design(app);
     }
