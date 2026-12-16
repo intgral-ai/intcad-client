@@ -491,6 +491,8 @@ struct SessionState {
     index_order: Vec<String>,
     /// Number of index chunks currently stored under the committed head.
     index_stored_chunks: usize,
+    /// Exact chunk values read from or written to the store, used to decide which chunks differ.
+    index_stored_text: Vec<String>,
     /// The Intcad product account. `None` until a trusted product exchange has activated a session.
     account: Option<String>,
     installation: Option<String>,
@@ -540,6 +542,7 @@ impl CredentialSession {
                 index: BTreeSet::new(),
                 index_order: Vec::new(),
                 index_stored_chunks: 0,
+                index_stored_text: Vec::new(),
                 account: None,
                 installation: None,
                 provider_account: None,
@@ -1373,8 +1376,9 @@ fn clear_product_authority_inner(state: &mut SessionState) -> Result<(), Credent
     if let Err(error) = state.store.set(LOGIN_COMMIT_KEY, LOGIN_COMMIT_REVOKED) {
         return Err(store_failure(state, error));
     }
-    // Wiping must never be blocked by a torn or unreadable index. One lenient enumeration drives
-    // both key collection and index deletion; never trust the collected values for authority.
+    // Wiping must not be blocked by a torn or unreadable index; store delete failures are
+    // collected and retried by a later wipe. One lenient enumeration drives both key collection
+    // and index deletion; never trust the collected values for authority.
     let cleanup = enumerate_index_for_cleanup(state);
     let mut failed = false;
     for key in [PRODUCT_SESSION_KEY, SESSION_BINDING_KEY, REFRESH_TOKEN_KEY, INSTALLATION_CREDENTIAL_KEY] {
@@ -1397,18 +1401,16 @@ fn clear_product_authority_inner(state: &mut SessionState) -> Result<(), Credent
     for key in [INSTALLATION_ID_KEY, ACCOUNT_KEY] {
         delete_for_cleanup(state, key, &mut failed);
     }
-    if !credential_failed {
-        delete_index_storage_cleanup(state, &cleanup, &mut failed);
-    } else {
-        // Keep the index storage that still names the failed credential so the next wipe can
-        // find and retry it after a restart.
-    }
+    // Keep index storage that still names a failed credential, and keep/rewrite a head covering
+    // any surviving chunk, so the next wipe can find and retry both after a restart.
+    delete_index_storage_cleanup(state, &cleanup, credential_failed, &mut failed);
     if failed {
         return Err(unavailable());
     }
     state.index.clear();
     state.index_order.clear();
     state.index_stored_chunks = 0;
+    state.index_stored_text.clear();
     state.account = None;
     state.installation = None;
     Ok(())
@@ -1511,6 +1513,7 @@ fn load_index(state: &mut SessionState) -> Result<BTreeSet<String>, CredentialEr
     let mut order = Vec::new();
     let mut seen = BTreeSet::new();
     let mut stored_chunks = 0usize;
+    let mut stored_text = Vec::new();
     if let Some(raw) = head {
         let (count, digest) = parse_index_head(&raw)?;
         stored_chunks = count;
@@ -1527,13 +1530,16 @@ fn load_index(state: &mut SessionState) -> Result<BTreeSet<String>, CredentialEr
             return Err(unavailable());
         }
         for key in joined.split(INDEX_SEPARATOR) {
-            if !valid_stored_key(key) {
+            if !valid_stored_key(key) || !seen.insert(key.to_owned()) {
                 return Err(unavailable());
             }
-            record_index_key(&mut order, &mut seen, key);
+            order.push(key.to_owned());
         }
+        stored_text = chunks;
     }
     if let Some(raw) = legacy {
+        // Legacy values stay capped at MAX_LEGACY_INDEX_BYTES (64 KiB) and may contain duplicates;
+        // they are deduplicated here and rewritten clean in the new form.
         for key in parse_legacy_index(&raw)? {
             record_index_key(&mut order, &mut seen, &key);
         }
@@ -1548,6 +1554,7 @@ fn load_index(state: &mut SessionState) -> Result<BTreeSet<String>, CredentialEr
     state.index = keys.clone();
     state.index_order = order;
     state.index_stored_chunks = stored_chunks;
+    state.index_stored_text = stored_text;
     Ok(keys)
 }
 
@@ -1581,6 +1588,7 @@ fn parse_index_head(raw: &str) -> Result<(usize, String), CredentialError> {
 }
 
 fn parse_legacy_index(raw: &str) -> Result<Vec<String>, CredentialError> {
+    // Legacy reads stay capped at 64 KiB (MAX_LEGACY_INDEX_BYTES).
     if raw.len() > MAX_LEGACY_INDEX_BYTES {
         return Err(unavailable());
     }
@@ -1665,12 +1673,13 @@ fn write_index(state: &mut SessionState) -> Result<(), CredentialError> {
     if new_order.is_empty() {
         let cleanup = enumerate_index_for_cleanup(state);
         let mut failed = false;
-        delete_index_storage_cleanup(state, &cleanup, &mut failed);
+        delete_index_storage_cleanup(state, &cleanup, false, &mut failed);
         if failed {
             return Err(store_failure(state, unavailable()));
         }
         state.index_order.clear();
         state.index_stored_chunks = 0;
+        state.index_stored_text.clear();
         return Ok(());
     }
     let new_chunks = match split_index_chunks(&new_order) {
@@ -1688,13 +1697,10 @@ fn write_index(state: &mut SessionState) -> Result<(), CredentialError> {
         Ok(None) => false,
         Err(error) => return Err(store_failure(state, error)),
     };
-    let old_chunks = if legacy_present || old_count == 0 {
+    let old_chunks = if legacy_present || old_count == 0 || state.index_stored_text.len() != old_count {
         Vec::new()
     } else {
-        match split_index_chunks(&old_order) {
-            Ok(chunks) => chunks,
-            Err(error) => return Err(store_failure(state, error)),
-        }
+        state.index_stored_text.clone()
     };
     let mut first_diff = 0usize;
     while first_diff < old_chunks.len() && first_diff < new_chunks.len() && old_chunks[first_diff] == new_chunks[first_diff] {
@@ -1723,6 +1729,7 @@ fn write_index(state: &mut SessionState) -> Result<(), CredentialError> {
     }
     state.index_order = new_order;
     state.index_stored_chunks = new_chunks.len();
+    state.index_stored_text = new_chunks;
     Ok(())
 }
 
@@ -1734,6 +1741,8 @@ fn cleanup_keys_from_chunk(raw: &str) -> Vec<String> {
 }
 
 fn cleanup_keys_from_legacy(raw: &str) -> Vec<String> {
+    // Legacy reads stay capped at 64 KiB (MAX_LEGACY_INDEX_BYTES); a larger value is unreadable
+    // for naming but is still deleted as the legacy entry.
     if raw.len() > MAX_LEGACY_INDEX_BYTES {
         return Vec::new();
     }
@@ -1741,41 +1750,45 @@ fn cleanup_keys_from_legacy(raw: &str) -> Vec<String> {
 }
 
 struct IndexCleanup {
-    present_chunks: Vec<String>,
+    present_slots: Vec<usize>,
     named_keys: BTreeSet<String>,
+    committed: Option<usize>,
 }
 
 /// The single lenient enumeration used for cleanup. It scans committed slots from the head and
 /// then probes `CLEANUP_ABSENT_SLOT_RUN` consecutive absent slots beyond the last known slot
-/// (slot 0 when the head is unreadable), always bounded by `MAX_INDEX_CHUNKS`. Gaps inside the
-/// committed range are passed, unreadable slots count as present, and only well-formed chunks
-/// and legacy values contribute key names filtered by `valid_stored_key`.
+/// (slot 0 when the head is absent or malformed), always bounded by `MAX_INDEX_CHUNKS`. A head
+/// read error scans the whole bounded slot range so a failed chunk deletion cannot leave a
+/// surviving chunk beyond the absent-slot run unreachable. Gaps inside the committed range are
+/// passed, unreadable slots count as present, and only well-formed chunks and legacy values
+/// contribute key names filtered by `valid_stored_key`.
 fn enumerate_index_for_cleanup(state: &SessionState) -> IndexCleanup {
     let mut named_keys = BTreeSet::new();
     if let Ok(Some(raw)) = state.store.get(INDEX_KEY) {
         named_keys.extend(cleanup_keys_from_legacy(&raw));
     }
-    let committed = match state.store.get(INDEX_HEAD_KEY) {
-        Ok(Some(raw)) => parse_index_head(&raw).ok().map(|(count, _)| count),
-        _ => None,
+    let (committed, head_read_error) = match state.store.get(INDEX_HEAD_KEY) {
+        Ok(Some(raw)) => (parse_index_head(&raw).ok().map(|(count, _)| count), false),
+        Ok(None) => (None, false),
+        Err(_) => (None, true),
     };
     let last_known = committed.map(|count| count.saturating_sub(1)).unwrap_or(0);
-    let mut present_chunks = Vec::new();
+    let mut present_slots = Vec::new();
     let mut absent_run = 0usize;
     for index in 0..MAX_INDEX_CHUNKS {
         let key = index_chunk_key(index);
         match state.store.get(&key) {
             Ok(Some(raw)) => {
-                present_chunks.push(key);
+                present_slots.push(index);
                 named_keys.extend(cleanup_keys_from_chunk(&raw));
                 absent_run = 0;
             }
             Err(_) => {
-                present_chunks.push(key);
+                present_slots.push(index);
                 absent_run = 0;
             }
             Ok(None) => {
-                if index > last_known {
+                if !head_read_error && index > last_known {
                     absent_run += 1;
                     if absent_run >= CLEANUP_ABSENT_SLOT_RUN {
                         break;
@@ -1784,26 +1797,65 @@ fn enumerate_index_for_cleanup(state: &SessionState) -> IndexCleanup {
             }
         }
     }
-    IndexCleanup { present_chunks, named_keys }
+    IndexCleanup { present_slots, named_keys, committed }
 }
 
-/// Delete one entry during a wipe without stopping the pass. A delete error is a failure only
-/// when the entry still exists (or cannot be checked); missing entries are already gone.
+/// Delete one entry during a wipe without stopping the pass. Returns true only when the entry
+/// still exists (or cannot be checked); missing entries are already gone.
+fn delete_key_for_cleanup(state: &mut SessionState, key: &str) -> bool {
+    if state.store.delete(key).is_ok() {
+        return false;
+    }
+    !matches!(state.store.get(key), Ok(None))
+}
+
 fn delete_for_cleanup(state: &mut SessionState, key: &str, failed: &mut bool) {
-    if state.store.delete(key).is_err() {
-        match state.store.get(key) {
-            Ok(None) => {}
-            _ => *failed = true,
+    if delete_key_for_cleanup(state, key) {
+        *failed = true;
+    }
+}
+
+/// Leave a readable head whose count covers `highest_slot` so a later wipe scans through a
+/// surviving sparse chunk even when the previous head was unreadable or absent. The digest is a
+/// placeholder: strict reads stay fail-closed until the wipe retry completes.
+fn ensure_head_covers_slot(state: &mut SessionState, cleanup: &IndexCleanup, highest_slot: usize, failed: &mut bool) {
+    let needed = highest_slot.saturating_add(1);
+    if cleanup.committed.is_some_and(|count| count >= needed) {
+        return;
+    }
+    let head = format!("{INDEX_HEAD_PREFIX}{needed}/{}", "0".repeat(64));
+    if state.store.set(INDEX_HEAD_KEY, &head).is_err() {
+        *failed = true;
+    }
+}
+
+/// Delete visited chunks from the highest slot down, deleting the head only after every visited
+/// chunk was removed. If a chunk survives, keep or rewrite a head covering the highest surviving
+/// slot so the next wipe can reach it; if `keep_for_retry` is set, preserve the index storage
+/// that names credentials whose deletion failed.
+fn delete_index_storage_cleanup(state: &mut SessionState, cleanup: &IndexCleanup, keep_for_retry: bool, failed: &mut bool) {
+    if keep_for_retry {
+        if let Some(&highest) = cleanup.present_slots.last() {
+            ensure_head_covers_slot(state, cleanup, highest, failed);
+        }
+        return;
+    }
+    let mut surviving_slots = Vec::new();
+    for slot in cleanup.present_slots.iter().rev() {
+        if delete_key_for_cleanup(state, &index_chunk_key(*slot)) {
+            *failed = true;
+            surviving_slots.push(*slot);
         }
     }
-}
-
-fn delete_index_storage_cleanup(state: &mut SessionState, cleanup: &IndexCleanup, failed: &mut bool) {
-    for key in &cleanup.present_chunks {
-        delete_for_cleanup(state, key, failed);
+    if surviving_slots.is_empty() {
+        delete_for_cleanup(state, INDEX_HEAD_KEY, failed);
+        delete_for_cleanup(state, INDEX_KEY, failed);
+    } else {
+        if let Some(&highest) = surviving_slots.iter().max() {
+            ensure_head_covers_slot(state, cleanup, highest, failed);
+        }
+        delete_for_cleanup(state, INDEX_KEY, failed);
     }
-    delete_for_cleanup(state, INDEX_HEAD_KEY, failed);
-    delete_for_cleanup(state, INDEX_KEY, failed);
 }
 
 fn set_secret(state: &mut SessionState, key: &str, secret: &str) -> Result<(), CredentialError> {
