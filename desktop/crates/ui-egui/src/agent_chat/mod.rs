@@ -2466,6 +2466,14 @@ fn handoff_conversation_empty(app: &SolveApp) -> bool {
         && !app.agent_chat.items.iter().any(|item| matches!(item, Item::User { .. }))
 }
 
+/// Whether this conversation has a turn running or waiting for the person's answer. A
+/// continuation must wait for it and can never report it as stopped.
+#[cfg(not(target_arch = "wasm32"))]
+fn conversation_turn_live(app: &SolveApp) -> bool {
+    app.agent_chat.turn.as_ref().is_some_and(|turn| turn.active.load(std::sync::atomic::Ordering::Relaxed))
+        || app.agent_chat.waiting() > 0
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(pending) = app.agent_chat.goal_handoff.as_ref() else { return };
@@ -2474,10 +2482,14 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
         clear_waiting_handoff(app);
         return;
     }
-    // A continuation that did not start inside its bounded wait is reported as stopped, not
-    // silently dropped, even if the assistant's current message is still running.
+    let continuation = pending.continuation;
+    // While this conversation's turn runs or waits for the person, a continuation waits for it:
+    // only when no turn runs or waits can an expired continuation report Stopped.
+    if continuation && conversation_turn_live(app) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        return;
+    }
     if std::time::Instant::now() >= pending.deadline {
-        let continuation = pending.continuation;
         clear_waiting_handoff(app);
         if continuation {
             crate::tickets::work_items_inbox::note_continuation_stalled(app, true);
@@ -2486,13 +2498,7 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
         }
         return;
     }
-    let continuation = pending.continuation;
     let binding = pending.binding.clone();
-    // A continuation starts after the current message ends: it must not replace its turn.
-    if continuation && app.agent_chat.turn.as_ref().is_some_and(|turn| turn.active.load(std::sync::atomic::Ordering::Relaxed)) {
-        ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        return;
-    }
     let ready = crate::tickets::work_items_ready(app)
         && app.work_items_session.active_binding() == Some(&binding);
     if ready {

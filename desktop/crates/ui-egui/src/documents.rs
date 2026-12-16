@@ -651,6 +651,26 @@ pub fn active_is_blank(app: &SolveApp) -> bool {
 /// Show `session` (a design built or read elsewhere): in place of a blank active design,
 /// otherwise in a new tab. A blocked switch changes nothing and returns the refusal.
 pub fn adopt(app: &mut SolveApp, session: Session) -> Result<(), Refusal> {
+    if let Some(refusal) = Refusal::for_window(app).or_else(|| closed_window(app)) {
+        return Err(refusal);
+    }
+    adopt_allowed(app, session)
+}
+
+/// Show a design the file loader already read: the loader's own load is not in its way, but a
+/// waiting dialog or prompt, running save, or closing window still refuses it first.
+pub(crate) fn adopt_opened(app: &mut SolveApp, session: Session) -> Result<(), Refusal> {
+    if let Some(refusal) = Refusal::for_switch(app).or_else(|| closed_window(app)) {
+        return Err(refusal);
+    }
+    adopt_allowed(app, session)
+}
+
+fn closed_window(app: &SolveApp) -> Option<Refusal> {
+    (app.docs.closing.is_some() || app.docs.quitting.is_some() || app.docs.batch.is_some()).then(Refusal::busy)
+}
+
+fn adopt_allowed(app: &mut SolveApp, session: Session) -> Result<(), Refusal> {
     if active_is_blank(app) {
         let rev = app.session.revision;
         crate::execution_guard::invalidate_context(app);
@@ -695,11 +715,8 @@ pub fn export(app: &mut SolveApp) -> Result<Value, String> {
 /// in the active design's place: as a design opened in a tab of its own, with that tab closed
 /// without asking. A text that does not read changes nothing.
 pub fn import(app: &mut SolveApp, p: &Value) -> Result<Value, String> {
-    if let Some(refusal) = Refusal::for_window(app) {
+    if let Some(refusal) = Refusal::for_window(app).or_else(|| closed_window(app)) {
         return Err(refusal.words());
-    }
-    if app.docs.closing.is_some() || app.docs.quitting.is_some() || app.docs.batch.is_some() {
-        return Err(Refusal::busy().words());
     }
     let text = p.get("text").and_then(Value::as_str).ok_or("missing `text` (the design's JSON)")?;
     let mut doc = solidcraft_engine::io::read_design(text.as_bytes()).map_err(|e| e.to_string())?;

@@ -530,9 +530,12 @@ fn start(app: &mut SolveApp) {
         && app.docs.count() >= crate::documents::MAX_OPEN
         && !crate::documents::active_is_blank(app)
     {
-        let e = "too many open designs; close a tab before opening another";
-        app.set_status(e, true);
-        request.answer(Err(e.into()));
+        if let Kind::Recover { id, dir } = &request.kind {
+            reoffer(app, id, dir.as_deref());
+        }
+        let words = crate::documents::Refusal::limit().words();
+        app.set_status(words.clone(), true);
+        request.answer(Err(words));
         return;
     }
     let insert = request.insert();
@@ -1162,7 +1165,7 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
                     app.big_operation = true;
                     Ok(())
                 } else {
-                    crate::agent_chat::with_tool_request(app, request.chat_turn.as_ref(), |app| crate::documents::adopt(app, made.session))
+                    crate::agent_chat::with_tool_request(app, request.chat_turn.as_ref(), |app| crate::documents::adopt_opened(app, made.session))
                 };
                 if adopted.is_err() {
                     app.open_meshing_next = previous_framing;
@@ -1171,6 +1174,9 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
                     Err(refusal) => {
                         // The switch could not be made: nothing was opened, the previous design is
                         // untouched, and the person reads the localized words, never a success.
+                        if let Kind::Recover { id, dir } = &request.kind {
+                            reoffer(app, id, dir.as_deref());
+                        }
                         let words = refusal.words();
                         request.answer(Err(words.clone()));
                         app.set_status(words, true);

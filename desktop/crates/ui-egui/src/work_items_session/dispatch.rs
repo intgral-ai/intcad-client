@@ -437,13 +437,19 @@ pub(crate) fn apply_copy_transition(app: &mut SolveApp) {
         Err(_) => return,
     };
     let Some(t) = current else { return };
-    let same = crate::agent_chat::turn_active(app, t.turn)
-        && app.work_items_session.active_binding() == Some(&t.binding)
+    let running = crate::agent_chat::turn_active(app, t.turn);
+    let same = app.work_items_session.active_binding() == Some(&t.binding)
         && crate::tickets::work_items_account_epoch(app).value() == t.account
         && app.session.document_stamp().document_id == t.document.document_id
         && crate::tickets::panel_signed_in(app);
-    if !same {
+    // The original turn ended without adopting the copy: this transition legitimately
+    // needs a continuation, in the same live window and account.
+    let continuation = !running && !t.adopted && same;
+    if !running || !same {
         invalidate_copy_transition(app);
+        if continuation {
+            crate::agent_chat::queue_goal_continuation(app);
+        }
         return;
     }
     let ready = crate::tickets::readiness_generation(app);
@@ -1724,14 +1730,20 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                 if rebind_opened_contribution(app, &worker.lease, &started).is_ok() {
                     // One verified transition: the running turn follows this exact copy, under
                     // this turn, binding and account, and the pin advances only to the stamp it left.
+                    // The transition schedules a continuation only if the turn ends without
+                    // adopting the copy; a following turn keeps going without a successor turn.
+                    let mut follows = false;
                     #[cfg(not(target_arch = "wasm32"))]
                     {
                         let destination = app.session.document_stamp();
                         if record_copy_transition(app, &destination, activation_before) {
                             switched_pin = Some(destination);
+                            follows = true;
                         }
                     }
-                    crate::agent_chat::queue_goal_continuation(app);
+                    if !follows {
+                        crate::agent_chat::queue_goal_continuation(app);
+                    }
                     Ok(json!({}))
                 } else {
                     let message = crate::i18n::Locale::for_language(&app.preferences.language)

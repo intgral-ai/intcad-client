@@ -461,7 +461,6 @@ impl Backend for ChatBackend {
         let account = self.work_account.load(std::sync::atomic::Ordering::Acquire);
         let expected_account = self.work_expected_account.load(std::sync::atomic::Ordering::Acquire);
         if expected == 0 || ready != expected || account != expected_account {
-            
             let locale = self.provenance.as_ref().map_or(crate::i18n::Locale::for_language(""), |p| p.locale);
             return Some(crate::work_items_session::dispatch::unavailable_in(locale));
         }

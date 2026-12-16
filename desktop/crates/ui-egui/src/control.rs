@@ -3070,7 +3070,6 @@ fn dedicated_project_write(req: &ControlRequest) -> bool {
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 /// A successful Work Items write that moved the design (a save, or opening the Assistant's own
 /// contribution copy) advances the Assistant's turn pin to the exact stamp that write produced,
 /// only when the write's pre-call stamp was the pin. A person's edit or a refusal never reaches
