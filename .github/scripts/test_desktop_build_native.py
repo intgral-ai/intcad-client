@@ -102,7 +102,8 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                           for phase in ("restore", "save")} |
                          {"linux_build_payload", "linux_tar_policy", "linux_tar_input",
                           "linux_tar", "linux_arch", "linux_flatpak", "linux_deb", "linux_rpm",
-                          "linux_appimage", "windows_msi", "macos_dmg"} |
+                          "linux_appimage", "windows_msi", "macos_dmg",
+                          "release_stage"} |
                          {"agent_linux", "agent_windows", "agent_macos",
                           "agent_windows_smoke", "agent_macos_smoke",
                           "inputs_linux", "inputs_windows", "inputs_macos",
