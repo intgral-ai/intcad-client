@@ -40,10 +40,14 @@ RELEASE_NAME = re.compile(
 SHA1 = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
 DECIMAL = re.compile(r"(?:0|[1-9][0-9]*)")
-HEADER_KEYS = frozenset({
+# The locked zsyncmake 0.6.2 writes these keys in this exact order.
+HEADER_KEYS = (
     "zsync", "Filename", "MTime", "Blocksize", "Length", "Hash-Lengths",
     "URL", "SHA-1",
-})
+)
+HEADER_KEY_SET = frozenset(HEADER_KEYS)
+MIN_ZSYNC_BLOCKSIZE = 1024
+MAX_ZSYNC_BLOCKSIZE = 1048576
 _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -76,10 +80,13 @@ def verify_zsync(raw, *, name, length, sha1, epoch):
     """Strictly parse one generated .zsync file for the read-back AppImage.
 
     Returns the parsed header and payload facts. Only the exact eight header
-    keys are accepted. ``Length`` and ``SHA-1`` must equal the read-back image,
-    ``Filename`` and ``URL`` must equal the release file name, and ``MTime``
-    must be the epoch in RFC 2822 UTC. The header and checksum payload are
-    bounded and the payload length must equal
+    keys in the locked zsyncmake 0.6.2 order are accepted. ``Length`` and
+    ``SHA-1`` must equal the read-back image, ``Filename`` and ``URL`` must
+    equal the release file name, and ``MTime`` must be the epoch in RFC 2822
+    UTC. ``Blocksize`` must be a power of two in the allowed range and
+    ``Hash-Lengths`` must name 1 or 2 sequence matches, 1-4 weak and 3-16
+    strong bytes. The header and checksum payload are bounded and the payload
+    length must equal
     ``ceil(Length / Blocksize) * (weak_bytes + strong_bytes)`` exactly.
     """
     _require(type(raw) is bytes, "expected AppImage zsync bytes")
@@ -109,6 +116,7 @@ def verify_zsync(raw, *, name, length, sha1, epoch):
         line and all(0x20 <= ord(char) <= 0x7E for char in line)
         for line in lines), "AppImage zsync header line syntax is invalid")
     fields = {}
+    order = []
     for line in lines:
         key, separator, value = line.partition(": ")
         _require(bool(separator) and bool(key) and bool(value)
@@ -116,9 +124,12 @@ def verify_zsync(raw, *, name, length, sha1, epoch):
                  and re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*", key) is not None,
                  "AppImage zsync header line syntax is invalid")
         _require(key not in fields, "AppImage zsync header has a duplicate key")
-        _require(key in HEADER_KEYS, "AppImage zsync header keys are unexpected")
+        _require(key in HEADER_KEY_SET, "AppImage zsync header keys are unexpected")
         fields[key] = value
-    _require(set(fields) == HEADER_KEYS, "AppImage zsync header keys are incomplete")
+        order.append(key)
+    _require(set(fields) == HEADER_KEY_SET, "AppImage zsync header keys are incomplete")
+    _require(tuple(order) == HEADER_KEYS,
+             "AppImage zsync header keys are out of order")
 
     _require(fields["zsync"] == "0.6.2",
              "AppImage zsync header version is unsupported")
@@ -129,7 +140,9 @@ def verify_zsync(raw, *, name, length, sha1, epoch):
     _require(fields["MTime"] == _rfc2822(epoch),
              "AppImage zsync MTime differs from the release epoch")
     blocksize = _decimal(fields["Blocksize"], "Blocksize")
-    _require(blocksize > 0, "AppImage zsync Blocksize must be positive")
+    _require(MIN_ZSYNC_BLOCKSIZE <= blocksize <= MAX_ZSYNC_BLOCKSIZE
+             and (blocksize & (blocksize - 1)) == 0,
+             "AppImage zsync Blocksize must be a power of two in range")
     header_length = _decimal(fields["Length"], "Length")
     _require(header_length == length,
              "AppImage zsync Length differs from the read-back AppImage")
@@ -140,11 +153,11 @@ def verify_zsync(raw, *, name, length, sha1, epoch):
         "AppImage zsync Hash-Lengths is malformed")
     seq_matches, weak_bytes, strong_bytes = (
         int(part) for part in hash_lengths.split(","))
-    _require(0 < seq_matches <= 16,
+    _require(seq_matches in (1, 2),
              "AppImage zsync Hash-Lengths sequence count is out of range")
-    _require(0 < weak_bytes <= 4,
+    _require(1 <= weak_bytes <= 4,
              "AppImage zsync Hash-Lengths weak length is out of range")
-    _require(0 < strong_bytes <= 16,
+    _require(3 <= strong_bytes <= 16,
              "AppImage zsync Hash-Lengths strong length is out of range")
     header_sha1 = fields["SHA-1"]
     _require(SHA1.fullmatch(header_sha1) is not None and header_sha1 == sha1,

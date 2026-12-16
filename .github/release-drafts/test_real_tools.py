@@ -30,6 +30,7 @@ OTHER_SKIPS = {
     "test_package_assemble_fanout.py": "needs INTCAD_REAL_AGENT and INTCAD_FLATPAK_RUNTIME_HOME",
     "test_flatpak_git.py": "needs INTCAD_FLATPAK_RUNTIME_HOME",
     "test_native_package_readback.py": "this file system takes no user extended attributes",
+    "test_linux_appimage_zsync.py": "optional real AppImage test requires ",
 }
 
 
