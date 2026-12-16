@@ -142,10 +142,12 @@ class PublicationRefusalTests(unittest.TestCase):
         self.assertEqual(measured, [{"page": 1, "bytes": 123}])
         class Overflow:
             def get_json_measured(self, method, route, *, allowed, limit):
-                raise release_publish.Refused(
+                raise release_publish.ResponseTooLarge(
                     "GitHub API response exceeds its byte limit")
-        with self.assertRaises(release_publish.Refused) as raised:
+        with self.assertRaises(release_publish.ReleaseListingOverCap) as raised:
             release_publish._list_releases(Overflow())
+        self.assertEqual(str(raised.exception),
+                         release_publish.RELEASE_LISTING_REFUSED)
         self.assertIn("refusing to truncate", str(raised.exception))
         class FullPages:
             def get_json_measured(self, method, route, *, allowed, limit):
@@ -154,11 +156,78 @@ class PublicationRefusalTests(unittest.TestCase):
                 return 200, [row] * 100, 100
         # Full pages without a partial page hit the page cap and refuse rather
         # than silently truncating the listing.
-        with self.assertRaises(release_publish.Refused) as raised:
+        with self.assertRaises(release_publish.ReleaseListingOverCap) as raised:
             release_publish._list_releases(FullPages())
         self.assertRegex(
             str(raised.exception),
             "release listing .*(too large|refusing to truncate)")
+        # Any other refusal keeps its own category.
+        class Denied:
+            def get_json_measured(self, method, route, *, allowed, limit):
+                raise release_publish.Refused("GitHub API refused the request")
+        with self.assertRaises(release_publish.Refused) as raised:
+            release_publish._list_releases(Denied())
+        self.assertNotIsInstance(raised.exception,
+                                 release_publish.ReleaseListingOverCap)
+
+    def test_an_oversized_response_is_a_typed_refusal_at_the_client(self):
+        import release_publish
+
+        class Transport:
+            def __init__(self, body):
+                self.body = body
+
+            def request(self, method, url, headers, *, body=None,
+                        body_file=None, sink=None, limit=None, timeout=None):
+                return release_publish.TransportResponse(200, self.body)
+
+        limit = release_publish.RELEASES_RESPONSE_LIMIT
+        api = release_publish.ApiClient(Transport(b"[" + b" " * limit + b"]"), None)
+        with self.assertRaises(release_publish.ResponseTooLarge):
+            api.get_json_measured(
+                "GET", "repos/intgral-ai/intcad-releases/releases"
+                "?per_page=100&page=1", allowed=(200,), limit=limit)
+        with self.assertRaises(release_publish.ReleaseListingOverCap):
+            release_publish._list_releases(api)
+
+    def test_cli_prints_the_fixed_listing_category_without_details(self):
+        import contextlib
+        import io
+        import release_publish
+        from unittest.mock import patch
+
+        class Overflow:
+            def get_json_measured(self, method, route, *, allowed, limit):
+                raise release_publish.ResponseTooLarge(
+                    "GitHub API response exceeds its byte limit")
+
+        def listing(*args, **kwargs):
+            release_publish._list_releases(Overflow())
+
+        for phase, entry in (("preflight", "preflight_from_environment"),
+                             ("publish", "publish_from_environment")):
+            with self.subTest(phase=phase):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with patch.object(release_publish, entry, side_effect=listing), \
+                        contextlib.redirect_stdout(stdout), \
+                        contextlib.redirect_stderr(stderr):
+                    code = release_publish.main(
+                        [phase], environ={"GH_TOKEN": "synthetic-secret-token"})
+                self.assertEqual(code, 1)
+                self.assertEqual(stderr.getvalue(),
+                                 release_publish.RELEASE_LISTING_REFUSED + "\n")
+                self.assertEqual(stdout.getvalue(), "")
+                for detail in ("synthetic-secret-token", "per_page", "https://",
+                               "byte limit"):
+                    self.assertNotIn(detail, stderr.getvalue())
+        # Another refusal keeps the phase's generic message.
+        stderr = io.StringIO()
+        with patch.object(release_publish, "preflight_from_environment",
+                          side_effect=release_publish.Refused("other")), \
+                contextlib.redirect_stderr(stderr):
+            self.assertEqual(release_publish.main(["preflight"], environ={}), 1)
+        self.assertEqual(stderr.getvalue(),
+                         release_publish.PREFLIGHT_REFUSED + "\n")
 
 
 class LifetimeThresholdTests(unittest.TestCase):

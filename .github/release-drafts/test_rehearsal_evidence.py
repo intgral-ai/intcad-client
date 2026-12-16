@@ -543,11 +543,46 @@ class EvidenceCollectionTests(EvidenceFixture):
         import release_publish
         class Overflow:
             def get_json_measured(self, *args, **kwargs):
-                raise release_publish.Refused(
+                raise release_publish.ResponseTooLarge(
                     "GitHub API response exceeds its byte limit")
-        with self.assertRaises(rehearsal_evidence.Refused) as raised:
+        with self.assertRaises(release_publish.ReleaseListingOverCap) as raised:
             rehearsal_evidence._measure_release_listing(Overflow())
+        self.assertEqual(str(raised.exception),
+                         release_publish.RELEASE_LISTING_REFUSED)
         self.assertIn("refusing to truncate", str(raised.exception))
+        class Unavailable:
+            def get_json_measured(self, *args, **kwargs):
+                raise release_publish.Refused("GitHub API server error")
+        with self.assertRaises(rehearsal_evidence.Refused) as raised:
+            rehearsal_evidence._measure_release_listing(Unavailable())
+        self.assertNotIsInstance(raised.exception,
+                                 release_publish.ReleaseListingOverCap)
+
+    def test_cli_prints_the_fixed_listing_category(self):
+        import contextlib
+        import release_publish
+        class Overflow:
+            def get_json_measured(self, *args, **kwargs):
+                raise release_publish.ResponseTooLarge(
+                    "GitHub API response exceeds its byte limit")
+        env = self.environment("linux")
+        original = rehearsal_evidence.collect_from_environment
+
+        def collect(environ):
+            return original(environ, reader=self.reader, now=NOW,
+                            release_api=Overflow())
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(rehearsal_evidence, "collect_from_environment",
+                          side_effect=collect), \
+                contextlib.redirect_stdout(stdout), \
+                contextlib.redirect_stderr(stderr):
+            code = rehearsal_evidence.main(["collect"], environ=env)
+        self.assertEqual(code, 1)
+        self.assertEqual(stderr.getvalue(),
+                         release_publish.RELEASE_LISTING_REFUSED + "\n")
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertNotIn(TOKEN, stderr.getvalue())
 
 
 class EvidenceRefusalTests(EvidenceFixture):

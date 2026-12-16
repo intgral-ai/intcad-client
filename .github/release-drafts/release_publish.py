@@ -207,6 +207,24 @@ _POST_UPLOAD_ROUTES = (
 )
 
 
+class ResponseTooLarge(Refused):
+    """A GitHub response exceeded the byte limit its caller set."""
+
+
+# The fixed category of an over-cap intcad-releases release listing. It names
+# no route, token or response content, and both CLIs print it as it is.
+RELEASE_LISTING_REFUSED = (
+    "Release listing refused: the intcad-releases release listing exceeds "
+    "its fixed response, page or entry cap; refusing to truncate.")
+
+
+class ReleaseListingOverCap(Refused):
+    """The release listing exceeded RELEASES_RESPONSE_LIMIT or its page cap."""
+
+    def __init__(self):
+        super().__init__(RELEASE_LISTING_REFUSED)
+
+
 class StaleDraftRefused(Refused):
     """A stale draft blocks publication and its identity is safe to report."""
 
@@ -715,14 +733,14 @@ class UrllibTransport:
                         if limit is not None:
                             read_limit = min(read_limit, limit - total + 1)
                         if read_limit <= 0:
-                            raise Refused(
+                            raise ResponseTooLarge(
                                 "GitHub response exceeds its byte limit")
                         chunk = response.read(read_limit)
                         if not chunk:
                             break
                         total += len(chunk)
                         if limit is not None and total > limit:
-                            raise Refused(
+                            raise ResponseTooLarge(
                                 "GitHub response exceeds its byte limit")
                         chunks.append(chunk)
                     return TransportResponse(response.status, b"".join(chunks))
@@ -733,7 +751,7 @@ class UrllibTransport:
                         break
                     total += len(chunk)
                     if limit is not None and total > limit:
-                        raise Refused(
+                        raise ResponseTooLarge(
                             "GitHub response exceeds its byte limit")
                     sink.write(chunk)
                 return TransportResponse(response.status, b"")
@@ -755,8 +773,8 @@ class _LimitedSink:
         _require(type(chunk) in (bytes, bytearray),
                  "invalid GitHub response chunk")
         self.count += len(chunk)
-        _require(self.count <= self.limit,
-                 "GitHub response exceeds its byte limit")
+        if self.count > self.limit:
+            raise ResponseTooLarge("GitHub response exceeds its byte limit")
         return self.sink.write(chunk)
 
 
@@ -873,8 +891,9 @@ class ApiClient:
             raw = getattr(response, "body", b"")
             _require(type(raw) is bytes,
                      "invalid GitHub API response body")
-            _require(len(raw) <= limit,
-                     "GitHub API response exceeds its byte limit")
+            if len(raw) > limit:
+                raise ResponseTooLarge(
+                    "GitHub API response exceeds its byte limit")
             return status, raw
         raise Refused("GitHub API request failed")
 
@@ -1506,12 +1525,8 @@ def _list_releases(api, *, measured=None):
                     "GET", route, allowed=(200,),
                     limit=RELEASES_RESPONSE_LIMIT)
                 response_bytes = None
-        except Refused as error:
-            if "byte limit" in str(error):
-                raise Refused(
-                    "distribution release listing exceeds its response byte "
-                    "cap; refusing to truncate") from None
-            raise
+        except ResponseTooLarge:
+            raise ReleaseListingOverCap() from None
         if measured is not None and type(response_bytes) is int:
             measured.append({"page": page, "bytes": response_bytes})
         _require(type(document) is list, "distribution release listing is invalid")
@@ -1528,15 +1543,13 @@ def _list_releases(api, *, measured=None):
                      and type(row.get("prerelease")) is bool,
                      "distribution release entry is invalid")
             releases.append(row)
-            _require(len(releases) <= MAX_RELEASES,
-                     "distribution release listing is too large")
+            if len(releases) > MAX_RELEASES:
+                raise ReleaseListingOverCap()
         if len(document) < RELEASES_PAGE_SIZE:
             complete = True
             break
         if page == MAX_PAGES:
-            raise Refused(
-                "distribution release listing exceeds its page limit; "
-                "refusing to truncate")
+            raise ReleaseListingOverCap()
     _require(complete, "distribution release listing is incomplete")
     return releases
 
@@ -2607,6 +2620,9 @@ def _cli_main(argv, environ, *, transport=None, minisign_path=None):
         return 0
     except (StaleDraftRefused, DraftCreateRefused) as error:
         print(str(error), file=sys.stderr)
+        return 1
+    except ReleaseListingOverCap:
+        print(RELEASE_LISTING_REFUSED, file=sys.stderr)
         return 1
     except (Refused, SystemExit):
         messages = {

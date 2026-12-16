@@ -798,11 +798,9 @@ def _measure_release_listing(api):
             _require(type(raw) is bytes, "release listing response is invalid")
             document = json.loads(raw.decode("utf-8"))
             status, size = 200, len(raw)
-    except Refused as error:
-        if "byte limit" in str(error):
-            raise Refused(
-                "release listing exceeds its response byte cap; refusing to "
-                "truncate") from None
+    except release_publish.ResponseTooLarge:
+        raise release_publish.ReleaseListingOverCap() from None
+    except Refused:
         raise Refused("release listing measurement is unavailable") from None
     except Exception:
         raise Refused("release listing measurement is unavailable") from None
@@ -959,6 +957,9 @@ def main(argv=None, environ=None):
         if arguments.phase != "collect":
             raise Refused("invalid rehearsal evidence phase")
         collect_from_environment(environ)
+    except release_publish.ReleaseListingOverCap:
+        print(release_publish.RELEASE_LISTING_REFUSED, file=sys.stderr)
+        return 1
     except (Refused, SystemExit):
         print(REFUSED_MESSAGE, file=sys.stderr)
         return 1
