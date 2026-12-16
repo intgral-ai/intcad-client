@@ -361,6 +361,9 @@ struct Review {
 
 #[derive(Default)]
 pub(crate) struct State {
+    /// The Assistant's own contribution copy just opened: the running turn adopts the window's
+    /// next ready admission (the copy's page generation) instead of being refused by it.
+    pub(super) follow_copy: bool,
     #[cfg(feature = "test-support")]
     pub(super) last_spawns: usize,
     #[cfg(feature = "test-support")]
@@ -517,6 +520,20 @@ pub(crate) fn recognized(command: &str) -> Option<bool> {
     Kind::from_command(command).map(|kind| kind.effect() != ToolEffect::Read)
 }
 
+/// The turn that opened its own contribution copy adopts the window's next ready admission.
+pub(crate) fn follow_copy_readiness(app: &mut SolveApp) {
+    if !app.work_items_session.dispatch.follow_copy {
+        return;
+    }
+    let ready = crate::tickets::readiness_generation(app);
+    if ready == 0 {
+        return;
+    }
+    app.work_items_expected.store(ready, std::sync::atomic::Ordering::Release);
+    app.work_items_expected_account.store(crate::tickets::account_pin(app), std::sync::atomic::Ordering::Release);
+    app.work_items_session.dispatch.follow_copy = false;
+}
+
 /// The live admission id, or 0 off the native window.
 fn current_readiness(app: &SolveApp) -> u64 {
     #[cfg(feature = "test-support")]
@@ -659,10 +676,9 @@ pub(crate) fn capture(
         .active
         .clone()
         .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?;
-    // Every call here is the Assistant's: its lease names the agent the chat runs, acting for
-    // the signed-in account, never the person.
-    let agent = crate::agent_chat::work_actor_name(app);
-    let lease = super::admit_agent(app, &binding, &agent).map_err(|_| WorkFailure::new(Reason::Changed))?;
+    // Every call here is the Assistant's: its lease names the agent label pinned on the binding
+    // at binding time, acting for the signed-in account, never the person.
+    let lease = super::admit(app, &binding).map_err(|_| WorkFailure::new(Reason::Changed))?;
     let action = WorkAction::parse(
         control::execute_command(params).unwrap_or_default(),
         params.get("params").unwrap_or(&Value::Null),
@@ -764,7 +780,7 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
             worker.turn = turn;
             worker.reply = Some(reply);
         }
-        Err(error) => reply.finish(app, error.response(app), false),
+        Err(error) => reply.finish(app, error.response(app), false, false),
     }
 }
 
@@ -1575,6 +1591,7 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         );
     }
     let delivered = matches!(&result, Ok(Outcome::Delivered(_)));
+    let mut switched_copy = false;
     let result = match result {
         Ok(Outcome::Delivered(delivery)) => {
             crate::tickets::finish_window_delivery(
@@ -1608,6 +1625,9 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                     .is_ok()
                 });
             if opened {
+                crate::agent_chat::follow_contribution_copy(app);
+                app.work_items_session.dispatch.follow_copy = true;
+                switched_copy = true;
                 if rebind_opened_contribution(app, &worker.lease, &started).is_ok() {
                     crate::agent_chat::queue_goal_continuation(app);
                     Ok(json!({}))
@@ -1648,7 +1668,7 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             }
             Err(error) => error.response(app),
         };
-        reply.finish(app, value, effect);
+        reply.finish(app, value, effect, switched_copy);
     }
     ctx.request_repaint();
 }

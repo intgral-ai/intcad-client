@@ -2282,6 +2282,14 @@ pub fn test_work_actor_name(app: &SolveApp) -> String {
     work_actor_name(app)
 }
 
+/// The Assistant's actor label for a Work Items binding, when this window has an Assistant (a
+/// chat backend or a host-composed agent name); `None` for a bind without one.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn assistant_binding_label(app: &SolveApp) -> Option<String> {
+    (app.agent_chat.backend.is_some() || app.tickets.host.agent.as_deref().is_some_and(|name| !name.trim().is_empty()))
+        .then(|| work_actor_name(app))
+}
+
 /// The name a Work Items commit records for the Assistant: the agent the chat is running, in
 /// the form the actor trailer accepts (one line, no colons, at most 200 bytes). An agent that
 /// has not said its name yet records the built-in Assistant's.
@@ -2302,6 +2310,14 @@ pub(crate) fn work_actor_name(app: &SolveApp) -> String {
     }
     let name = name.trim();
     if name.is_empty() { "Intcad Assistant".to_owned() } else { name.to_owned() }
+}
+
+/// The Assistant's own contribution copy just opened in the window: the running turn follows it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn follow_contribution_copy(app: &mut SolveApp) {
+    if let Some(backend) = app.agent_chat.backend.as_mut() {
+        backend.follow_contribution_copy();
+    }
 }
 
 /// Whether this window's conversation may reach Work Items: only the Assistant this package

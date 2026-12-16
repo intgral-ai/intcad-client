@@ -96,6 +96,9 @@ pub struct ControlRequest {
     /// on another revision. `None` (the host bridge lane) pins the design at capture.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) work_document: Option<solidcraft_engine::DocumentStamp>,
+    /// The packaged Assistant's turn pin: a successful Work Items write that moved the design
+    /// (a save, opening its contribution copy) advances it when `work_document` was its value.
+    pub(crate) work_pin: Option<std::sync::Arc<std::sync::Mutex<Option<solidcraft_engine::DocumentStamp>>>>,
     /// Original document precondition and tab context, pinned at first host admission.
     pub(crate) guarded: Option<crate::execution_guard::GuardedAdmission>,
     /// Where this request entered Intcad. Only the host's named constructors set it from the
@@ -328,6 +331,7 @@ impl ControlRequest {
             work_admission: None,
             #[cfg(not(target_arch = "wasm32"))]
             work_document: None,
+        work_pin: None,
             guarded: None,
             entry,
             operation,
@@ -397,6 +401,7 @@ impl ControlRequest {
             work_admission: None,
             #[cfg(not(target_arch = "wasm32"))]
             work_document: None,
+        work_pin: None,
             guarded: None,
             entry,
             operation,
@@ -438,6 +443,7 @@ impl ControlRequest {
             work_admission: None,
             #[cfg(not(target_arch = "wasm32"))]
             work_document: None,
+        work_pin: None,
             guarded: None,
             entry: EntryCategory::GuiBridgeMcp,
             operation: None,
@@ -500,6 +506,7 @@ impl ControlRequest {
             work_admission: None,
             #[cfg(not(target_arch = "wasm32"))]
             work_document: None,
+        work_pin: None,
             guarded: None,
             entry: EntryCategory::Unknown,
             operation: None,
@@ -625,6 +632,7 @@ pub(crate) fn reissue(parts: Reissue, method: impl Into<String>, params: Value) 
         work_admission: None,
         #[cfg(not(target_arch = "wasm32"))]
         work_document: None,
+        work_pin: None,
         guarded: None,
         entry,
         operation,
@@ -3060,12 +3068,29 @@ fn dedicated_project_write(req: &ControlRequest) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// A successful Work Items write that moved the design (a save, or opening the Assistant's own
+/// contribution copy) advances the Assistant's turn pin to the resulting design stamp, only when
+/// the write's pre-call stamp was the pin. A person's edit or a refusal never reaches here.
+#[cfg(not(target_arch = "wasm32"))]
+fn advance_work_pin(app: &mut SolveApp, req: &ControlRequest) {
+    let (Some(slot), Some(pre)) = (&req.work_pin, &req.work_document) else { return };
+    if let Ok(mut pin) = slot.lock()
+        && pin.as_ref() == Some(pre)
+    {
+        *pin = Some(app.session.document_stamp());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl WindowWorkCompletion {
     pub(crate) fn started_flag(&self) -> Arc<AtomicBool> {
         self.req.work_started.clone()
     }
 
-    pub(crate) fn finish(self, app: &mut SolveApp, reply: Value, may_have_written: bool) {
+    pub(crate) fn finish(self, app: &mut SolveApp, reply: Value, may_have_written: bool, moved_design: bool) {
+        if moved_design && reply["ok"] == true {
+            advance_work_pin(app, &self.req);
+        }
         let evidence = if reply["ok"] == true {
             ResultEvidence::Effect
         } else if may_have_written {
@@ -3132,6 +3157,9 @@ fn work_save_response(app: &SolveApp, status: &str, key: &str) -> ControlRespons
 #[cfg(not(target_arch = "wasm32"))]
 impl WorkSaveCompletion {
     pub(crate) fn finish(self, app: &mut SolveApp, result: WorkSaveResult) {
+        if !matches!(result, WorkSaveResult::Refused(_) | WorkSaveResult::SaveUnverified | WorkSaveResult::RecordUnverified) {
+            advance_work_pin(app, &self.req);
+        }
         if let Some((checkout, design, account)) = self.origin {
             crate::tickets::record_design_notice(app, checkout, design, account,
                 crate::tickets::DesignNotice::SaveStatus(result.status_and_key().1));

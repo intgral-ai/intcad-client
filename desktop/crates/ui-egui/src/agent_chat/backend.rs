@@ -252,6 +252,9 @@ pub trait ChatBackend {
     /// The trusted cancellation flag of the turn about to start. Backends that bridge tool calls
     /// attach it at the host boundary; model/runtime arguments never supply it.
     fn set_turn_control(&mut self, _active: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
+    /// The Assistant's own contribution-copy open just switched the window to the copy: the
+    /// next document change belongs to the running turn (it keeps going in the copy).
+    fn follow_contribution_copy(&mut self) {}
     /// A fresh desktop-owned check for the private bridge of the next prompt.
     fn set_bridge_scope_check(&mut self, _check: Option<intcad_entitlement::BridgeScopeCheck>) {}
     /// The app's live Work Items readiness, so a bridged call never outlives a usable panel.

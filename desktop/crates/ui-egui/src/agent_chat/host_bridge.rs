@@ -281,6 +281,7 @@ impl ChatBackend {
         // lane's stamp for the turn the agent was given, or its last window stamp when it has no
         // turn pin.
         if work {
+            request.work_pin = self.turn_pin.clone();
             request.work_document = self.turn_pin.as_ref().and_then(|slot| slot.lock().ok().and_then(|stamp| stamp.clone()))
                 .or_else(|| self.acp_document.clone())
                 .or_else(|| {
@@ -449,6 +450,7 @@ impl Backend for ChatBackend {
         let account = self.work_account.load(std::sync::atomic::Ordering::Acquire);
         let expected_account = self.work_expected_account.load(std::sync::atomic::Ordering::Acquire);
         if expected == 0 || ready != expected || account != expected_account {
+            
             let locale = self.provenance.as_ref().map_or(crate::i18n::Locale::for_language(""), |p| p.locale);
             return Some(crate::work_items_session::dispatch::unavailable_in(locale));
         }

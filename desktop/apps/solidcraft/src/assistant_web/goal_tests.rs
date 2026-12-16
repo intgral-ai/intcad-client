@@ -11483,10 +11483,10 @@ fn one_turn_starts_a_copy_edits_saves_then_reads_and_writes_are_admitted() {
     // One Assistant turn works the ticket through its copy, edits, saves, then reads and writes.
     let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
         (100, "work_item_start_contribution", json!({"item": ticket})),
-        (200, "execute", json!({"command":"solid.sphere","params":{"diameter":2}})),
-        (3000, "work_item_save", json!({})),
-        (300, "work_item_list", json!({})),
-        (100, "work_item_create", json!({"kind":"ticket","title":"After the save"})),
+        (300, "execute", json!({"command":"solid.sphere","params":{"diameter":2}})),
+        (4000, "work_item_save", json!({})),
+        (500, "work_item_list", json!({})),
+        (200, "work_item_create", json!({"kind":"ticket","title":"After the save"})),
     ]);
     ui::agent_chat::new_chat(&mut usable.app);
     drive_packaged_chat(&mut usable, &record, |lines, app| {
@@ -11538,9 +11538,9 @@ fn a_person_edit_after_the_save_refuses_the_turns_later_write() {
     ui::work_items_session::end(&mut usable.app, &binding).unwrap();
     let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
         (100, "work_item_start_contribution", json!({"item": ticket})),
-        (200, "execute", json!({"command":"solid.sphere","params":{"diameter":2}})),
-        (3000, "work_item_save", json!({})),
-        (5000, "work_item_create", json!({"kind":"ticket","title":"After the person edit"})),
+        (300, "execute", json!({"command":"solid.sphere","params":{"diameter":2}})),
+        (4000, "work_item_save", json!({})),
+        (4000, "work_item_create", json!({"kind":"ticket","title":"After the person edit"})),
     ]);
     ui::agent_chat::new_chat(&mut usable.app);
     drive_packaged_chat(&mut usable, &record, |lines, app| {

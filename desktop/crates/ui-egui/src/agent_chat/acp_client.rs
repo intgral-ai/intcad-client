@@ -183,6 +183,9 @@ struct PackagedCad {
     /// command that ran on it: a Work Items call is judged against what the agent saw, never
     /// against a person's edit UI polling picked up while the model was thinking.
     turn_pin: Arc<std::sync::Mutex<Option<DocumentStamp>>>,
+    /// The Assistant's own contribution copy was just opened: the running turn follows the new
+    /// design (one document/project change) instead of ending on it.
+    follow_copy: bool,
     next_active: Option<Arc<AtomicBool>>,
     next_check: Option<BridgeScopeCheck>,
     /// The app's live Work Items readiness, read before each bridged Work Items call.
@@ -372,6 +375,7 @@ impl AcpBackend {
             wake,
             document: None,
             turn_pin: Arc::new(std::sync::Mutex::new(None)),
+            follow_copy: false,
             next_active: None,
             next_check: None,
             next_ready: None,
@@ -1270,16 +1274,36 @@ impl ChatBackend for AcpBackend {
     }
 
     fn set_project(&mut self, root: Option<&std::path::Path>) {
+        let follow = self.cad.as_mut().is_some_and(|cad| std::mem::take(&mut cad.follow_copy));
         if self.project.as_deref() != root {
-            self.revoke_cad();
+            // The Assistant's own contribution copy is the same project's work: the turn goes on.
+            if !follow {
+                self.revoke_cad();
+            }
             self.project = root.map(std::path::Path::to_path_buf);
+        }
+    }
+
+    fn follow_contribution_copy(&mut self) {
+        if let Some(cad) = &mut self.cad {
+            cad.follow_copy = true;
         }
     }
 
     fn set_document(&mut self, document_id: &str, revision: u64) {
         if let Some(cad) = &mut self.cad {
             if cad.document.as_ref().is_some_and(|previous| previous.document_id != document_id) {
-                cad.retire();
+                if cad.follow_copy && cad.turn.is_some() {
+                    // The Assistant's own copy switch: the running turn adopts the copy's design.
+                    if let Some(turn) = cad.turn.as_mut() {
+                        turn.document_id = document_id.to_owned();
+                    }
+                    if let Ok(mut pin) = cad.turn_pin.lock() {
+                        *pin = Some(DocumentStamp { document_id: document_id.to_owned(), revision });
+                    }
+                } else {
+                    cad.retire();
+                }
             }
             cad.document = Some(DocumentStamp { document_id: document_id.to_owned(), revision });
             // Between turns the pin is the live design, so the next turn starts from it. Inside a
@@ -1448,6 +1472,7 @@ pub(super) fn test_packaged_session_new(tickets: Option<&str>, guess: bool, prov
         wake: Arc::new(|| {}),
         document: None,
         turn_pin: Arc::new(std::sync::Mutex::new(None)),
+        follow_copy: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -1535,6 +1560,7 @@ awk -v rec="$rec" '
         wake,
         document: None,
         turn_pin: Arc::new(std::sync::Mutex::new(None)),
+        follow_copy: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -1645,6 +1671,7 @@ awk -v rec="$rec" -v first="$2" -v firstargs="$3" -v second="$4" -v secondargs="
         wake,
         document: None,
         turn_pin: Arc::new(std::sync::Mutex::new(None)),
+        follow_copy: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -1714,6 +1741,7 @@ awk -v rec="$rec" '
         wake,
         document: None,
         turn_pin: Arc::new(std::sync::Mutex::new(None)),
+        follow_copy: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -1781,6 +1809,7 @@ awk -v rec="$rec" -v first="$2" -v second="$3" '
         wake,
         document: None,
         turn_pin: Arc::new(std::sync::Mutex::new(None)),
+        follow_copy: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -1843,6 +1872,7 @@ awk -v rec="$rec" '
         wake,
         document: None,
         turn_pin: Arc::new(std::sync::Mutex::new(None)),
+        follow_copy: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -1860,8 +1890,9 @@ awk -v rec="$rec" '
     backend
 }
 
-/// A packaged Assistant that follows a scripted plan in one turn: each entry waits its delay,
-/// then sends one `_intcad/cad/tool` callback, in order. Every line either side sends is recorded.
+/// A packaged Assistant that follows a scripted plan in one turn: each entry is sent after the
+/// previous call was answered and its delay passed, so a test can act between two calls. Every
+/// line either side sends is recorded.
 #[cfg(all(unix, feature = "test-support"))]
 pub(super) fn test_packaged_chat_plan(
     record: &std::path::Path, tools: Sender<crate::ControlRequest>, wake: Arc<dyn Fn() + Send + Sync>,
@@ -1873,12 +1904,25 @@ rec="$1"
 : > "$rec"
 awk -v rec="$rec" '
 { print $0 >> rec; fflush(rec)
-  if (waiting > 0 && index($0, "\"id\":" waiting) > 0 && ($0 ~ /"result"/ || $0 ~ /"error"/)) {
-    out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"stopReason\":\"end_turn\"}}", promptid)
-    print out; print out >> rec; fflush(); fflush(rec)
-    waiting = 0
-    next
-  }
+  if (expect > 0 && index($0, "\"id\":" expect) > 0 && ($0 ~ /"result"/ || $0 ~ /"error"/)) {
+"#,
+    );
+    for (index, (delay, _name, _arguments)) in calls.iter().enumerate().take(calls.len().saturating_sub(1)) {
+        let id = 900 + index + 1;
+        script.push_str(&format!(
+            "    if (expect == base + {id}) {{\n      system(\"sleep {}\")\n      out = \"{{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":\" (base + {next}) \",\\\"method\\\":\\\"_intcad/cad/tool\\\",\\\"params\\\":{{\\\"sessionId\\\":\\\"\" session \"\\\",\\\"turn\\\":\\\"\" turn \"\\\",\\\"name\\\":\\\"{nextname}\\\",\\\"arguments\\\":{nextargs}}}}}\"\n      print out; print out >> rec; fflush(); fflush(rec)\n      expect = base + {next}\n      next\n    }}\n",
+            f64::from(*delay as u32) / 1000.0,
+            next = id + 1,
+            nextname = calls.get(index + 1).map_or("", |(_, name, _)| *name),
+            nextargs = calls.get(index + 1).map_or_else(String::new, |(_, _, arguments)| arguments.to_string().replace('"', "\\\"")),
+        ));
+    }
+    script.push_str(&format!(
+        "    if (expect == base + {last}) {{\n      out = sprintf(\"{{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":%s,\\\"result\\\":{{\\\"stopReason\\\":\\\"end_turn\\\"}}}}\", promptid)\n      print out; print out >> rec; fflush(); fflush(rec)\n      expect = 0\n      next\n    }}\n",
+        last = 900 + calls.len(),
+    ));
+    script.push_str(
+        r#"  }
   if ($0 ~ /"method":"initialize"/) {
     match($0, /"id":[0-9]+/); id = substr($0, RSTART + 5, RLENGTH - 5)
     out = sprintf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"agentInfo\":{\"name\":\"fake\"}}}", id)
@@ -1899,15 +1943,14 @@ awk -v rec="$rec" '
     base = prompts++ * 100
 "#,
     );
-    for (index, (delay, name, arguments)) in calls.iter().enumerate() {
-        let id = 900 + index + 1;
+    if let Some((delay, name, arguments)) = calls.first() {
+        let id = 901;
         let args = arguments.to_string().replace('"', "\\\"");
         script.push_str(&format!(
-            "    system(\"sleep {}\")\n    out = \"{{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":\" (base + {id}) \",\\\"method\\\":\\\"_intcad/cad/tool\\\",\\\"params\\\":{{\\\"sessionId\\\":\\\"\" session \"\\\",\\\"turn\\\":\\\"\" turn \"\\\",\\\"name\\\":\\\"{name}\\\",\\\"arguments\\\":{args}}}}}\"\n    print out; print out >> rec; fflush(); fflush(rec)\n",
+            "    system(\"sleep {}\")\n    out = \"{{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":\" (base + {id}) \",\\\"method\\\":\\\"_intcad/cad/tool\\\",\\\"params\\\":{{\\\"sessionId\\\":\\\"\" session \"\\\",\\\"turn\\\":\\\"\" turn \"\\\",\\\"name\\\":\\\"{name}\\\",\\\"arguments\\\":{args}}}}}\"\n    print out; print out >> rec; fflush(); fflush(rec)\n    expect = base + {id}\n",
             f64::from(*delay as u32) / 1000.0
         ));
     }
-    script.push_str(&format!("    waiting = base + {}\n", 900 + calls.len()));
     script.push_str("    next\n  }\n}'\n");
     let argv = [
         "sh".to_string(), "-c".to_string(), script, "sh".to_string(),
@@ -1920,6 +1963,7 @@ awk -v rec="$rec" '
         wake,
         document: None,
         turn_pin: Arc::new(std::sync::Mutex::new(None)),
+        follow_copy: false,
         next_active: None,
         next_check: None,
         next_ready: None,
