@@ -201,6 +201,21 @@ class AgentFixture(base.SameRunFixture):
             "target": target,
         }
 
+    def windows_runtime_evidence(self, loaded=None):
+        loaded = agent_fixtures.RUNTIMES[0] if loaded is None else loaded
+        root = "C:\\r2\\ws\\p"
+        shared = [
+            "C:\\Windows\\System32\\ntdll.dll",
+            root + "\\node.exe",
+            root + "\\node_modules\\@libsql\\win32-x64-msvc\\index.node",
+            root + "\\" + loaded.replace("/", "\\"),
+        ]
+        runtime = tools.check_vc_runtime_loaded(
+            {"libsql": True, "astGrep": True, "sharedObjects": shared},
+            root, tool_fixtures.RECEIPT)
+        runtime["sha256"] = tool_fixtures.sha(agent_fixtures.DLL)
+        return runtime
+
     def make_smoke(self, lane, tree, *, run="default", target="default",
                    tree_sha=None, record_sha=None, image="default",
                    mutate=None):
@@ -218,13 +233,7 @@ class AgentFixture(base.SameRunFixture):
                  "summary": {"summary": "all passed", "cases": 28},
                  "log": log, "logSha256": sha(b"smoke\n")}
         if target == tools.WINDOWS_TARGET:
-            smoke["vcRuntime"] = {
-                "status": "PASS",
-                "loaded": [
-                    "node_modules/@libsql/win32-x64-msvc/VCRUNTIME140.dll"],
-                "sha256": tool_fixtures.sha(agent_fixtures.DLL),
-                "logSha256": sha(b"smoke\n"),
-            }
+            smoke["vcRuntime"] = self.windows_runtime_evidence()
         smoked = replace(tree["agent"], target=target, smoke=smoke)
         raw = agent_tree.smoke_record(
             smoked, tree_sha256=tree_sha, record_sha256=record_sha, run=run,
@@ -581,6 +590,68 @@ class LoadAgentInputsTests(AgentFixture):
                 with self.refusal():
                     self.load_agent(lane)
 
+    def test_windows_smoke_runtime_evidence_accepts_planned_copies(self):
+        targets = list(agent_fixtures.RUNTIMES)
+        self.assertEqual(len(targets), 2)
+        tree = self.agent_data["msi"]["tree"]
+        for loaded in ([targets[0]], [targets[1]], targets):
+            with self.subTest(loaded=loaded):
+                raw = self.make_smoke(
+                    "msi", tree,
+                    mutate=lambda doc, loaded=loaded: doc["smoke"][
+                        "vcRuntime"].__setitem__("loaded", list(loaded)))
+                self.install_agent("msi", tree, smoke_raw=raw)
+                result = self.load_agent("msi")
+                self.assertIs(result.agent.smoke["selfAttested"], True)
+                self.assertEqual(set(result.agent.smoke["vcRuntime"]["loaded"]),
+                                 set(loaded))
+                self.assertEqual(result.agent.smoke["vcRuntime"]["sha256"],
+                                 tool_fixtures.sha(agent_fixtures.DLL))
+
+    def test_windows_smoke_runtime_evidence_must_match_plan_and_measured_dll(self):
+        lane = "msi"
+        targets = agent_fixtures.RUNTIMES
+        cases = (
+            ("unplanned path", lambda doc: doc["smoke"]["vcRuntime"].__setitem__(
+                "loaded", ["VCRUNTIME140.dll"]),
+             "outside the reviewed plan"),
+            ("unplanned nested path", lambda doc: doc["smoke"][
+                "vcRuntime"].__setitem__(
+                    "loaded", ["node_modules/evil/VCRUNTIME140.dll"]),
+             "outside the reviewed plan"),
+            ("backslash path", lambda doc: doc["smoke"]["vcRuntime"].__setitem__(
+                "loaded", [targets[0].replace("/", "\\")]),
+             "outside the reviewed plan"),
+            ("noncanonical case", lambda doc: doc["smoke"][
+                "vcRuntime"].__setitem__("loaded", [targets[0].lower()]),
+             "outside the reviewed plan"),
+            ("duplicate path", lambda doc: doc["smoke"]["vcRuntime"].__setitem__(
+                "loaded", [targets[0], targets[0]]), "more than once"),
+            ("empty loaded", lambda doc: doc["smoke"]["vcRuntime"].__setitem__(
+                "loaded", []), None),
+            ("wrong digest", lambda doc: doc["smoke"]["vcRuntime"].__setitem__(
+                "sha256", "sha256:" + "1" * 64), "digest"),
+            ("null digest", lambda doc: doc["smoke"]["vcRuntime"].__setitem__(
+                "sha256", None), "digest"),
+            ("missing digest", lambda doc: doc["smoke"][
+                "vcRuntime"].pop("sha256"), None),
+            ("wrong status", lambda doc: doc["smoke"]["vcRuntime"].__setitem__(
+                "status", "FAIL"), None),
+            ("missing vc runtime", lambda doc: doc["smoke"].pop("vcRuntime"),
+             None),
+        )
+        for label, change, message in cases:
+            with self.subTest(label=label):
+                self.setUp()
+                self.mutate_smoke(lane, change)
+                if message is None:
+                    with self.refusal():
+                        self.load_agent(lane)
+                else:
+                    with self.assertRaisesRegex(package_inputs.Refused,
+                                                message):
+                        self.load_agent(lane)
+
     def test_native_smoke_locators_and_artifacts_are_required(self):
         locators = deepcopy(self.agent_locators["msi"])
         del locators["smoke"]
@@ -599,9 +670,13 @@ class LoadAgentInputsTests(AgentFixture):
         with self.refusal():
             self.load_agent("dmg", routes=self.routes_with_listing(
                 list(missing.values())))
-        self.blobs[smoke_name("dmg")] = base.archive({
-            agent_tree.SMOKE_RECORD_NAME: b"{}", "extra": b"x"})
-        with self.refusal():
+        valid_smoke = self.agent_data["dmg"]["smoke_raw"]
+        bad_zip = base.archive({
+            agent_tree.SMOKE_RECORD_NAME: valid_smoke, "extra": b"x"})
+        self.replace(smoke_name("dmg"), SMOKE_IDS["dmg"], bad_zip)
+        self.agent_locators["dmg"]["smoke"]["artifact_digest"] = sha(bad_zip)
+        with self.assertRaisesRegex(package_inputs.Refused,
+                                    "artifact ZIP member set mismatch"):
             self.load_agent("dmg")
 
     def test_wrong_lane_trusted_sha_or_shared_identity_is_refused(self):

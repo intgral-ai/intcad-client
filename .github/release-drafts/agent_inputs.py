@@ -16,8 +16,11 @@ the trusted control commit; nullable reference-only identities are refused.
 Linux requires the in-tree PASS in the tree record; native targets require a
 separate smoke PASS whose record matches the run, target, tree, record and
 the lock's runner image. Smoke outcomes remain self-attested and never replace
-the independent tree measurement. The Windows runtime plan is read only from
-an admitted candidate export that was re-hashed by ``read_candidate``.
+the independent tree measurement; the Windows smoke's self-reported runtime
+load list and digest are cross-checked against the reviewed runtime plan and
+the independently measured DLL bytes in the verified tree. The Windows
+runtime plan is read only from an admitted candidate export that was re-hashed
+by ``read_candidate``.
 
 No candidate code is executed, nothing is uploaded or approved, and the
 waiting-run ``load_release`` path is untouched.
@@ -185,11 +188,13 @@ def load_agent_inputs(
     )
 
     source = None
+    runtime_plan = None
     if target == tools.WINDOWS_TARGET:
         destination = root / "candidate"
         package.export_candidate(repository, shared, destination)
         candidate = package.read_candidate(destination, shared)
         source = candidate.root
+        runtime_plan = tools._vc_plan(source, lock)
     agent = agent_tree.load_tree(
         archive_path, record_path, root / "tree",
         tree_sha256=parsed["agent"]["tree_sha256"],
@@ -223,6 +228,8 @@ def load_agent_inputs(
             record_sha256=parsed["agent"]["record_sha256"],
             shared=shared, lock=lock,
         )
+        if target == tools.WINDOWS_TARGET:
+            _require_windows_runtime_evidence(agent, plan=runtime_plan)
         smoke_pin = package._artifact_pin(smoke_actual)
         smoke_sha256 = parsed["smoke"]["smoke_sha256"]
 
@@ -464,6 +471,77 @@ def _require_smoke_identity(raw, *, lane, target, tree_sha256, record_sha256,
         document.get("hostImage"), lock,
         label="agent smoke record host image",
         expected_label=NATIVE_SMOKE_RUNNERS[lane],
+    )
+
+
+def _require_windows_runtime_evidence(agent, *, plan):
+    """Cross-check the Windows smoke's self-reported runtime load evidence.
+
+    ``agent_tree.accept_smoke`` validates the record shape and keeps the
+    outcome self-attested. Its reported ``vcRuntime`` remains a statement by
+    the candidate smoke job, so compare it with the reviewed plan resolved
+    from the trusted tool lock and admitted candidate receipt, and with the
+    independently measured bytes at those locations in the verified tree.
+    One or both planned runtime copies may have loaded, as the production
+    ``check_vc_runtime_loaded`` accepts; every reported path must be a
+    standard relative planned location and every reported digest must be the
+    measured, planned VCRUNTIME bytes. The smoke outcome is not relabelled.
+    """
+    intake._require(agent.target == tools.WINDOWS_TARGET,
+                    "Windows runtime evidence belongs to another target")
+    smoke = agent.smoke
+    runtime = smoke.get("vcRuntime") if type(smoke) is dict else None
+    intake._require(type(runtime) is dict and runtime.get("status") == "PASS",
+                    "the Windows smoke did not report a passed runtime probe")
+    loaded = runtime.get("loaded")
+    intake._require(
+        type(loaded) is list and bool(loaded)
+        and all(type(item) is str and bool(item) for item in loaded),
+        "the Windows smoke runtime probe listed no loaded runtime files",
+    )
+    intake._require(len(set(loaded)) == len(loaded),
+                    "the Windows smoke runtime probe listed a runtime file more than once")
+    reported = runtime.get("sha256")
+    intake._require(intake._matches(intake.SHA, reported),
+                    "the Windows smoke runtime probe reported no runtime digest")
+    targets = {}
+    for file in plan["files"]:
+        pin = (file["sha256"], file["bytes"])
+        for within in file["targets"]:
+            intake._require(within not in targets,
+                            "the reviewed runtime plan lists a path more than once")
+            targets[within] = pin
+    rows = {row["path"]: row for row in agent.inventory}
+    digests = set()
+    for within in loaded:
+        pin = targets.get(within)
+        intake._require(
+            pin is not None,
+            f"the Windows smoke reported a runtime load outside the reviewed "
+            f"plan: {within!r}",
+        )
+        row = rows.get(within)
+        intake._require(
+            row is not None,
+            f"the Windows smoke reported a runtime file not in the verified "
+            f"tree: {within!r}",
+        )
+        path = agent.root.joinpath(*within.split("/"))
+        try:
+            size, digest = tools._file_digest(path, tools.MAX_TOOL_BYTES)
+        except (OSError, tools.Refused):
+            raise Refused(
+                f"the Windows runtime file {within!r} cannot be measured") from None
+        intake._require(
+            digest == pin[0] and pin[1] in (None, size)
+            and digest == row["sha256"] and size == row["size"],
+            f"the Windows runtime file {within!r} differs from the reviewed "
+            "runtime plan or the verified tree",
+        )
+        digests.add(digest)
+    intake._require(
+        len(digests) == 1 and digests == {reported},
+        "the Windows smoke runtime digest does not match the measured runtime files",
     )
 
 
