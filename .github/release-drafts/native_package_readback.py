@@ -101,6 +101,15 @@ _IMAGE_FILE_DLL = 0x2000
 _MACHO_64 = {b"\xcf\xfa\xed\xfe": "<", b"\xfe\xed\xfa\xcf": ">"}
 _ARM64_CPU_TYPE = 0x0100000C
 _MH_EXECUTE = 2
+_MACHO_HEADER_64 = 32
+_MACHO_SEGMENT_64 = 72
+_MACHO_SECTION_64 = 80
+_MACHO_LC_SEGMENT_64 = 0x19
+_MACHO_MAIN = 24
+_MACHO_LC_MAIN = 0x80000028
+_MACHO_VM_PROT_EXECUTE = 0x4
+_MACHO_MAX_LOAD_COMMANDS = 4096
+_UINT64 = 1 << 64
 
 
 def _require_pe_executable(path, name):
@@ -136,6 +145,76 @@ def _require_pe_executable(path, name):
         raise Refused(f"{name} is not a Windows PE executable") from None
 
 
+def _require_macho_executable_slice(view, start, end, name):
+    size = end - start
+    _require(size >= _MACHO_HEADER_64,
+             f"{name} is not a 64-bit ARM64 Mach-O executable")
+    magic = bytes(view[start:start + 4])
+    order = _MACHO_64.get(magic)
+    _require(order is not None,
+             f"{name} is not a 64-bit ARM64 Mach-O executable")
+    (cputype, _cpusubtype, filetype, ncmds, sizeofcmds, _flags,
+     _reserved) = struct.unpack_from(order + "iiIIIII", view, start + 4)
+    _require(cputype == _ARM64_CPU_TYPE,
+             f"{name} is not an ARM64 Mach-O executable")
+    _require(filetype == _MH_EXECUTE,
+             f"{name} is not an executable Mach-O image")
+    _require(0 < ncmds <= _MACHO_MAX_LOAD_COMMANDS and sizeofcmds >= 8,
+             f"{name} has no valid Mach-O load commands")
+    commands_start = start + _MACHO_HEADER_64
+    commands_end = commands_start + sizeofcmds
+    _require(commands_end <= end,
+             f"{name} has truncated Mach-O load commands")
+    segments, main_entries = [], []
+    cursor = commands_start
+    for _ in range(ncmds):
+        _require(cursor + 8 <= commands_end,
+                 f"{name} has unbounded Mach-O load commands")
+        cmd, cmdsize = struct.unpack_from(order + "II", view, cursor)
+        _require(cmdsize >= 8 and cmdsize % 4 == 0
+                 and cursor + cmdsize <= commands_end,
+                 f"{name} has an invalid Mach-O load command size")
+        if cmd == _MACHO_LC_SEGMENT_64:
+            _require(cmdsize >= _MACHO_SEGMENT_64,
+                     f"{name} has an invalid Mach-O segment command")
+            (vmaddr, vmsize, fileoff, filesize, maxprot, initprot,
+             nsects, _segflags) = struct.unpack_from(
+                 order + "QQQQiiII", view, cursor + 24)
+            _require(cmdsize >= _MACHO_SEGMENT_64
+                     + nsects * _MACHO_SECTION_64,
+                     f"{name} has Mach-O sections outside its segment command")
+            _require(vmaddr + vmsize <= _UINT64 and fileoff <= size
+                     and filesize <= size - fileoff and filesize <= vmsize,
+                     f"{name} has a Mach-O segment outside the slice")
+            segments.append((vmaddr, vmsize, fileoff, filesize,
+                             maxprot, initprot))
+        elif cmd == _MACHO_LC_MAIN:
+            _require(cmdsize == _MACHO_MAIN,
+                     f"{name} has an invalid Mach-O LC_MAIN command")
+            entryoff, _stacksize = struct.unpack_from(
+                order + "QQ", view, cursor + 8)
+            main_entries.append(entryoff)
+        cursor += cmdsize
+    _require(cursor == commands_end,
+             f"{name} has unbounded Mach-O load commands")
+    _require(len(main_entries) == 1,
+             f"{name} has no unique Mach-O LC_MAIN entry point")
+    entryoff = main_entries[0]
+    _require(entryoff >= _MACHO_HEADER_64 + sizeofcmds,
+             f"{name} has an LC_MAIN entry point inside the Mach-O headers")
+    executable = [
+        segment for segment in segments
+        if segment[4] & _MACHO_VM_PROT_EXECUTE
+        and segment[5] & _MACHO_VM_PROT_EXECUTE and segment[3] > 0
+    ]
+    _require(bool(executable),
+             f"{name} has no executable Mach-O segment")
+    _require(any(segment[2] <= entryoff < segment[2] + segment[3]
+                 and entryoff - segment[2] < segment[1]
+                 for segment in executable),
+             f"{name} has an LC_MAIN entry outside its executable mapping")
+
+
 def _require_macho_arm64_executable(path, name):
     try:
         with _regular(path) as stream:
@@ -150,16 +229,7 @@ def _require_macho_arm64_executable(path, name):
                         f"{name} is not an ARM64 Mach-O executable: {error}"
                     ) from None
                 for _label, start, end in parts:
-                    magic = bytes(view[start:start + 4])
-                    order = _MACHO_64.get(magic)
-                    _require(order is not None and end - start >= 32,
-                             f"{name} is not a 64-bit ARM64 Mach-O executable")
-                    cputype = struct.unpack_from(order + "i", view, start + 4)[0]
-                    filetype = struct.unpack_from(order + "I", view, start + 12)[0]
-                    _require(cputype == _ARM64_CPU_TYPE,
-                             f"{name} is not an ARM64 Mach-O executable")
-                    _require(filetype == _MH_EXECUTE,
-                             f"{name} is not an executable Mach-O image")
+                    _require_macho_executable_slice(view, start, end, name)
     except OSError:
         raise Refused(f"{name} is not an ARM64 Mach-O executable") from None
 

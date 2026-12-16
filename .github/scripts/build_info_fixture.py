@@ -44,19 +44,25 @@ def elf(*records, filler=b"synthetic ELF section bytes\n"):
 
 
 def elf_executable(*records, filler=b"synthetic ELF64 x86_64 section bytes\n"):
-    """A structurally valid x86_64 ELF64 executable holding ``records``."""
+    """A loadable PIE ELF64 x86_64 executable holding ``records``.
+
+    Its entry point maps into the file-backed executable PT_LOAD segment.
+    """
     phoff, phentsize = 64, 56
     payload = filler + b"".join(raw + filler for raw in records)
-    total = phoff + phentsize + len(payload)
+    if not payload:
+        payload = bytes(8)
+    entry = phoff + phentsize
+    total = entry + len(payload)
     header = bytearray(64)
     header[:4] = b"\x7fELF"
     header[4], header[5], header[6] = 2, 1, 1
     struct.pack_into(
         "<HHIQQQIHHHHHH", header, 16,
-        2, 62, 1, 0x401000, phoff, 0, 0, 64, phentsize, 1, 64, 0, 0,
+        3, 62, 1, entry, phoff, 0, 0, 64, phentsize, 1, 64, 0, 0,
     )
     program = struct.pack(
-        "<IIQQQQQQ", 1, 5, 0, 0x400000, 0x400000, total, total, 0x1000,
+        "<IIQQQQQQ", 1, 5, 0, 0, 0, total, total, 0x1000,
     )
     return bytes(header) + program + payload
 
@@ -67,9 +73,31 @@ def pe(*records):
 
 
 def macho(*records, cputype=CPU_ARM64, filler=b"synthetic __const bytes\n"):
-    """A thin 64-bit Mach-O shell (a 32-byte header) whose data holds ``records``."""
-    return MH_MAGIC_64 + struct.pack("<iiIIIII", cputype, 0, 2, 0, 0, 0, 0) + filler + \
-        b"".join(raw + filler for raw in records)
+    """A loadable thin 64-bit Mach-O executable holding ``records``.
+
+    The image has a bounded __TEXT executable segment with one __text section
+    and an LC_MAIN entry point inside the file-backed __TEXT payload.
+    """
+    payload = filler + b"".join(raw + filler for raw in records)
+    if not payload:
+        payload = bytes(8)
+    segment_size = 72 + 80
+    main_size = 24
+    commands_size = segment_size + main_size
+    entryoff = 32 + commands_size
+    total = entryoff + len(payload)
+    vmaddr = 0x100000000
+    header = MH_MAGIC_64 + struct.pack(
+        "<iiIIIII", cputype, 0, 2, 2, commands_size, 0, 0)
+    segment = struct.pack(
+        "<II16sQQQQiiII", 0x19, segment_size, b"__TEXT".ljust(16, b"\0"),
+        vmaddr, total, 0, total, 5, 5, 1, 0)
+    section = struct.pack(
+        "<16s16sQQIIIIIIII", b"__text".ljust(16, b"\0"),
+        b"__TEXT".ljust(16, b"\0"), vmaddr + entryoff, len(payload),
+        entryoff, 2, 0, 0, 0x80000400, 0, 0, 0)
+    main = struct.pack("<IIQQ", 0x80000028, main_size, entryoff, 0)
+    return header + segment + section + main + payload
 
 
 def fat(*slices, magic64=False, align=0x1000, gap=b""):

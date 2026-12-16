@@ -1974,6 +1974,11 @@ class LoadInputsTests(SameRunFixture):
             ("short header", lambda raw: raw[:64], "ELF|program header"),
             ("non-executable type", lambda raw: _patch(raw, "<H", 16, 1),
              "executable ELF"),
+            ("entry outside load segment", lambda raw: _patch(raw, "<Q", 24, 0x10000),
+             "entry"),
+            ("non-executable load segment",
+             lambda raw: _patch(raw, "<I", 64 + 4, 4),
+             "executable ELF program segment"),
             ("ELF32", lambda raw: _patch(raw, "<B", 4, 1), "ELF64"),
             ("not ELF", lambda raw: b"#!/bin/sh\nexit 0\n", "ELF"),
         )
@@ -1986,6 +1991,75 @@ class LoadInputsTests(SameRunFixture):
                     self.replace_linux_binary(name, mutate(base))
                     with self.assertRaisesRegex(package_inputs.Refused, reason):
                         self.load_inputs("linux")
+
+    def test_linux_pie_entrypoint_inside_executable_load_segment_is_accepted(self):
+        for name, content in (
+            ("intcad", info.elf_executable(self.record_bytes)),
+            ("intcad-cli", info.elf_executable(filler=b"pie cli bytes\n")),
+        ):
+            with self.subTest(name=name):
+                raw = content
+                self.assertEqual(struct.unpack_from("<H", raw, 16)[0], 3)
+                self.assertEqual(struct.unpack_from("<H", raw, 18)[0], 62)
+        result = self.load_inputs("linux")
+        self.assertEqual(result.facts["target"], payload.TARGET)
+
+    def test_macho_load_commands_and_entry_are_bounded_and_executable(self):
+        for name in ("intcad", "intcad-cli"):
+            base = (info.macho(self.record_bytes) if name == "intcad"
+                    else info.macho(filler=b"synthetic cli bytes\n"))
+            main_at = base.find(struct.pack("<I", 0x80000028))
+            self.assertGreater(main_at, 0)
+            cases = (
+                ("zero load commands",
+                 lambda raw: _patch(_patch(raw, "<I", 16, 0), "<I", 20, 0),
+                 "load command|LC_MAIN"),
+                ("missing LC_MAIN",
+                 lambda raw: _patch(raw, "<I", raw.find(
+                     struct.pack("<I", 0x80000028)), 0x1B),
+                 "LC_MAIN"),
+                ("entry outside executable mapping",
+                 lambda raw: _patch(raw, "<Q", raw.find(
+                     struct.pack("<I", 0x80000028)) + 8, 0x100000),
+                 "entry"),
+                ("entry inside header",
+                 lambda raw: _patch(raw, "<Q", raw.find(
+                     struct.pack("<I", 0x80000028)) + 8, 16),
+                 "entry"),
+                ("unbounded load commands",
+                 lambda raw: _patch(raw, "<I", 20, len(raw) + 1),
+                 "load command"),
+                ("invalid command size",
+                 lambda raw: _patch(raw, "<I", 32 + 4, 0),
+                 "load command"),
+                ("non-executable mapping",
+                 lambda raw: _patch(_patch(raw, "<i", 32 + 56, 1),
+                                     "<i", 32 + 60, 1),
+                 "executable Mach-O segment"),
+                ("segment outside slice",
+                 lambda raw: _patch(raw, "<Q", 32 + 48, len(raw) + 1),
+                 "segment"),
+            )
+            for label, mutate, reason in cases:
+                with self.subTest(name=name, label=label):
+                    self.setUp()
+                    base = (info.macho(self.record_bytes) if name == "intcad"
+                            else info.macho(filler=b"synthetic cli bytes\n"))
+                    self.replace_native_member("dmg", name, mutate(base))
+                    with self.assertRaisesRegex(package_inputs.Refused, reason):
+                        self.load_inputs("dmg")
+
+    def test_macho_truncated_fat_header_is_refused_without_struct_error(self):
+        for name in ("intcad", "intcad-cli"):
+            for magic in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
+                for length in (4, 7):
+                    with self.subTest(name=name, magic=magic, length=length):
+                        self.setUp()
+                        raw = magic + bytes(length - 4)
+                        self.replace_native_member("dmg", name, raw)
+                        with self.assertRaisesRegex(package_inputs.Refused,
+                                                    "Mach-O|truncated"):
+                            self.load_inputs("dmg")
 
     def test_native_binary_formats_are_static_target_executables(self):
         for lane in ("msi", "dmg"):

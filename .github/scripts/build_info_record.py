@@ -60,6 +60,7 @@ _THIN_MACHO = {
     b"\xcf\xfa\xed\xfe": "<", b"\xce\xfa\xed\xfe": "<",
     b"\xfe\xed\xfa\xcf": ">", b"\xfe\xed\xfa\xce": ">",
 }
+_THIN_MACHO_64 = frozenset({b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf"})
 _CPU_NAMES = {0x01000007: "x86_64", 0x0100000C: "arm64", 7: "i386", 12: "arm",
               0x0200000C: "arm64_32"}
 
@@ -184,9 +185,11 @@ def slices(data, kind):
         return [("pe", 0, size)]
     magic = bytes(data[:4])
     if magic in _THIN_MACHO:
-        _require(size >= 28, "not a Mach-O image")
+        minimum = 32 if magic in _THIN_MACHO_64 else 28
+        _require(size >= minimum, "not a Mach-O image")
         return [("macho", 0, size)]
     _require(magic in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"), "not a Mach-O image")
+    _require(size >= 8, "truncated universal Mach-O header")
     wide = magic == b"\xca\xfe\xba\xbf"
     count = struct.unpack_from(">I", data, 4)[0]
     _require(1 <= count <= MAX_FAT_SLICES, "invalid universal Mach-O slice count")
@@ -202,8 +205,11 @@ def slices(data, kind):
         label = _CPU_NAMES.get(cputype & 0xFFFFFFFF, f"cpu-{cputype & 0xFFFFFFFF:#x}")
         _require(length >= 28 and table_end <= offset and offset + length <= size,
                  f"universal Mach-O slice {label} lies outside the file")
-        order = _THIN_MACHO.get(bytes(data[offset:offset + 4]))
-        _require(order is not None, f"universal Mach-O slice {label} is not a Mach-O image")
+        inner_magic = bytes(data[offset:offset + 4])
+        order = _THIN_MACHO.get(inner_magic)
+        minimum = 32 if inner_magic in _THIN_MACHO_64 else 28
+        _require(order is not None and length >= minimum,
+                 f"universal Mach-O slice {label} is not a Mach-O image")
         inner = struct.unpack_from(order + "i", data, offset + 4)[0]
         _require(inner == cputype, f"universal Mach-O slice {label} names another CPU in its header")
         found.append((label, offset, offset + length))

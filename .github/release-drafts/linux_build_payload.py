@@ -580,13 +580,22 @@ def _require_elf_x86_64_executable(raw, name):
     end = e_phoff + e_phnum * e_phentsize
     _require(e_phoff >= 64 and end <= len(raw),
              f"{name} has truncated ELF program headers")
+    executable_loads = []
     for index in range(e_phnum):
-        p_type, p_flags, p_offset, _vaddr, _paddr, p_filesz, _memsz, _align = \
+        p_type, p_flags, p_offset, p_vaddr, _paddr, p_filesz, p_memsz, _align = \
             struct.unpack_from("<IIQQQQQQ", raw, e_phoff + index * e_phentsize)
-        if p_type == 1 and (p_flags & 1) and p_filesz > 0 \
-                and p_offset + p_filesz <= len(raw):
-            return
-    raise LinuxBuildPayloadError(f"{name} has no executable ELF program segment")
+        if p_type != 1:
+            continue
+        _require(p_memsz >= p_filesz and p_offset <= len(raw)
+                 and p_filesz <= len(raw) - p_offset,
+                 f"{name} has a truncated ELF load segment")
+        if (p_flags & 1) and p_filesz > 0:
+            executable_loads.append((p_vaddr, p_filesz))
+    _require(bool(executable_loads),
+             f"{name} has no executable ELF program segment")
+    _require(any(address <= e_entry < address + filesz
+                 for address, filesz in executable_loads),
+             f"{name} has an ELF entry point outside its executable load segment")
 
 
 def verify_linux_binary_formats(*, raw_archive, pins):
