@@ -1,7 +1,7 @@
 //! Record the form through the definition receipt. Opening the Assistant is an
 //! independent operation on the current goal, with no completed handoff state.
 
-use std::{path::PathBuf, sync::mpsc, time::Duration};
+use std::{path::PathBuf, sync::mpsc, time::{Duration, Instant}};
 
 use intcad_project::work_items::{Actor, WorkItems, format, kinds, panel::DefinitionResult, store::GoalDelegation};
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,8 @@ pub(super) struct RequirementReceipt {
 
 struct Writing {
     owner: Owner,
+    /// The hand-off attempt this write belongs to; none for a requirement write.
+    attempt: Option<String>,
     request: String,
     definition: Option<GoalDelegation>,
     checking: bool,
@@ -94,11 +96,24 @@ enum OpenStage {
 struct Opening {
     owner: Owner,
     goal: String,
+    /// The hand-off attempt that asked for this open.
+    attempt: String,
     stage: OpenStage,
 }
 
+/// One attempt to hand a goal to the Assistant, from the press to its first turn. The deadline is
+/// set once, at the press, and never extended: a slow recording, open or connection ends it.
+struct Attempt {
+    id: String,
+    deadline: Instant,
+}
+
+/// How long one attempt may run: the recording, the page's auto-open and the first-turn wait.
+const ATTEMPT_BOUND: Duration = Duration::from_secs(120);
+
 #[derive(Default)]
 pub(super) struct State {
+    attempt: Option<Attempt>,
     writing: Option<Writing>,
     requirement: Option<(Owner, RequirementReceipt)>,
     opening: Option<Opening>,
@@ -115,6 +130,49 @@ impl State {
     pub(super) fn requirement(&self, app: &SolveApp) -> Option<&RequirementReceipt> {
         let (owner, receipt) = self.requirement.as_ref()?;
         owner.current(app).then_some(receipt)
+    }
+
+    /// Start the one hand-off attempt for a press, with its fixed deadline.
+    pub(super) fn begin_attempt(&mut self) -> String {
+        let id = format::new_id();
+        self.attempt = Some(Attempt { id: id.clone(), deadline: Instant::now() + ATTEMPT_BOUND });
+        id
+    }
+
+    /// The live attempt's id, for the page to echo on the auto-open it posts.
+    pub(super) fn attempt_id(&self) -> Option<&str> {
+        self.attempt.as_ref().filter(|attempt| Instant::now() < attempt.deadline).map(|attempt| attempt.id.as_str())
+    }
+
+    /// Whether `id` is still the live attempt (an ended attempt's late results are ignored).
+    pub(super) fn attempt_matches(&self, id: &str) -> bool {
+        self.attempt.as_ref().is_some_and(|attempt| Instant::now() < attempt.deadline && attempt.id == id)
+    }
+
+    pub(super) fn attempt_alive(&self) -> bool {
+        self.attempt.as_ref().is_some_and(|attempt| Instant::now() < attempt.deadline)
+    }
+
+    pub(super) fn attempt_deadline_passed(&self) -> bool {
+        self.attempt.as_ref().is_some_and(|attempt| Instant::now() >= attempt.deadline)
+    }
+
+    /// End the attempt and drop its open so a late design load cannot act. A definition write
+    /// keeps running: its receipt still updates Tickets, it just does not auto-open.
+    /// Returns whether one was running.
+    pub(super) fn end_attempt_work(&mut self) -> bool {
+        let had = self.attempt.take().is_some();
+        if had {
+            self.opening = None;
+        }
+        had
+    }
+
+    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+    pub(super) fn test_expire_attempt(&mut self) {
+        if let Some(attempt) = self.attempt.as_mut() {
+            attempt.deadline = Instant::now() - Duration::from_secs(1);
+        }
     }
 
     pub(super) fn pending_handoff(&self, app: &SolveApp) -> Option<PendingHandoff> {
@@ -171,7 +229,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, actio
             let _ = send.send(result);
         }).map_err(|_| unavailable())?;
         app.tickets.work_items_delegation.writing = Some(Writing {
-            owner, request: request.into(), definition: Some(draft), checking: true, reply,
+            owner, attempt: None, request: request.into(), definition: Some(draft), checking: true, reply,
         });
         ctx.request_repaint();
         return Ok(());
@@ -241,9 +299,12 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, actio
         });
         let _ = send.send(recorded);
     }).map_err(|_| unavailable())?;
+    let definition_write = definition.is_some();
+    // A goal the page will auto-open starts one attempt at the press; a requirement write does not.
+    let attempt = definition_write.then(|| app.tickets.work_items_delegation.begin_attempt());
     let pipeline = &mut app.tickets.work_items_delegation;
     if definition.is_none() { pipeline.requirement = None; }
-    pipeline.writing = Some(Writing { owner, request, definition, checking: false, reply });
+    pipeline.writing = Some(Writing { owner, attempt, request, definition, checking: false, reply });
     ctx.request_repaint();
     Ok(())
 }
@@ -280,8 +341,29 @@ fn open_goal(app: &mut SolveApp, ctx: &egui::Context, owner: Owner, action: &Val
         let prompt = crate::i18n::tr_reading("ui.work_items_delivery_continue_prompt").to_owned();
         return crate::agent_chat::send_with(app, ctx, prompt, Some(Default::default())).map_err(|error| error.words());
     }
+    // The page's auto-open names the attempt its recorded goal started. An attempt that has
+    // already ended ignores it, so nothing auto-opens or starts after Stop, New chat or a bound.
+    let asked_attempt = action["attempt"].as_str();
+    let auto_open = action["autoOpen"].as_bool() == Some(true);
+    let live = app.tickets.work_items_delegation.attempt_id().map(str::to_owned);
+    let attempt = if auto_open {
+        // Only the page's auto-open for its own recorded goal may take over an attempt, and
+        // only while that attempt is live; no id, an ended id or another id is ignored.
+        match (asked_attempt, live) {
+            (Some(asked), Some(live)) if asked == live => asked.to_owned(),
+            _ => return Ok(()),
+        }
+    } else {
+        // A person's press during a recording, open or first-turn wait changes nothing: the
+        // running one continues and the press gets the existing busy refusal.
+        if app.tickets.work_items_delegation.attempt_alive() {
+            return Err(crate::i18n::tr_reading("ui.work_items_inbox_busy").into());
+        }
+        app.tickets.work_items_delegation.begin_attempt()
+    };
     if app.work_items_session.session_active() {
         handoff_notice(app, &owner, "ui.work_items_handoff_conversation");
+        crate::tickets::cancel_handoff_attempt(app, None);
         return Err(crate::i18n::tr_reading("ui.work_items_handoff_conversation").into());
     }
     if app.tickets.work_items_delegation.opening.is_some() {
@@ -295,12 +377,16 @@ fn open_goal(app: &mut SolveApp, ctx: &egui::Context, owner: Owner, action: &Val
         let result = WorkItems::open_exact_writer(&checkout).and_then(|store| store.handoff_design(&worker_goal, &seen));
         let _ = send.send(result.map_err(|error| error.to_string()));
     }).map_err(|_| unavailable())?;
-    app.tickets.work_items_delegation.opening = Some(Opening { owner, goal, stage: OpenStage::Verify(reply) });
+    app.tickets.work_items_delegation.opening = Some(Opening { owner, goal, attempt, stage: OpenStage::Verify(reply) });
     ctx.request_repaint();
     Ok(())
 }
 
 pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+    // The bound was fixed at the press and is never extended: a slow recording or open ends here.
+    if app.tickets.work_items_delegation.attempt_deadline_passed() {
+        crate::tickets::cancel_handoff_attempt(app, Some("ui.work_items_handoff_not_ready"));
+    }
     let pipeline = &mut app.tickets.work_items_delegation;
     if let Some(writing) = &pipeline.writing {
         let outcome = match writing.reply.try_recv() {
@@ -342,10 +428,16 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                     pipeline.absent.push((checkout.clone(), write.request.clone()));
                 }
             }
+            let recorded = matches!(result, DefinitionResult::Recorded { .. });
             if work_items_record::readable_checkout(app) == Some(checkout) {
                 let context = app.tickets.work_items.context();
                 app.tickets.work_items.finish_delegated_definition(&context, write.request, result);
                 app.tickets.work_items_inbox.records_changed();
+            }
+            // A recorded goal keeps the attempt alive while the page sees the refreshed inbox
+            // and posts its auto-open; a failed record ends it with the plain notice.
+            if write.attempt.is_some() && !recorded {
+                crate::tickets::cancel_handoff_attempt(app, Some("ui.work_items_handoff_not_ready"));
             }
         } else if write.owner.current(app) {
             let (status, details) = match outcome {
@@ -360,11 +452,18 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         work_items_record::read_again(app);
         ctx.request_repaint();
     }
-    if let Some(mut opening) = app.tickets.work_items_delegation.opening.take()
-        && opening.owner.current(app) && advance_opening(app, ctx, &mut opening)
-    {
-        app.tickets.work_items_delegation.opening = Some(opening);
-        ctx.request_repaint_after(Duration::from_millis(50));
+    if let Some(mut opening) = app.tickets.work_items_delegation.opening.take() {
+        let live = app.tickets.work_items_delegation.attempt_matches(&opening.attempt);
+        if !live || !opening.owner.current(app) {
+            // The attempt ended or its account left while the open ran: nothing may start.
+            crate::tickets::cancel_handoff_attempt(app, None);
+        } else if advance_opening(app, ctx, &mut opening) {
+            app.tickets.work_items_delegation.opening = Some(opening);
+            ctx.request_repaint_after(Duration::from_millis(50));
+        } else if crate::agent_chat::pending_handoff_attempt(app).as_deref() != Some(opening.attempt.as_str()) {
+            // A missing design, failed load or bind ends it with the same plain notice.
+            crate::tickets::cancel_handoff_attempt(app, Some("ui.work_items_handoff_not_ready"));
+        }
     }
 }
 
@@ -395,6 +494,8 @@ fn advance_opening(app: &mut SolveApp, ctx: &egui::Context, opening: &mut Openin
                 let mut request = file_load::Request::new(text, file_load::Kind::Open);
                 request.reply = Some(send);
                 request.design = app.session.path.clone();
+                // Its adoption is the hand-off's: an ended attempt must not open the design.
+                request.handoff = Some(opening.attempt.clone());
                 if file_load::begin_request(app, request).is_err() { return false }
                 opening.stage = OpenStage::Open { path, extract, reply };
                 true
@@ -420,11 +521,19 @@ fn advance_opening(app: &mut SolveApp, ctx: &egui::Context, opening: &mut Openin
             }
             match app.agent_chat.state() {
                 agent_chat::State::Ready => {
-                    let _ = agent_chat::start_goal_handoff(app, ctx, &opening.goal, *extract);
+                    if agent_chat::start_goal_handoff(app, ctx, &opening.goal, *extract, &opening.attempt).is_err() {
+                        handoff_notice(app, &opening.owner, "ui.work_items_handoff_not_ready");
+                    }
                     false
                 }
-                agent_chat::State::Starting | agent_chat::State::NeedsAuth => true,
-                _ => false,
+                agent_chat::State::Starting => true,
+                // A sign-in the Assistant asks for, or a session that cannot take the hand-off,
+                // ends the attempt here instead of leaving every composer held until the bound.
+                agent_chat::State::NeedsAuth | agent_chat::State::Off | agent_chat::State::Busy
+                | agent_chat::State::Failed | agent_chat::State::Exited => {
+                    handoff_notice(app, &opening.owner, "ui.work_items_handoff_not_ready");
+                    false
+                }
             }
         }
     }

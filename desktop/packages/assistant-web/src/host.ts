@@ -171,6 +171,8 @@ export interface MissingAgent {
 export interface AssistantState {
   workItemsInbox?: WorkItemsInbox;
   ticketActivation?: string;
+  /** A goal hand-off is preparing the Assistant conversation: the composer holds its own draft. */
+  handoffUnderWay?: boolean;
   items: Item[];
   /** A text file open from a file card: the start of its text; `markdown`: drawn as Markdown. */
   filePreview: { name: string; text: string; markdown: boolean } | null;
@@ -267,6 +269,7 @@ export type StringKey =
   | 'connButton' | 'connButtonNone' | 'connButtonTip'
   | 'planOpenaiCodex' | 'planAnthropic' | 'planKimiForCoding' | 'planXai' | 'planGithubCopilot'
   | 'problemAuth' | 'problemKey' | 'problemQuota' | 'problemRate' | 'problemNetwork' | 'problemModel'
+  | 'workItemsHandoffRecording'
   | 'effort' | 'effortOff' | 'effortLow' | 'effortMedium' | 'effortHigh' | 'effortXhigh' | 'effortMax';
 
 export type Strings = Record<StringKey, string>;
@@ -1229,6 +1232,8 @@ export interface TicketsState {
   workItemsDelegationDesigns?: WorkItemsDesignChoice[];
   workItemsRequirementWrite?: WorkItemsRequirementWriteReceipt | null;
   workItemsHandoffNotice?: string | null;
+  /** The live hand-off attempt the page's auto-open must name, if one is running. */
+  workItemsHandoffAttempt?: string | null;
   workItemsDelegatedDefinitionPending?: WorkItemsPendingHandoff | null;
   workItemsDecision?: WorkItemsDecision | null;
   workItemsCanReturnToMain?: boolean;
