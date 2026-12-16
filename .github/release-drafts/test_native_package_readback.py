@@ -993,3 +993,88 @@ class BundleSealTests(unittest.TestCase):
         self.assertLessEqual(log.stat().st_size,
                              native.TOOL_LOG_LIMIT + native.TOOL_STDERR_LIMIT + 4096)
         native._run_dmg_tool([sys.executable, "-c", "pass"], work=work)
+
+
+def _macho_raw(segments, entryoff, *, extra_commands=(), file_size=None):
+    """Build a thin ARM64 Mach-O with explicit LC_SEGMENT_64 mappings."""
+    commands = [
+        struct.pack("<II16sQQQQiiII", 0x19, 72,
+                    name.encode("ascii").ljust(16, b"\0"),
+                    vmaddr, vmsize, fileoff, filesize, maxprot, initprot, 0, 0)
+        for name, vmaddr, vmsize, fileoff, filesize, maxprot, initprot in segments
+    ]
+    commands.extend(extra_commands)
+    commands.append(struct.pack("<IIQQ", 0x80000028, 24, entryoff, 0))
+    command_bytes = b"".join(commands)
+    sizeofcmds = len(command_bytes)
+    total = max([file_size or 0, 32 + sizeofcmds + 16] + [
+        fileoff + filesize for _, _, _, fileoff, filesize, _, _ in segments
+    ])
+    data = bytearray(total)
+    data[:4] = info.MH_MAGIC_64
+    struct.pack_into("<iiIIIII", data, 4, info.CPU_ARM64, 0, 2,
+                     len(commands), sizeofcmds, 0, 0)
+    data[32:32 + sizeofcmds] = command_bytes
+    return bytes(data)
+
+
+class NativeMachOFormatTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.path = Path(temporary.name) / "node"
+
+    def accept(self, raw):
+        self.path.write_bytes(raw)
+        native._require_macho_arm64_executable(self.path, "node")
+
+    def refuse(self, raw, reason):
+        self.path.write_bytes(raw)
+        with self.assertRaisesRegex(native.Refused, reason):
+            native._require_macho_arm64_executable(self.path, "node")
+
+    def test_valid_arm64_loadable_fixture_is_accepted(self):
+        self.accept(info.macho())
+
+    def test_64bit_load_command_size_must_be_8_byte_aligned(self):
+        raw = _macho_raw(
+            [("__TEXT", 0x100000000, 0x1000, 0, 0x1000, 5, 5)],
+            0xD0, file_size=0x1000,
+            extra_commands=(struct.pack("<II", 0x1B, 12) + bytes(4),),
+        )
+        self.refuse(raw, "load command")
+
+    def test_entry_uses_header_text_vmaddr_not_segment_file_offset(self):
+        raw = _macho_raw(
+            [("__TEXT", 0x100000000, 0x1000, 0, 0x1000, 1, 1),
+             ("__EXEC", 0x200000000, 0x1000, 0x100, 0x1000, 5, 5)],
+            0x180,
+        )
+        self.refuse(raw, "entry|executable")
+
+    def test_header_mapping_must_be_unique_text_segment(self):
+        duplicate = _macho_raw(
+            [("__TEXT", 0x100000000, 0x1000, 0, 0x1000, 5, 5),
+             ("__TEXT", 0x200000000, 0x1000, 0, 0x1000, 5, 5)],
+            0xD0, file_size=0x1000,
+        )
+        self.refuse(duplicate, "unique|header")
+        not_text = _macho_raw(
+            [("__CODE", 0x100000000, 0x1000, 0, 0x1000, 5, 5)],
+            0xD0, file_size=0x1000,
+        )
+        self.refuse(not_text, "__TEXT|header")
+
+    def test_entry_cannot_enter_zero_fill(self):
+        raw = _macho_raw(
+            [("__TEXT", 0x100000000, 0x2000, 0, 0x1000, 5, 5)],
+            0x1200, file_size=0x1000,
+        )
+        self.refuse(raw, "entry|executable")
+
+    def test_entry_address_addition_cannot_overflow(self):
+        raw = _macho_raw(
+            [("__TEXT", 0xFFFFFFFFFFFFFE00, 0x100, 0, 0x100, 5, 5)],
+            0x200, file_size=0x100,
+        )
+        self.refuse(raw, "overflow|entry")

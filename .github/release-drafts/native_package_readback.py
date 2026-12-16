@@ -171,12 +171,13 @@ def _require_macho_executable_slice(view, start, end, name):
         _require(cursor + 8 <= commands_end,
                  f"{name} has unbounded Mach-O load commands")
         cmd, cmdsize = struct.unpack_from(order + "II", view, cursor)
-        _require(cmdsize >= 8 and cmdsize % 4 == 0
+        _require(cmdsize >= 8 and cmdsize % 8 == 0
                  and cursor + cmdsize <= commands_end,
                  f"{name} has an invalid Mach-O load command size")
         if cmd == _MACHO_LC_SEGMENT_64:
             _require(cmdsize >= _MACHO_SEGMENT_64,
                      f"{name} has an invalid Mach-O segment command")
+            segname = bytes(view[cursor + 8:cursor + 24]).split(b"\0", 1)[0]
             (vmaddr, vmsize, fileoff, filesize, maxprot, initprot,
              nsects, _segflags) = struct.unpack_from(
                  order + "QQQQiiII", view, cursor + 24)
@@ -186,7 +187,7 @@ def _require_macho_executable_slice(view, start, end, name):
             _require(vmaddr + vmsize <= _UINT64 and fileoff <= size
                      and filesize <= size - fileoff and filesize <= vmsize,
                      f"{name} has a Mach-O segment outside the slice")
-            segments.append((vmaddr, vmsize, fileoff, filesize,
+            segments.append((segname, vmaddr, vmsize, fileoff, filesize,
                              maxprot, initprot))
         elif cmd == _MACHO_LC_MAIN:
             _require(cmdsize == _MACHO_MAIN,
@@ -199,20 +200,30 @@ def _require_macho_executable_slice(view, start, end, name):
              f"{name} has unbounded Mach-O load commands")
     _require(len(main_entries) == 1,
              f"{name} has no unique Mach-O LC_MAIN entry point")
+    headers = [segment for segment in segments
+               if segment[3] == 0 and segment[4] > 0]
+    _require(len(headers) == 1 and headers[0][0] == b"__TEXT",
+             f"{name} has no unique __TEXT header mapping")
+    header = headers[0]
+    _require(header[4] >= _MACHO_HEADER_64 + sizeofcmds,
+             f"{name} does not map its Mach-O headers in __TEXT")
     entryoff = main_entries[0]
     _require(entryoff >= _MACHO_HEADER_64 + sizeofcmds,
              f"{name} has an LC_MAIN entry point inside the Mach-O headers")
+    _require(entryoff < _UINT64 - header[1],
+             f"{name} has an LC_MAIN entry address overflow")
+    entry_va = header[1] + entryoff
     executable = [
         segment for segment in segments
-        if segment[4] & _MACHO_VM_PROT_EXECUTE
-        and segment[5] & _MACHO_VM_PROT_EXECUTE and segment[3] > 0
+        if segment[5] & _MACHO_VM_PROT_EXECUTE
+        and segment[6] & _MACHO_VM_PROT_EXECUTE and segment[4] > 0
     ]
     _require(bool(executable),
              f"{name} has no executable Mach-O segment")
-    _require(any(segment[2] <= entryoff < segment[2] + segment[3]
-                 and entryoff - segment[2] < segment[1]
+    _require(any(segment[1] <= entry_va < segment[1] + segment[4]
                  for segment in executable),
-             f"{name} has an LC_MAIN entry outside its executable mapping")
+             f"{name} has an LC_MAIN entry outside its executable "
+             "file-backed mapping")
 
 
 def _require_macho_arm64_executable(path, name):

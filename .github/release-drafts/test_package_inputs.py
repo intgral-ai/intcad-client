@@ -2010,7 +2010,28 @@ class LoadInputsTests(SameRunFixture):
                     else info.macho(filler=b"synthetic cli bytes\n"))
             main_at = base.find(struct.pack("<I", 0x80000028))
             self.assertGreater(main_at, 0)
+
+            def misaligned(raw):
+                offset = raw.find(struct.pack("<I", 0x80000028))
+                changed = _patch(raw, "<I", 20, 180)
+                changed = _patch(changed, "<I", offset + 4, 28)
+                return _patch(changed, "<Q", offset + 8, 212)
+
+            def no_header_mapping(raw):
+                changed = _patch(raw, "<Q", 32 + 40, 0x10)
+                return _patch(changed, "<Q", 32 + 48, len(raw) - 0x10)
+
+            def zero_fill(raw):
+                offset = raw.find(struct.pack("<I", 0x80000028))
+                changed = _patch(raw, "<Q", 32 + 32, len(raw) + 0x1000)
+                return _patch(changed, "<Q", offset + 8, len(raw) + 0x10)
+
             cases = (
+                ("misaligned 64-bit command size", misaligned,
+                 "load command"),
+                ("no header mapping", no_header_mapping,
+                 "header|__TEXT"),
+                ("entry in zero-fill", zero_fill, "entry|executable"),
                 ("zero load commands",
                  lambda raw: _patch(_patch(raw, "<I", 16, 0), "<I", 20, 0),
                  "load command|LC_MAIN"),
