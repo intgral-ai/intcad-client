@@ -54,10 +54,11 @@ against the binding. Later steps use only the exported directory.
 ``msi`` or ``dmg``) of a protected in-progress run from the actual upstream
 job outputs, without the approval gate or unrelated platform jobs. It returns
 typed per-lane results carrying the shared admission/binding and the selected
-verified payload, facts and per-slice build-info records. Receipts without
-exported ID/digest locators are selected by unique same-run name and their
-checked pins are returned. The waiting-run ``load_release`` contract above is
-unchanged.
+verified payload, facts and per-slice build-info records. Admission, payload
+and receipt artifacts use their exact upstream ID and digest locators, matched
+against the unique expected name, run listing, by-ID metadata and downloaded
+bytes; a receipt is never selected by name alone. The waiting-run
+``load_release`` contract above is unchanged.
 
 This module reads only. It downloads into a private directory, does not run a
 packager, does not upload, and does not approve the waiting environment. The
@@ -200,15 +201,15 @@ LINUX_OUTPUT_NAMES = frozenset({
     "run_id", "run_attempt", "binding_sha256", "qualification_sha256",
 })
 BUILD_OUTPUT_NAMES = frozenset({
-    "artifact_id", "archive_sha256", "receipt_artifact_id", "run_id",
-    "run_attempt", "cache_handoff", "workflow_sha", "engine_revision",
-    "source_revision", "source_tree", "lock_sha256", "inventory_sha256",
-    "inventory_bytes", "intcad_sha256", "intcad_bytes",
-    "intcad_cli_sha256", "intcad_cli_bytes",
+    "artifact_id", "archive_sha256", "receipt_artifact_id",
+    "receipt_artifact_digest", "run_id", "run_attempt", "cache_handoff",
+    "workflow_sha", "engine_revision", "source_revision", "source_tree",
+    "lock_sha256", "inventory_sha256", "inventory_bytes", "intcad_sha256",
+    "intcad_bytes", "intcad_cli_sha256", "intcad_cli_bytes",
 })
 NATIVE_OUTPUT_NAMES = frozenset({
     "package_payload_id", "package_payload_sha256", "package_binary_pins",
-    "cache_handoff",
+    "receipt_artifact_id", "receipt_artifact_digest", "cache_handoff",
 })
 _DECIMAL = re.compile(r"[1-9][0-9]{0,19}")
 
@@ -446,14 +447,12 @@ def load_inputs(
 
     ``locators`` carries the actual upstream job outputs: the shared
     ``release_admission`` outputs and the selected ``linux`` outputs
-    (``linux_build_payload`` plus ``build`` for its receipt artifact ID) or
-    ``msi``/``dmg`` outputs (``windows``/``macos``). Admission and payload
-    artifacts use their exact upstream ID and digest. The Linux receipt uses
-    ``build.receipt_artifact_id`` with its digest measured from metadata and
-    bytes; native receipt upload IDs are not exported yet, so each native
-    receipt is selected by its unique same-run name and its checked ID/digest
-    is returned for later wiring. No approval environment or unrelated platform
-    job is required.
+    (``linux_build_payload`` plus ``build`` for its receipt artifact ID and
+    digest) or ``msi``/``dmg`` outputs (``windows``/``macos``). Admission,
+    payload and receipt artifacts use their exact upstream ID and digest
+    locators, matched against the unique expected name, the run listing, by-ID
+    metadata and downloaded bytes. A receipt is never selected by name alone.
+    No approval environment or unrelated platform job is required.
 
     The exact ``source_date_epoch`` is accepted only from the protected
     ``needs.release_admission`` outputs of this reusable workflow. The GUI
@@ -1579,7 +1578,8 @@ def _linux_same_run_inputs(reader, records, root, *, shared, admission_record,
     )
     receipt_record = _located_artifact(
         records, transport.RECEIPT_ARTIFACT_NAME,
-        artifact_id=build_locators["receipt_artifact_id"], **context,
+        artifact_id=build_locators["receipt_artifact_id"],
+        digest=build_locators["receipt_artifact_digest"], **context,
     )
     _require_independent_artifacts(
         admission_record, artifact, receipt_record,
@@ -1630,7 +1630,10 @@ def _native_same_run_inputs(reader, records, root, *, shared, admission_record,
         **context,
     )
     receipt_name = f"intcad-desktop-native-{label}"
-    receipt_record = _single_artifact(records, receipt_name, **context)
+    receipt_record = _located_artifact(
+        records, receipt_name, artifact_id=locators["receipt_artifact_id"],
+        digest=locators["receipt_artifact_digest"], **context,
+    )
     _require_independent_artifacts(
         admission_record, payload_record, receipt_record,
     )
@@ -1877,6 +1880,11 @@ def _parse_native_locators(value, kind):
             outputs, "package_payload_sha256", intake.SHA,
             f"{kind} payload"),
         "pins": pins,
+        "receipt_artifact_id": _output_number(
+            outputs, "receipt_artifact_id", f"{kind} payload"),
+        "receipt_artifact_digest": _output_pattern(
+            outputs, "receipt_artifact_digest", intake.SHA,
+            f"{kind} payload"),
     }
 
 
@@ -1891,6 +1899,8 @@ def _parse_build_locators(value, *, admission, linux):
             outputs, "archive_sha256", intake.SHA, "Linux build"),
         "receipt_artifact_id": _output_number(
             outputs, "receipt_artifact_id", "Linux build"),
+        "receipt_artifact_digest": _output_pattern(
+            outputs, "receipt_artifact_digest", intake.SHA, "Linux build"),
         "run_id": _output_number(outputs, "run_id", "Linux build"),
         "run_attempt": _output_number(
             outputs, "run_attempt", "Linux build"),

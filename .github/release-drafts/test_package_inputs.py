@@ -17,6 +17,7 @@ import io
 import json
 from pathlib import Path
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -1431,6 +1432,7 @@ class SameRunFixture(ReleaseFixture):
             "artifact_id": str(LINUX_ARTIFACT),
             "archive_sha256": sha(self.linux_archive),
             "receipt_artifact_id": str(LINUX_RECEIPT_ARTIFACT),
+            "receipt_artifact_digest": self.records[LINUX_RECEIPT_NAME]["digest"],
             "cache_handoff": "",
             "inventory_sha256": sha(self.inventory_raw),
             "inventory_bytes": str(len(self.inventory_raw)),
@@ -1449,11 +1451,16 @@ class SameRunFixture(ReleaseFixture):
         }
 
     def _native_locators(self, kind, payload_id):
+        receipt_name = {"msi": MSI_RECEIPT_NAME, "dmg": DMG_RECEIPT_NAME}[kind]
+        receipt_id = {"msi": MSI_RECEIPT_ARTIFACT,
+                      "dmg": DMG_RECEIPT_ARTIFACT}[kind]
         return {
             "package_payload_id": str(payload_id),
             "package_payload_sha256": sha(self.native_archives[kind]),
             "package_binary_pins": json.dumps(
                 self.native_pins[kind], sort_keys=True, separators=(",", ":")),
+            "receipt_artifact_id": str(receipt_id),
+            "receipt_artifact_digest": self.records[receipt_name]["digest"],
             "cache_handoff": "",
         }
 
@@ -1509,6 +1516,7 @@ class SameRunFixture(ReleaseFixture):
         }
         name, artifact_id = names[kind]
         self.replace(name, artifact_id, archive_bytes)
+        self.locators = self.make_locators()
 
     def mutate_receipt(self, kind):
         if kind == "linux":
@@ -2191,6 +2199,90 @@ class LoadInputsTests(SameRunFixture):
         with self.assertRaisesRegex(package_inputs.Refused, "missing"):
             self.load_inputs("linux")
 
+    def test_linux_receipt_locator_digest_is_required_and_single_prefixed(self):
+        for label, value in (
+            ("bare", self.records[LINUX_RECEIPT_NAME]["digest"].removeprefix(
+                "sha256:")),
+            ("double prefix", "sha256:" + self.records[LINUX_RECEIPT_NAME][
+                "digest"]),
+            ("uppercase", "sha256:" + "A" * 64),
+            ("other", sha(b"other receipt")),
+        ):
+            with self.subTest(label=label):
+                self.setUp()
+                locators = self.locators_for("linux")
+                locators["build"]["receipt_artifact_digest"] = value
+                with self.refusal():
+                    self.load_inputs("linux", locators=locators)
+        self.setUp()
+        locators = self.locators_for("linux")
+        locators["build"].pop("receipt_artifact_digest")
+        with self.refusal():
+            self.load_inputs("linux", locators=locators)
+
+    def test_native_receipt_locators_are_required_and_bound_by_id_and_digest(self):
+        for lane in ("msi", "dmg"):
+            receipt_name = {"msi": MSI_RECEIPT_NAME, "dmg": DMG_RECEIPT_NAME}[lane]
+            receipt_id = {"msi": MSI_RECEIPT_ARTIFACT,
+                          "dmg": DMG_RECEIPT_ARTIFACT}[lane]
+            payload_id = {"msi": MSI_PAYLOAD_ARTIFACT,
+                          "dmg": DMG_PAYLOAD_ARTIFACT}[lane]
+            self.setUp()
+            result = self.load_inputs(
+                lane, work=self.directory / f"valid-{lane}")
+            self.assertEqual(result.receipt.name, receipt_name)
+            self.assertEqual(result.receipt.artifact_id, receipt_id)
+            self.assertEqual(result.receipt.digest,
+                             self.records[receipt_name]["digest"])
+            for field in ("receipt_artifact_id", "receipt_artifact_digest"):
+                with self.subTest(lane=lane, missing=field):
+                    self.setUp()
+                    locators = self.locators_for(lane)
+                    locators[lane].pop(field)
+                    with self.refusal():
+                        self.load_inputs(lane, locators=locators)
+            for field, value in (
+                ("receipt_artifact_id", str(receipt_id + 1)),
+                ("receipt_artifact_id", str(payload_id)),
+                ("receipt_artifact_digest", sha(self.native_archives[lane])),
+                ("receipt_artifact_digest", self.records[receipt_name][
+                    "digest"].removeprefix("sha256:")),
+                ("receipt_artifact_digest", "sha256:" + self.records[
+                    receipt_name]["digest"]),
+            ):
+                with self.subTest(lane=lane, field=field, value=value[:24]):
+                    self.setUp()
+                    locators = self.locators_for(lane)
+                    locators[lane][field] = value
+                    with self.refusal():
+                        self.load_inputs(lane, locators=locators)
+            with self.subTest(lane=lane, by_id="metadata"):
+                self.setUp()
+                self.metadata_overrides[receipt_name] = deepcopy(
+                    self.records[receipt_name]) | {
+                        "digest": sha(b"other receipt")}
+                with self.refusal():
+                    self.load_inputs(lane)
+            with self.subTest(lane=lane, bytes="downloaded"):
+                self.setUp()
+                changed = bytearray(self.blobs[receipt_name])
+                changed[-1] ^= 1
+                self.blobs[receipt_name] = bytes(changed)
+                with self.assertRaisesRegex(package_inputs.Refused,
+                                            "digest mismatch|mismatch"):
+                    self.load_inputs(lane)
+
+    def test_explicit_empty_cache_handoffs_are_required_for_every_lane(self):
+        for lane, section in (("linux", "build"), ("msi", "msi"),
+                              ("dmg", "dmg")):
+            with self.subTest(lane=lane):
+                self.setUp()
+                locators = self.locators_for(lane)
+                self.assertEqual(locators[section]["cache_handoff"], "")
+                locators[section].pop("cache_handoff")
+                with self.refusal():
+                    self.load_inputs(lane, locators=locators)
+
     def test_native_receipt_must_bind_the_measured_binary_pins(self):
         for lane in ("msi", "dmg"):
             with self.subTest(lane=lane, label="sha256"):
@@ -2256,6 +2348,80 @@ class LoadInputsTests(SameRunFixture):
                 routes[run_route] = [encode(self.run), encode(changed)]
                 with self.refusal():
                     self.load_inputs("linux", routes=routes)
+
+
+class WorkflowOutputContractTests(unittest.TestCase):
+    """The intake's exact locator names and workflow outputs agree."""
+
+    WORKFLOW = (
+        Path(__file__).resolve().parents[1] / "workflows" / "desktop-build.yml")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = cls.WORKFLOW.read_text(encoding="utf-8")
+        cls.top, jobs = cls.text.split("\njobs:\n", 1)
+        parts = re.split(r"^  ([a-z][a-z0-9_]*):\n", jobs, flags=re.M)
+        cls.jobs = dict(zip(parts[1::2], parts[2::2]))
+
+    @classmethod
+    def outputs(cls, job):
+        lines = cls.jobs[job].splitlines()
+        start = lines.index("    outputs:") + 1
+        result = {}
+        for line in lines[start:]:
+            if re.fullmatch(r"    [A-Za-z_][A-Za-z0-9_]*:.*", line):
+                break
+            match = re.fullmatch(r"      ([a-z][a-z0-9_]*): (.*)", line)
+            if match:
+                result[match.group(1)] = match.group(2).strip()
+        return result
+
+    def test_locator_names_equal_the_registered_workflow_outputs(self):
+        self.assertEqual(set(package_inputs.ADMISSION_OUTPUT_NAMES),
+                         set(self.outputs("release_admission")))
+        self.assertEqual(set(package_inputs.LINUX_OUTPUT_NAMES),
+                         set(self.outputs("linux_build_payload")))
+        self.assertEqual(set(package_inputs.BUILD_OUTPUT_NAMES),
+                         set(self.outputs("build")))
+        for job in ("windows", "macos"):
+            with self.subTest(job=job):
+                self.assertEqual(set(package_inputs.NATIVE_OUTPUT_NAMES),
+                                 set(self.outputs(job)))
+
+    def test_receipt_locators_are_single_prefixed_and_shared_by_both_natives(self):
+        build = self.outputs("build")
+        self.assertEqual(build["receipt_artifact_id"],
+                         "${{ steps.receipt_upload.outputs.artifact-id }}")
+        self.assertEqual(
+            build["receipt_artifact_digest"],
+            "${{ format('sha256:{0}', steps.receipt_upload.outputs.artifact-digest) }}",
+        )
+        for job in ("windows", "macos"):
+            with self.subTest(job=job):
+                outputs = self.outputs(job)
+                self.assertEqual(outputs["receipt_artifact_id"],
+                                 "${{ steps.native_receipt.outputs.artifact-id }}")
+                self.assertEqual(
+                    outputs["receipt_artifact_digest"],
+                    "${{ format('sha256:{0}', steps.native_receipt.outputs.artifact-digest) }}",
+                )
+                # Existing Linux evidence and native payload pins stay.
+                self.assertEqual(outputs["package_payload_id"],
+                                 "${{ steps.native_payload.outputs.artifact-id }}")
+                self.assertEqual(
+                    outputs["package_payload_sha256"],
+                    "${{ format('sha256:{0}', steps.native_payload.outputs.artifact-digest) }}",
+                )
+                self.assertIn("package_binary_pins", outputs)
+                self.assertIn("cache_handoff", outputs)
+        self.assertIn("      - &native-receipt\n", self.jobs["windows"])
+        self.assertIn("      - *native-receipt\n", self.jobs["macos"])
+        self.assertEqual(self.text.count("id: native_receipt"), 1)
+        anchored = self.jobs["windows"].split(
+            "      - &native-receipt\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("        id: native_receipt\n", anchored)
+        self.assertNotIn("sha256:sha256:", self.text)
+        self.assertNotIn("receipt_artifact_digest", self.top)
 
 
 if __name__ == "__main__":

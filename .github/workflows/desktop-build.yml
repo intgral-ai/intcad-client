@@ -141,7 +141,7 @@ jobs:
           path: |
             ${{ runner.temp }}/intcad-release-admission/binding.json
             ${{ runner.temp }}/intcad-release-admission/admission.json
-          retention-days: 7
+          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
           if-no-files-found: error
 
   cache_restore_linux_x64:
@@ -347,6 +347,7 @@ jobs:
       artifact_id: ${{ steps.evidence.outputs.artifact-id }}
       archive_sha256: ${{ format('sha256:{0}', steps.evidence.outputs.artifact-digest) }}
       receipt_artifact_id: ${{ steps.receipt_upload.outputs.artifact-id }}
+      receipt_artifact_digest: ${{ format('sha256:{0}', steps.receipt_upload.outputs.artifact-digest) }}
       run_id: ${{ github.run_id }}
       run_attempt: ${{ github.run_attempt }}
       cache_handoff: ${{ steps.cache_upload.outputs.artifact-id }}
@@ -413,7 +414,7 @@ jobs:
             ${{ runner.temp }}/intcad-desktop-evidence/intcad
             ${{ runner.temp }}/intcad-desktop-evidence/intcad-cli
             ${{ runner.temp }}/intcad-desktop-evidence/inventory.json
-          retention-days: 7
+          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
           if-no-files-found: error
 
       # Bind the exact uploaded evidence to this protected run. The receipt
@@ -490,7 +491,7 @@ jobs:
         with:
           name: intcad-desktop-build-jammy-x86_64-upload-receipt
           path: ${{ runner.temp }}/intcad-desktop-upload-receipt/receipt.json
-          retention-days: 7
+          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
           if-no-files-found: error
 
       # Credential-free local packaging, direct dispatch only. Only a
@@ -534,6 +535,8 @@ jobs:
       package_payload_sha256: ${{ format('sha256:{0}', steps.native_payload.outputs.artifact-digest) }}
       package_binary_pins: ${{ steps.build.outputs.package_binary_pins }}
       cache_handoff: ${{ steps.cache_upload.outputs.artifact-id }}
+      receipt_artifact_id: ${{ steps.native_receipt.outputs.artifact-id }}
+      receipt_artifact_digest: ${{ format('sha256:{0}', steps.native_receipt.outputs.artifact-digest) }}
     env:
       INTCAD_NATIVE_LABEL: windows-2025
       INTCAD_NATIVE_PYTHON: python
@@ -584,11 +587,12 @@ jobs:
         run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_native.py --materialized-cache'
       - &native-receipt
         name: Upload only the private native scope receipt
+        id: native_receipt
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: intcad-desktop-native-${{ env.INTCAD_NATIVE_LABEL }}
           path: ${{ runner.temp }}/intcad-desktop-native/receipt.json
-          retention-days: 7
+          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
           if-no-files-found: error
       - &native-payload-upload
         name: Upload only the private, measured native packaging binaries
@@ -598,7 +602,7 @@ jobs:
         with:
           name: intcad-native-package-payload-${{ env.INTCAD_NATIVE_LABEL }}
           path: ${{ runner.temp }}/intcad-desktop-native/package-payload/
-          retention-days: 7
+          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
           if-no-files-found: error
       - name: Package the local sccache snapshot
         id: cache_package
@@ -636,6 +640,8 @@ jobs:
       package_payload_sha256: ${{ format('sha256:{0}', steps.native_payload.outputs.artifact-digest) }}
       package_binary_pins: ${{ steps.build.outputs.package_binary_pins }}
       cache_handoff: ${{ steps.cache_upload.outputs.artifact-id }}
+      receipt_artifact_id: ${{ steps.native_receipt.outputs.artifact-id }}
+      receipt_artifact_digest: ${{ format('sha256:{0}', steps.native_receipt.outputs.artifact-digest) }}
     env:
       INTCAD_NATIVE_LABEL: macos-15
       INTCAD_NATIVE_PYTHON: python3
