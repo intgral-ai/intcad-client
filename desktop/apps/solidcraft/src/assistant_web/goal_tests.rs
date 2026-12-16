@@ -12164,3 +12164,114 @@ fn a_blocked_contribution_copy_open_leaves_no_tab_and_keeps_the_turn_working() {
     assert_eq!(actor.agent.as_deref(), Some("fixture-agent"), "{text}");
 }
 
+
+/// The plain words for a dialog or disk-change prompt that waits for the person.
+#[cfg(unix)]
+fn dialog_words() -> String {
+    ui::i18n::tr_reading("render.ribbon_finish_dialog").to_owned()
+}
+
+#[cfg(unix)]
+fn control_engine_execute(usable: &mut Goal, command: &str, params: Value) -> Value {
+    let (mut req, _reply) = ui::control::ControlRequest::trusted_gui(
+        "engine.execute", json!({"command": command, "params": params}));
+    match ui::control::handle(&mut usable.app, &usable.ctx, &mut req) {
+        ui::control::Outcome::Done(reply) => reply,
+        ui::control::Outcome::Screenshot { .. } => panic!("engine.execute answered with a screenshot"),
+    }
+}
+
+#[cfg(unix)]
+fn write_other_design(usable: &Goal) -> PathBuf {
+    let other = usable.root.join("Other.sc");
+    let mut session = Session::default();
+    session.execute("solid.sphere", &json!({"diameter": 7})).unwrap();
+    std::fs::write(&other, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+    other
+}
+
+#[test]
+#[cfg(unix)]
+fn a_refused_control_doc_open_changes_nothing_and_says_the_dialog_words() {
+    let mut usable = Goal::new();
+    let other = write_other_design(&usable);
+    let revision = usable.app.session.design_revision();
+    let uid = usable.app.session.uid;
+    let path = usable.app.session.path.clone();
+    let tabs = ui::documents::open_sessions(&usable.app).len();
+    usable.app.disk_prompt = true;
+    let reply = control_engine_execute(&mut usable, "doc.open", json!({"path": other.to_string_lossy()}));
+    assert_eq!(reply["ok"], false, "a blocked doc.open is refused: {reply}");
+    assert_eq!(reply["error"], dialog_words(), "the refusal explains the waiting prompt: {reply}");
+    assert_eq!(usable.app.session.uid, uid, "the active design stayed as it was");
+    assert_eq!(usable.app.session.path, path, "the active design stayed as it was");
+    assert_eq!(usable.app.session.design_revision(), revision, "the previous design was not changed");
+    assert_eq!(ui::documents::open_sessions(&usable.app).len(), tabs, "no tab was opened");
+    usable.app.disk_prompt = false;
+}
+
+#[test]
+#[cfg(unix)]
+fn a_refused_synchronous_open_changes_nothing_and_says_the_dialog_words() {
+    let mut usable = Goal::new();
+    let other = write_other_design(&usable);
+    let revision = usable.app.session.design_revision();
+    let uid = usable.app.session.uid;
+    let path = usable.app.session.path.clone();
+    let tabs = ui::documents::open_sessions(&usable.app).len();
+    usable.app.disk_prompt = true;
+    let _ = usable.app.open_path(other.to_string_lossy().as_ref());
+    assert_eq!(usable.app.session.uid, uid, "the active design stayed as it was");
+    assert_eq!(usable.app.session.path, path, "the active design stayed as it was");
+    assert_eq!(usable.app.session.design_revision(), revision, "doc.open did not run on the previous design");
+    assert_eq!(ui::documents::open_sessions(&usable.app).len(), tabs, "no tab was opened");
+    let (text, error) = usable.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error))
+        .expect("a refusal is shown");
+    assert_eq!(text, dialog_words(), "the refusal explains the waiting prompt");
+    assert!(error, "shown as a refusal, not a success");
+    usable.app.disk_prompt = false;
+}
+
+#[test]
+#[cfg(unix)]
+fn import_while_a_file_dialog_is_open_says_the_dialog_words() {
+    let mut usable = Goal::new();
+    usable.app.services.pick_open = Some(Box::new(|_| Box::pin(std::future::pending())));
+    ui::toolbar::FileAction::Open.run(&mut usable.app);
+    assert!(usable.app.file_picker_busy(), "the open dialog is waiting");
+    let revision = usable.app.session.design_revision();
+    let uid = usable.app.session.uid;
+    let path = usable.app.session.path.clone();
+    let tabs = ui::documents::open_sessions(&usable.app).len();
+    let text = ui::documents::export(&mut usable.app).unwrap()["text"].as_str().unwrap().to_owned();
+    let refused = ui::documents::import(&mut usable.app, &json!({"text": text}))
+        .expect_err("import waits for the open dialog");
+    assert_eq!(refused, dialog_words(), "the refusal explains the waiting dialog, not raw English: {refused}");
+    assert_eq!(usable.app.session.uid, uid, "the active design stayed as it was");
+    assert_eq!(usable.app.session.path, path, "the active design stayed as it was");
+    assert_eq!(usable.app.session.design_revision(), revision, "the previous design was not changed");
+    assert_eq!(ui::documents::open_sessions(&usable.app).len(), tabs, "no tab was opened");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_refused_control_doc_open_while_a_save_runs_says_the_busy_words() {
+    let mut usable = Goal::new();
+    let other = write_other_design(&usable);
+    let revision = usable.app.session.design_revision();
+    let uid = usable.app.session.uid;
+    let path = usable.app.session.path.clone();
+    let tabs = ui::documents::open_sessions(&usable.app).len();
+    let (finish_save, save_parked) = std::sync::mpsc::channel();
+    ui::save_job::test_before_save(move || { let _ = save_parked.recv(); });
+    assert!(ui::save_job::start(&mut usable.app, "file.save", json!({})));
+    let reply = control_engine_execute(&mut usable, "doc.open", json!({"path": other.to_string_lossy()}));
+    assert_eq!(reply["ok"], false, "a blocked doc.open is refused: {reply}");
+    assert_eq!(reply["error"], busy_words(), "the refusal explains the running save: {reply}");
+    assert_eq!(usable.app.session.uid, uid, "the active design stayed as it was");
+    assert_eq!(usable.app.session.path, path, "the active design stayed as it was");
+    assert_eq!(usable.app.session.design_revision(), revision, "the previous design was not changed");
+    assert_eq!(ui::documents::open_sessions(&usable.app).len(), tabs, "no tab was opened");
+    finish_save.send(()).unwrap();
+    ui::save_job::tick(&mut usable.app, true);
+}
