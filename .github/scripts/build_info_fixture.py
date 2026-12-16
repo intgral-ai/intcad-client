@@ -43,6 +43,24 @@ def elf(*records, filler=b"synthetic ELF section bytes\n"):
     return header + filler + b"".join(raw + filler for raw in records)
 
 
+def elf_executable(*records, filler=b"synthetic ELF64 x86_64 section bytes\n"):
+    """A structurally valid x86_64 ELF64 executable holding ``records``."""
+    phoff, phentsize = 64, 56
+    payload = filler + b"".join(raw + filler for raw in records)
+    total = phoff + phentsize + len(payload)
+    header = bytearray(64)
+    header[:4] = b"\x7fELF"
+    header[4], header[5], header[6] = 2, 1, 1
+    struct.pack_into(
+        "<HHIQQQIHHHHHH", header, 16,
+        2, 62, 1, 0x401000, phoff, 0, 0, 64, phentsize, 1, 64, 0, 0,
+    )
+    program = struct.pack(
+        "<IIQQQQQQ", 1, 5, 0, 0x400000, 0x400000, total, total, 0x1000,
+    )
+    return bytes(header) + program + payload
+
+
 def pe(*records):
     """A PE32+ AMD64 image whose .rdata section holds ``records``."""
     return pe_image(marker=b"".join(records))

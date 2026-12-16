@@ -856,6 +856,19 @@ class DesktopBuildNativeTest(unittest.TestCase):
                 self.assertIn("binary-publication", receipt["excluded"])
                 self.assertEqual("windows-static-crt" in receipt["checks"], label == "windows-2025")
                 self.assertEqual(receipt["release"], policy.release_evidence(release_values()))
+                self.assertNotIn("package_binary_pins", receipt)
+
+    def test_a_packaging_receipt_carries_the_known_binary_pins(self):
+        pins = {
+            "intcad.exe": {"sha256": "sha256:" + "a" * 64, "bytes": 10},
+            "intcad-cli.exe": {"sha256": "sha256:" + "b" * 64, "bytes": 11},
+        }
+        receipt = self.native.receipt(
+            {"run_attempt": 1}, {"label": "windows-2025"},
+            "x86_64-pc-windows-msvc", {"cargo-release-build": 12},
+            release_values(), "none", package_pins=pins,
+        )
+        self.assertEqual(receipt["package_binary_pins"], pins)
 
 
 DIRECT = {"GITHUB_WORKFLOW_REF": policy.WORKFLOW_REF, "GITHUB_EVENT_NAME": "workflow_dispatch"}
@@ -870,20 +883,33 @@ class NativeColdBuildTest(unittest.TestCase):
     def setUp(self):
         self.native = importlib.import_module("desktop_build_native")
 
-    def run_main(self, environ, receipt=None, *, approved=False, packaging=False):
+    def run_main(self, environ, receipt=None, *, approved=False, packaging=False,
+                 label="macos-15"):
         native = self.native
+        target, suffix = (("x86_64-pc-windows-msvc", ".exe")
+                          if label == "windows-2025"
+                          else ("aarch64-apple-darwin", ""))
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             tool = root / "tool"
             tool.write_text("")
+            output_file = root / "github-output"
+            output_file.write_text("")
 
             def run(*args, cwd, env, capture=False):
                 if args[1:3] == ("which", "--toolchain"):
                     return str(tool)
-                return "release: 1.99.1\nhost: aarch64-apple-darwin\n" if args[-1] == "-vV" else ""
+                return f"release: 1.99.1\nhost: {target}\n" if args[-1] == "-vV" else ""
 
-            variables = {"INTCAD_ADMITTED_SOURCE": policy.SOURCE_COMMIT, "INTCAD_NATIVE_LABEL": "macos-15",
-                         "RUNNER_TEMP": str(root),
+            def build_release(*args, **kwargs):
+                for name in policy.BINARIES:
+                    path = (root / "intcad-desktop-native/target" / target /
+                            "release" / (name + suffix))
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(f"binary {name}\n".encode())
+
+            variables = {"INTCAD_ADMITTED_SOURCE": policy.SOURCE_COMMIT, "INTCAD_NATIVE_LABEL": label,
+                         "RUNNER_TEMP": str(root), "GITHUB_OUTPUT": str(output_file),
                          "INTCAD_NATIVE_PACKAGE_PAYLOAD": "true" if packaging else "false"} | environ
             with patch.dict(os.environ, variables), \
                     patch.object(policy, "run_facts", return_value={"workflow_sha": "b" * 40}), \
@@ -892,10 +918,10 @@ class NativeColdBuildTest(unittest.TestCase):
                     patch.object(native, "verify_source"), \
                     patch.object(native.desktop_cache, "approved_local_cache",
                                  return_value=(dict(CACHE_ENV), b"") if approved else None), \
-                    patch.object(native, "runner_facts", return_value={"label": "macos-15"}), \
+                    patch.object(native, "runner_facts", return_value={"label": label}), \
                     patch.object(native.shutil, "which", return_value="/runner/rustup"), \
                     patch.object(native, "run", side_effect=run), \
-                    patch.object(native, "build_release") as self.build_release, \
+                    patch.object(native, "build_release", side_effect=build_release) as self.build_release, \
                     patch.object(native, "smoke_binaries"), \
                     patch.object(native, "stop_compiler_cache"), \
                     redirect_stdout(io.StringIO()):
@@ -928,6 +954,21 @@ class NativeColdBuildTest(unittest.TestCase):
         with self.assertRaisesRegex(policy.PolicyError, "release payload"):
             self.run_main(DIRECT, '{"platform":"macos-arm64"}', approved=True, packaging=True)
         self.build_release.assert_not_called()
+
+    def test_main_writes_the_packaging_receipt_with_the_exact_binary_pins(self):
+        for label, suffix in (("windows-2025", ".exe"), ("macos-15", "")):
+            with self.subTest(label=label):
+                receipt = self.run_main(RELEASE, packaging=True, label=label)
+                expected = {
+                    name + suffix: {
+                        "sha256": "sha256:" + hashlib.sha256(
+                            f"binary {name}\n".encode()).hexdigest(),
+                        "bytes": len(f"binary {name}\n".encode()),
+                    }
+                    for name in policy.BINARIES
+                }
+                self.assertEqual(receipt["package_binary_pins"], expected)
+                self.assertEqual(receipt["build"]["cache"], "none")
 
 
 if __name__ == "__main__":

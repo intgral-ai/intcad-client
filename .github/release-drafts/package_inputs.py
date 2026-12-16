@@ -199,6 +199,13 @@ LINUX_OUTPUT_NAMES = frozenset({
     "source_revision", "source_tree", "lock_sha256", "workflow_sha",
     "run_id", "run_attempt", "binding_sha256", "qualification_sha256",
 })
+BUILD_OUTPUT_NAMES = frozenset({
+    "artifact_id", "archive_sha256", "receipt_artifact_id", "run_id",
+    "run_attempt", "cache_handoff", "workflow_sha", "engine_revision",
+    "source_revision", "source_tree", "lock_sha256", "inventory_sha256",
+    "inventory_bytes", "intcad_sha256", "intcad_bytes",
+    "intcad_cli_sha256", "intcad_cli_bytes",
+})
 NATIVE_OUTPUT_NAMES = frozenset({
     "package_payload_id", "package_payload_sha256", "package_binary_pins",
     "cache_handoff",
@@ -235,7 +242,12 @@ class ArtifactPin:
 
 @dataclass(frozen=True)
 class SharedInputs:
-    """Admission and binding shared by every independently loaded lane."""
+    """Admission and binding shared by every independently loaded lane.
+
+    ``source_date_epoch`` comes only from the same reusable workflow's
+    protected ``release_admission`` job outputs. The shipped GUI build-info
+    record proves the UTC date (``YYYY-MM-DD``), not the exact commit second.
+    """
 
     run_id: int
     run_attempt: int
@@ -255,6 +267,7 @@ class LinuxInputs:
 
     shared: SharedInputs
     payload: Path
+    payload_artifact: ArtifactPin
     facts: dict[str, object]
     build_info: tuple[dict[str, object], ...]
     receipt: ArtifactPin
@@ -267,6 +280,7 @@ class NativeInputs:
     shared: SharedInputs
     kind: str
     payload: Path
+    payload_artifact: ArtifactPin
     facts: dict[str, dict[str, object]]
     build_info: tuple[dict[str, object], ...]
     receipt: ArtifactPin
@@ -430,13 +444,20 @@ def load_inputs(
 ) -> LinuxInputs | NativeInputs:
     """Load one lane's verified desktop inputs from a protected in-progress run.
 
-    ``locators`` carries the actual upstream job outputs for the shared
-    ``release_admission`` job and the selected ``linux`` (``linux_build_payload``)
-    or ``msi``/``dmg`` (``windows``/``macos``) job. Admission and payload
-    artifacts use their exact upstream ID and digest. Receipt artifacts have no
-    exported ID/digest locator yet, so each is selected by its unique same-run
-    artifact name and its checked ID and digest are returned for later wiring.
-    No approval environment or unrelated platform job is required.
+    ``locators`` carries the actual upstream job outputs: the shared
+    ``release_admission`` outputs and the selected ``linux`` outputs
+    (``linux_build_payload`` plus ``build`` for its receipt artifact ID) or
+    ``msi``/``dmg`` outputs (``windows``/``macos``). Admission and payload
+    artifacts use their exact upstream ID and digest. The Linux receipt uses
+    ``build.receipt_artifact_id`` with its digest measured from metadata and
+    bytes; native receipt upload IDs are not exported yet, so each native
+    receipt is selected by its unique same-run name and its checked ID/digest
+    is returned for later wiring. No approval environment or unrelated platform
+    job is required.
+
+    The exact ``source_date_epoch`` is accepted only from the protected
+    ``needs.release_admission`` outputs of this reusable workflow. The GUI
+    build-info record independently proves only its UTC date, not the second.
     """
     _require_posix()
     intake._require(intake._positive(run_id), "invalid release run ID")
@@ -507,6 +528,7 @@ def load_inputs(
             reader, records, root, shared=shared,
             admission_record=admission_record, binding=binding,
             admission=admission, locators=parsed["linux"],
+            build_locators=parsed["build"],
             expected_build_info=expected_build_info, now=now,
             min_lifetime=min_lifetime,
         )
@@ -808,7 +830,9 @@ def _require_job(rows, counts, name, *, run_id, workflow_sha):
                     and row.get("conclusion") == "success",
                     f"release job {name!r} did not succeed")
     intake._require(row.get("run_id") == run_id
-                    and row.get("run_attempt") == 1,
+                    and ("run_attempt" not in row
+                         or (type(row["run_attempt"]) is int
+                             and row["run_attempt"] == 1)),
                     f"release job {name!r} is not from this run attempt")
     intake._require(row.get("head_sha") == workflow_sha,
                     f"release job {name!r} is not at the release workflow SHA")
@@ -1445,25 +1469,25 @@ def _download_native_lane(reader, root, kind, label, payload_record,
     context = {"run_id": run_id, "workflow_sha": workflow_sha}
     archive_path = root / NATIVE_ARCHIVE.format(kind=kind)
     receipt_path = root / NATIVE_RECEIPT_ARCHIVE.format(kind=kind)
-    _download(reader, payload_record, f"intcad-native-package-payload-{label}",
-              native.MAX_NATIVE_ARCHIVE_BYTES, archive_path, context,
-              now=now, min_lifetime=min_lifetime)
+    _, payload_actual = _download_checked(
+        reader, payload_record, f"intcad-native-package-payload-{label}",
+        native.MAX_NATIVE_ARCHIVE_BYTES, archive_path, context,
+        now=now, min_lifetime=min_lifetime,
+    )
     _, receipt_actual = _download_checked(
         reader, receipt_record, f"intcad-desktop-native-{label}",
         transport.MAX_RECEIPT_ZIP_BYTES, receipt_path, context,
         now=now, min_lifetime=min_lifetime,
     )
-    _validate_native_receipt(
-        intake._json(
-            intake._read_zip_entries(
-                receipt_path,
-                {NATIVE_RECEIPT_MEMBER: transport.MAX_RECEIPT_BYTES},
-            )[NATIVE_RECEIPT_MEMBER],
-            "native build receipt",
-        ),
-        kind, binding, **context,
+    receipt = intake._json(
+        intake._read_zip_entries(
+            receipt_path,
+            {NATIVE_RECEIPT_MEMBER: transport.MAX_RECEIPT_BYTES},
+        )[NATIVE_RECEIPT_MEMBER],
+        "native build receipt",
     )
-    return archive_path, receipt_path, receipt_actual
+    _validate_native_receipt(receipt, kind, binding, **context)
+    return archive_path, receipt_path, payload_actual, receipt_actual, receipt
 
 
 def _native_inputs(reader, records, root, *, binding, run_id, workflow_sha,
@@ -1475,11 +1499,11 @@ def _native_inputs(reader, records, root, *, binding, run_id, workflow_sha,
         receipt_name = f"intcad-desktop-native-{label}"
         artifact = _single_artifact(records, payload_name, **context)
         receipt_artifact = _single_artifact(records, receipt_name, **context)
-        archive_path, _, _ = _download_native_lane(
+        archive_path = _download_native_lane(
             reader, root, kind, label, artifact, receipt_artifact,
             binding=binding, run_id=run_id, workflow_sha=workflow_sha,
             now=now, min_lifetime=min_lifetime,
-        )
+        )[0]
         members = intake._read_zip_entries(archive_path, {
             name: native.MAX_NATIVE_ARCHIVE_BYTES // 2
             for name in native.BINARY_LAYOUTS[kind]
@@ -1492,14 +1516,15 @@ def _native_inputs(reader, records, root, *, binding, run_id, workflow_sha,
     return payloads, facts
 
 
-def _located_artifact(records, name, *, artifact_id, digest, run_id,
+def _located_artifact(records, name, *, artifact_id, digest=None, run_id,
                       workflow_sha):
     record = _single_artifact(records, name, run_id=run_id,
                               workflow_sha=workflow_sha)
     intake._require(record["id"] == artifact_id,
                     f"release artifact {name!r} ID differs from its upstream locator")
-    intake._require(record["digest"] == digest,
-                    f"release artifact {name!r} digest differs from its upstream locator")
+    if digest is not None:
+        intake._require(record["digest"] == digest,
+                        f"release artifact {name!r} digest differs from its upstream locator")
     return record
 
 
@@ -1519,25 +1544,28 @@ def _artifact_pin(record):
 
 
 def _linux_same_run_inputs(reader, records, root, *, shared, admission_record,
-                           binding, admission, locators, expected_build_info,
-                           now, min_lifetime):
+                           binding, admission, locators, build_locators,
+                           expected_build_info, now, min_lifetime):
     context = {"run_id": shared.run_id, "workflow_sha": shared.workflow_sha}
     artifact = _located_artifact(
         records, payload.ARTIFACT_NAME,
         artifact_id=locators["artifact_id"],
         digest=locators["archive_sha256"], **context,
     )
-    receipt_record = _single_artifact(
-        records, transport.RECEIPT_ARTIFACT_NAME, **context,
+    receipt_record = _located_artifact(
+        records, transport.RECEIPT_ARTIFACT_NAME,
+        artifact_id=build_locators["receipt_artifact_id"], **context,
     )
     _require_independent_artifacts(
         admission_record, artifact, receipt_record,
     )
     archive_path = root / LINUX_ARCHIVE
     receipt_path = root / LINUX_RECEIPT_ARCHIVE
-    _download(reader, artifact, payload.ARTIFACT_NAME,
-              intake.MAX_PAYLOAD_ARCHIVE_BYTES, archive_path, context,
-              now=now, min_lifetime=min_lifetime)
+    _, payload_actual = _download_checked(
+        reader, artifact, payload.ARTIFACT_NAME,
+        intake.MAX_PAYLOAD_ARCHIVE_BYTES, archive_path, context,
+        now=now, min_lifetime=min_lifetime,
+    )
     _, receipt_actual = _download_checked(
         reader, receipt_record, transport.RECEIPT_ARTIFACT_NAME,
         transport.MAX_RECEIPT_ZIP_BYTES, receipt_path, context,
@@ -1550,14 +1578,19 @@ def _linux_same_run_inputs(reader, records, root, *, shared, admission_record,
     )
     _validate_linux_locators(locators, facts=facts)
     try:
+        payload.verify_linux_binary_formats(
+            raw_archive=raw_archive, pins=pins,
+        )
         build_info = payload.verify_linux_build_info(
             raw_archive=raw_archive, pins=pins, expected=expected_build_info,
         )
     except payload.LinuxBuildPayloadError as error:
         raise Refused(str(error)) from None
     return LinuxInputs(
-        shared=shared, payload=archive_path, facts=facts,
-        build_info=tuple(build_info), receipt=_artifact_pin(receipt_actual),
+        shared=shared, payload=archive_path,
+        payload_artifact=_artifact_pin(payload_actual),
+        facts=facts, build_info=tuple(build_info),
+        receipt=_artifact_pin(receipt_actual),
     )
 
 
@@ -1576,10 +1609,13 @@ def _native_same_run_inputs(reader, records, root, *, shared, admission_record,
     _require_independent_artifacts(
         admission_record, payload_record, receipt_record,
     )
-    archive_path, _, receipt_actual = _download_native_lane(
-        reader, root, kind, label, payload_record, receipt_record,
-        binding=binding, run_id=shared.run_id,
-        workflow_sha=shared.workflow_sha, now=now, min_lifetime=min_lifetime,
+    archive_path, _, payload_actual, receipt_actual, receipt = (
+        _download_native_lane(
+            reader, root, kind, label, payload_record, receipt_record,
+            binding=binding, run_id=shared.run_id,
+            workflow_sha=shared.workflow_sha, now=now,
+            min_lifetime=min_lifetime,
+        )
     )
     stage = root / f"native-stage-{kind}"
     stage.mkdir(mode=0o700)
@@ -1588,15 +1624,26 @@ def _native_same_run_inputs(reader, records, root, *, shared, admission_record,
             kind, archive_path, payload_record["digest"], locators["pins"],
             stage,
         )
+        native.verify_native_binary_formats(kind, stage)
     except native.Refused as error:
         raise Refused(str(error)) from None
     facts = _native_stage_facts(kind, stage, locators["pins"])
+    receipt_pins = receipt.get("package_binary_pins")
+    intake._require(type(receipt_pins) is dict,
+                    "native packaging receipt has no binary pins")
+    receipt_pins = _validate_native_pins(
+        receipt_pins, kind, "native packaging receipt",
+    )
+    intake._require(receipt_pins == facts,
+                    "native packaging receipt binary pins differ from the "
+                    "measured payload")
     try:
         build_info = native.check_build_info(kind, stage, expected_build_info)
     except native.Refused as error:
         raise Refused(str(error)) from None
     return NativeInputs(
-        shared=shared, kind=kind, payload=archive_path, facts=facts,
+        shared=shared, kind=kind, payload=archive_path,
+        payload_artifact=_artifact_pin(payload_actual), facts=facts,
         build_info=tuple(build_info), receipt=_artifact_pin(receipt_actual),
     )
 
@@ -1698,6 +1745,9 @@ def _parse_admission_locators(value, *, run_id, trusted_control_sha):
         "run_id": _output_number(outputs, "run_id", "release admission"),
         "run_attempt": _output_number(
             outputs, "run_attempt", "release admission"),
+        # The exact commit second comes only from the same reusable workflow's
+        # protected needs.release_admission outputs; the shipped GUI record
+        # proves only its UTC date, not the second.
         "source_date_epoch": str(_output_number(
             outputs, "source_date_epoch", "release admission")),
     }
@@ -1766,6 +1816,22 @@ def _parse_linux_locators(value, *, admission):
     return result
 
 
+def _validate_native_pins(pins, kind, label):
+    layout = native.BINARY_LAYOUTS[kind]
+    intake._require(type(pins) is dict and set(pins) == set(layout),
+                    f"invalid {label} binary pins")
+    validated = {}
+    for name, pin in pins.items():
+        intake._require(type(pin) is dict
+                        and set(pin) == {"sha256", "bytes"}
+                        and intake._matches(intake.SHA, pin["sha256"])
+                        and type(pin["bytes"]) is int
+                        and 0 < pin["bytes"] <= native.MAX_NATIVE_ARCHIVE_BYTES // 2,
+                        f"invalid {label} binary pins")
+        validated[name] = {"sha256": pin["sha256"], "bytes": pin["bytes"]}
+    return validated
+
+
 def _parse_native_locators(value, kind):
     outputs = _workflow_outputs(
         value, NATIVE_OUTPUT_NAMES, f"{kind} payload",
@@ -1775,44 +1841,94 @@ def _parse_native_locators(value, kind):
     raw_pins = outputs["package_binary_pins"]
     intake._require(0 < len(raw_pins.encode("utf-8")) <= MAX_NATIVE_PINS_BYTES,
                     "invalid native binary pins output")
-    pins = intake._json(raw_pins.encode("utf-8"), "native binary pins")
-    layout = native.BINARY_LAYOUTS[kind]
-    intake._require(type(pins) is dict and set(pins) == set(layout),
-                    "invalid native binary pins")
-    validated = {}
-    for name, pin in pins.items():
-        intake._require(type(pin) is dict
-                        and set(pin) == {"sha256", "bytes"}
-                        and intake._matches(intake.SHA, pin["sha256"])
-                        and type(pin["bytes"]) is int
-                        and 0 < pin["bytes"] <= native.MAX_NATIVE_ARCHIVE_BYTES // 2,
-                        "invalid native binary pins")
-        validated[name] = {"sha256": pin["sha256"], "bytes": pin["bytes"]}
+    pins = _validate_native_pins(
+        intake._json(raw_pins.encode("utf-8"), "native binary pins"),
+        kind, "native",
+    )
     return {
         "artifact_id": _output_number(
             outputs, "package_payload_id", f"{kind} payload"),
         "digest": _output_pattern(
             outputs, "package_payload_sha256", intake.SHA,
             f"{kind} payload"),
-        "pins": validated,
+        "pins": pins,
     }
+
+
+def _parse_build_locators(value, *, admission, linux):
+    outputs = _workflow_outputs(value, BUILD_OUTPUT_NAMES, "Linux build")
+    intake._require(outputs["cache_handoff"] == "",
+                    "Linux build handed over a warm compiler cache")
+    result = {
+        "artifact_id": _output_number(
+            outputs, "artifact_id", "Linux build"),
+        "archive_sha256": _output_pattern(
+            outputs, "archive_sha256", intake.SHA, "Linux build"),
+        "receipt_artifact_id": _output_number(
+            outputs, "receipt_artifact_id", "Linux build"),
+        "run_id": _output_number(outputs, "run_id", "Linux build"),
+        "run_attempt": _output_number(
+            outputs, "run_attempt", "Linux build"),
+        "workflow_sha": _output_pattern(
+            outputs, "workflow_sha", intake.COMMIT, "Linux build"),
+        "engine_revision": _output_pattern(
+            outputs, "engine_revision", intake.COMMIT, "Linux build"),
+        "source_revision": _output_pattern(
+            outputs, "source_revision", intake.COMMIT, "Linux build"),
+        "source_tree": _output_pattern(
+            outputs, "source_tree", intake.COMMIT, "Linux build"),
+        "lock_sha256": _output_pattern(
+            outputs, "lock_sha256", intake.SHA, "Linux build"),
+        "inventory_sha256": _output_pattern(
+            outputs, "inventory_sha256", intake.SHA, "Linux build"),
+        "inventory_bytes": _output_number(
+            outputs, "inventory_bytes", "Linux build"),
+        "intcad_sha256": _output_pattern(
+            outputs, "intcad_sha256", intake.SHA, "Linux build"),
+        "intcad_bytes": _output_number(
+            outputs, "intcad_bytes", "Linux build"),
+        "intcad_cli_sha256": _output_pattern(
+            outputs, "intcad_cli_sha256", intake.SHA, "Linux build"),
+        "intcad_cli_bytes": _output_number(
+            outputs, "intcad_cli_bytes", "Linux build"),
+    }
+    for key in (
+        "artifact_id", "archive_sha256", "run_id", "run_attempt",
+        "workflow_sha", "engine_revision", "source_revision", "source_tree",
+        "lock_sha256", "inventory_sha256", "inventory_bytes",
+        "intcad_sha256", "intcad_bytes", "intcad_cli_sha256",
+        "intcad_cli_bytes",
+    ):
+        intake._require(result[key] == linux[key],
+                        "Linux build outputs differ from the verified Linux "
+                        "payload outputs")
+    intake._require(result["run_id"] == admission["run_id"]
+                    and result["run_attempt"] == admission["run_attempt"]
+                    and result["workflow_sha"] == admission["workflow_sha"],
+                    "Linux build outputs differ from the release admission")
+    return result
 
 
 def _parse_locators(locators, *, lane, run_id, trusted_control_sha):
     intake._require(lane in LANES, "invalid release input lane")
     intake._require(isinstance(locators, Mapping),
                     "upstream workflow output locators are missing")
-    intake._require(set(locators) == {"admission", lane},
+    expected = {"admission", lane}
+    if lane == "linux":
+        expected.add("build")
+    intake._require(set(locators) == expected,
                     "upstream locators do not name this lane")
     admission = _parse_admission_locators(
         locators["admission"], run_id=run_id,
         trusted_control_sha=trusted_control_sha,
     )
     if lane == "linux":
+        linux = _parse_linux_locators(locators[lane], admission=admission)
         return {
             "admission": admission,
-            "linux": _parse_linux_locators(
-                locators[lane], admission=admission),
+            "linux": linux,
+            "build": _parse_build_locators(
+                locators["build"], admission=admission, linux=linux),
         }
     return {
         "admission": admission,
@@ -1898,8 +2014,8 @@ def _validate_native_receipt(receipt, kind, binding, *, run_id, workflow_sha):
     build = receipt.get("build")
     intake._require(type(build) is dict and build.get("profile") == "release",
                     "native build receipt is not a release build")
-    # Self-attested, like the rest of this receipt (rule R): the controller
-    # refuses a cache before any candidate code runs and records "none".
+    # This field is a refusal veto only, not proof: cold builds are guaranteed
+    # by preceding policy refusing a compiler cache before candidate code runs.
     intake._require(build.get("cache") == "none",
                     "native build receipt shows a compiler cache; a release payload "
                     "is built cold")

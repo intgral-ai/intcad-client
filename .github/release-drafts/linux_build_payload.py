@@ -68,6 +68,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 import re
+import struct
 import sys
 from zipfile import BadZipFile, ZipFile
 import zlib
@@ -540,6 +541,64 @@ def verify_linux_build_payload(*, artifact, producer, raw_archive, inventory_raw
 DESKTOP_PROGRAM = "intcad"
 
 
+def _require_bounded_archive(raw_archive, pins):
+    _require(type(raw_archive) is bytes and 0 < len(raw_archive) <= MAX_ARCHIVE_BYTES,
+             "expected bounded Linux build archive bytes")
+    _require("sha256:" + sha256(raw_archive).hexdigest() == pins.archive_sha256,
+             "Linux build archive digest mismatch")
+
+
+def _pinned_program(raw_archive, name, pin, label):
+    try:
+        with ZipFile(BytesIO(raw_archive)) as archive:
+            with archive.open(name) as member:
+                program = member.read(pin.bytes + 1)
+    except (BadZipFile, EOFError, KeyError, NotImplementedError, OSError, RuntimeError,
+            ValueError, zlib.error, UnicodeError):
+        raise LinuxBuildPayloadError("invalid Linux build archive") from None
+    _require(len(program) == pin.bytes and "sha256:" + sha256(program).hexdigest() == pin.sha256,
+             f"{label} digest mismatch")
+    return program
+
+
+def _require_elf_x86_64_executable(raw, name):
+    _require(type(raw) is bytes and len(raw) >= 64 and bytes(raw[:4]) == b"\x7fELF",
+             f"{name} is not an ELF image")
+    _require(raw[4] == 2 and raw[5] == 1,
+             f"{name} is not an ELF64 little-endian image")
+    _require(raw[6] == 1, f"{name} has an invalid ELF version")
+    (e_type, e_machine, e_version, e_entry, e_phoff, _e_shoff, _e_flags,
+     e_ehsize, e_phentsize, e_phnum, _e_shentsize, _e_shnum,
+     _e_shstrndx) = struct.unpack_from("<HHIQQQIHHHHHH", raw, 16)
+    _require(e_type in (2, 3), f"{name} is not an executable ELF image")
+    _require(e_machine == 62, f"{name} is not an x86_64 ELF image")
+    _require(e_version == 1, f"{name} has an invalid ELF version")
+    _require(e_entry != 0, f"{name} has no ELF entry point")
+    _require(e_ehsize == 64, f"{name} has an invalid ELF header size")
+    _require(e_phentsize == 56 and e_phnum > 0,
+             f"{name} has no valid ELF program headers")
+    end = e_phoff + e_phnum * e_phentsize
+    _require(e_phoff >= 64 and end <= len(raw),
+             f"{name} has truncated ELF program headers")
+    for index in range(e_phnum):
+        p_type, p_flags, p_offset, _vaddr, _paddr, p_filesz, _memsz, _align = \
+            struct.unpack_from("<IIQQQQQQ", raw, e_phoff + index * e_phentsize)
+        if p_type == 1 and (p_flags & 1) and p_filesz > 0 \
+                and p_offset + p_filesz <= len(raw):
+            return
+    raise LinuxBuildPayloadError(f"{name} has no executable ELF program segment")
+
+
+def verify_linux_binary_formats(*, raw_archive, pins):
+    """Require both pinned Linux programs to be x86_64 ELF executables."""
+    by_name = _validated_binaries(pins)
+    _require_bounded_archive(raw_archive, pins)
+    for name in BINARIES:
+        program = _pinned_program(
+            raw_archive, name, by_name[name], f"Linux {name} program")
+        _require_elf_x86_64_executable(program, name)
+
+
 def verify_linux_build_info(*, raw_archive, pins, expected):
     """Require the pinned ``intcad`` member to carry exactly the ``expected`` record.
 
@@ -551,20 +610,11 @@ def verify_linux_build_info(*, raw_archive, pins, expected):
     _require(type(expected) is build_info_record.Expected, "invalid build-info expectation")
     _require(expected.commit == pins.source_revision,
              "build-info expectation names another candidate than the pins")
-    _require(type(raw_archive) is bytes and 0 < len(raw_archive) <= MAX_ARCHIVE_BYTES,
-             "expected bounded Linux build archive bytes")
-    _require("sha256:" + sha256(raw_archive).hexdigest() == pins.archive_sha256,
-             "Linux build archive digest mismatch")
-    pin = by_name[DESKTOP_PROGRAM]
-    try:
-        with ZipFile(BytesIO(raw_archive)) as archive:
-            with archive.open(DESKTOP_PROGRAM) as member:
-                program = member.read(pin.bytes + 1)
-    except (BadZipFile, EOFError, KeyError, NotImplementedError, OSError, RuntimeError,
-            ValueError, zlib.error, UnicodeError):
-        raise LinuxBuildPayloadError("invalid Linux build archive") from None
-    _require(len(program) == pin.bytes and "sha256:" + sha256(program).hexdigest() == pin.sha256,
-             "Linux desktop program digest mismatch")
+    _require_bounded_archive(raw_archive, pins)
+    program = _pinned_program(
+        raw_archive, DESKTOP_PROGRAM, by_name[DESKTOP_PROGRAM],
+        "Linux desktop program",
+    )
     try:
         return build_info_record.check(program, "elf", expected)
     except build_info_record.BuildInfoError as error:

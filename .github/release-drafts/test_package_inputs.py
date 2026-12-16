@@ -18,6 +18,7 @@ import json
 from pathlib import Path
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,7 @@ from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import linux_build_payload as payload
+import native_package_readback as native
 import package_inputs
 import release_admission
 import test_linux_build_payload as linux_fixture
@@ -35,6 +37,7 @@ if SCRIPTS not in sys.path:
     sys.path.append(SCRIPTS)
 import build_info_fixture as info  # noqa: E402
 import build_info_record as build_info_reader  # noqa: E402
+import windows_pe_fixture as pe_fixture  # noqa: E402
 
 
 REPOSITORY_ID = payload.REPOSITORY_ID
@@ -1287,6 +1290,12 @@ class ReadCandidateTests(ReleaseFixture):
 
 
 
+def _patch(raw, fmt, offset, value):
+    data = bytearray(raw)
+    struct.pack_into(fmt, data, offset, value)
+    return bytes(data)
+
+
 class SameRunFixture(ReleaseFixture):
     """One in-progress protected release run whose payloads carry real build-info."""
 
@@ -1304,9 +1313,10 @@ class SameRunFixture(ReleaseFixture):
             account=info.PRODUCTION_ACCOUNT_DIGEST,
         )
         self.binaries = {
-            "intcad": info.elf(self.record_bytes,
-                               filler=b"synthetic intcad desktop bytes\n"),
-            "intcad-cli": b"synthetic intcad cli bytes\n",
+            "intcad": info.elf_executable(
+                self.record_bytes, filler=b"synthetic intcad desktop bytes\n"),
+            "intcad-cli": info.elf_executable(
+                filler=b"synthetic intcad cli bytes\n"),
         }
         self.inventory_document = linux_fixture.base_inventory(
             run_id=RUN_ID, run_attempt=1, workflow_sha=self.head_sha,
@@ -1326,7 +1336,8 @@ class SameRunFixture(ReleaseFixture):
             },
             "dmg": {
                 "intcad": info.macho(self.record_bytes),
-                "intcad-cli": b"\xcf\xfa\xed\xfe synthetic macOS cli bytes\n",
+                "intcad-cli": info.macho(
+                    filler=b"synthetic macOS cli bytes\n"),
             },
         }
         self._refresh_native()
@@ -1364,6 +1375,7 @@ class SameRunFixture(ReleaseFixture):
             receipt = self.native_receipt(kind)
             receipt["release"] = linux_fixture.release_evidence(
                 self.source_revision, self.epoch)
+            receipt["package_binary_pins"] = self.native_pins[kind]
             raw = encode(receipt)
             self.native_receipts[kind] = raw
             self.native_receipt_archives[kind] = archive({"receipt.json": raw})
@@ -1415,8 +1427,22 @@ class SameRunFixture(ReleaseFixture):
             "qualification_sha256": self.admission["qualificationSha256"],
             **common,
         }
+        build = {
+            "artifact_id": str(LINUX_ARTIFACT),
+            "archive_sha256": sha(self.linux_archive),
+            "receipt_artifact_id": str(LINUX_RECEIPT_ARTIFACT),
+            "cache_handoff": "",
+            "inventory_sha256": sha(self.inventory_raw),
+            "inventory_bytes": str(len(self.inventory_raw)),
+            "intcad_sha256": sha(self.binaries["intcad"]),
+            "intcad_bytes": str(len(self.binaries["intcad"])),
+            "intcad_cli_sha256": sha(self.binaries["intcad-cli"]),
+            "intcad_cli_bytes": str(len(self.binaries["intcad-cli"])),
+            **common,
+        }
         return {
             "admission": admission,
+            "build": build,
             "linux": linux,
             "msi": self._native_locators("msi", MSI_PAYLOAD_ARTIFACT),
             "dmg": self._native_locators("dmg", DMG_PAYLOAD_ARTIFACT),
@@ -1432,10 +1458,13 @@ class SameRunFixture(ReleaseFixture):
         }
 
     def locators_for(self, lane):
-        return {
+        locators = {
             "admission": deepcopy(self.locators["admission"]),
             lane: deepcopy(self.locators[lane]),
         }
+        if lane == "linux":
+            locators["build"] = deepcopy(self.locators["build"])
+        return locators
 
     def load_inputs(self, lane, *, locators=None, routes=None, now=NOW,
                     trusted_control_sha=None, work=None, **kwargs):
@@ -1452,10 +1481,13 @@ class SameRunFixture(ReleaseFixture):
             now=now, **kwargs,
         )
 
-    def replace_linux_program(self, content):
-        self.binaries = self.binaries | {"intcad": content}
+    def replace_linux_binary(self, name, content):
+        self.binaries = self.binaries | {name: content}
         self._refresh_linux()
         self.locators = self.make_locators()
+
+    def replace_linux_program(self, content):
+        self.replace_linux_binary("intcad", content)
 
     def replace_native_member(self, kind, name, content):
         self.native_members[kind] = self.native_members[kind] | {name: content}
@@ -1485,6 +1517,7 @@ class SameRunFixture(ReleaseFixture):
             receipt = self.native_receipt(kind)
             receipt["release"] = linux_fixture.release_evidence(
                 self.source_revision, self.epoch)
+            receipt["package_binary_pins"] = self.native_pins[kind]
         return receipt
 
 
@@ -1512,6 +1545,12 @@ class LoadInputsTests(SameRunFixture):
         self.assertEqual(shared.admission_artifact.artifact_id, ADMISSION_ARTIFACT)
         self.assertEqual(shared.admission_artifact.digest,
                          self.records[ADMISSION_NAME]["digest"])
+        self.assertEqual(result.payload_artifact.name, LINUX_NAME)
+        self.assertEqual(result.payload_artifact.artifact_id, LINUX_ARTIFACT)
+        self.assertEqual(result.payload_artifact.digest,
+                         self.records[LINUX_NAME]["digest"])
+        self.assertEqual(result.payload_artifact.size,
+                         self.records[LINUX_NAME]["size_in_bytes"])
         self.assertEqual(result.payload, self.work / "linux-payload.zip")
         self.assertEqual(result.payload.stat().st_mode & 0o777, 0o600)
         self.assertEqual(result.payload.read_bytes(), self.linux_archive)
@@ -1552,6 +1591,10 @@ class LoadInputsTests(SameRunFixture):
         self.assertEqual(result.shared.binding, self.binding)
         self.assertEqual(result.payload.read_bytes(), self.native_archives["msi"])
         self.assertEqual(result.payload.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(result.payload_artifact.name, MSI_PAYLOAD_NAME)
+        self.assertEqual(result.payload_artifact.artifact_id, MSI_PAYLOAD_ARTIFACT)
+        self.assertEqual(result.payload_artifact.digest,
+                         self.records[MSI_PAYLOAD_NAME]["digest"])
         self.assertEqual(result.facts, self.native_pins["msi"])
         self.assertEqual([row["slice"] for row in result.build_info], ["pe"])
         self.assertEqual(result.receipt.name, MSI_RECEIPT_NAME)
@@ -1571,6 +1614,10 @@ class LoadInputsTests(SameRunFixture):
         self.assertEqual(result.kind, "dmg")
         self.assertEqual(result.shared.admission, self.admission)
         self.assertEqual(result.payload.read_bytes(), self.native_archives["dmg"])
+        self.assertEqual(result.payload_artifact.name, DMG_PAYLOAD_NAME)
+        self.assertEqual(result.payload_artifact.artifact_id, DMG_PAYLOAD_ARTIFACT)
+        self.assertEqual(result.payload_artifact.digest,
+                         self.records[DMG_PAYLOAD_NAME]["digest"])
         self.assertEqual(result.facts, self.native_pins["dmg"])
         self.assertEqual([row["slice"] for row in result.build_info], ["macho"])
         self.assertEqual(result.receipt.name, DMG_RECEIPT_NAME)
@@ -1578,16 +1625,15 @@ class LoadInputsTests(SameRunFixture):
         self.assertEqual(result.receipt.digest,
                          self.records[DMG_RECEIPT_NAME]["digest"])
 
-    def test_dmg_universal_program_checks_every_architecture_slice(self):
+    def test_dmg_universal_program_must_contain_only_the_arm64_target(self):
         slices = info.fat(
             (info.CPU_X86_64, info.macho(self.record_bytes,
                                           cputype=info.CPU_X86_64)),
             (info.CPU_ARM64, info.macho(self.record_bytes)),
         )
         self.replace_native_program("dmg", slices)
-        result = self.load_inputs("dmg")
-        self.assertEqual([row["slice"] for row in result.build_info],
-                         ["x86_64", "arm64"])
+        with self.assertRaisesRegex(package_inputs.Refused, "x86_64|ARM64"):
+            self.load_inputs("dmg")
 
     def test_wrong_run_and_attempt_are_refused(self):
         cases = (
@@ -1826,7 +1872,8 @@ class LoadInputsTests(SameRunFixture):
                     "account": info.PRODUCTION_ACCOUNT_DIGEST,
                 }
                 if label == "missing":
-                    content = info.elf(filler=b"no build-info record\n")
+                    content = info.elf_executable(
+                        filler=b"no build-info record\n")
                 else:
                     fields[{
                         "release flag": "release",
@@ -1835,7 +1882,7 @@ class LoadInputsTests(SameRunFixture):
                         "commit": "9" * 40, "date": "2020-01-01",
                         "account": "sha256:" + "0" * 64,
                     }[label]
-                    content = info.elf(info.record(**fields))
+                    content = info.elf_executable(info.record(**fields))
                 self.replace_linux_program(content)
                 with self.assertRaisesRegex(package_inputs.Refused, reason):
                     self.load_inputs("linux")
@@ -1849,7 +1896,6 @@ class LoadInputsTests(SameRunFixture):
             ("dmg commit", "dmg", "commit", "field commit"),
             ("dmg date", "dmg", "date", "field date"),
             ("dmg account", "dmg", "account", "field account"),
-            ("dmg one slice", "dmg", "one slice", "arm64"),
         )
         for label, lane, kind, reason in cases:
             with self.subTest(label=label):
@@ -1862,12 +1908,6 @@ class LoadInputsTests(SameRunFixture):
                 }
                 if kind is None:
                     content = info.pe() if lane == "msi" else info.macho()
-                elif kind == "one slice":
-                    content = info.fat(
-                        (info.CPU_X86_64, info.macho(
-                            self.record_bytes, cputype=info.CPU_X86_64)),
-                        (info.CPU_ARM64, info.macho()),
-                    )
                 else:
                     fields[kind] = {
                         "release": "0", "version": "9.9.9", "commit": "9" * 40,
@@ -1925,6 +1965,202 @@ class LoadInputsTests(SameRunFixture):
     def test_loading_refuses_a_windows_runner(self):
         with patch.object(package_inputs.sys, "platform", "win32"), self.refusal():
             self.load_inputs("linux")
+
+
+    def test_linux_binary_formats_are_static_x86_64_elf_executables(self):
+        cases = (
+            ("wrong machine", lambda raw: _patch(raw, "<H", 18, 183),
+             "x86_64"),
+            ("short header", lambda raw: raw[:64], "ELF|program header"),
+            ("non-executable type", lambda raw: _patch(raw, "<H", 16, 1),
+             "executable ELF"),
+            ("ELF32", lambda raw: _patch(raw, "<B", 4, 1), "ELF64"),
+            ("not ELF", lambda raw: b"#!/bin/sh\nexit 0\n", "ELF"),
+        )
+        for name in ("intcad", "intcad-cli"):
+            base = (info.elf_executable(self.record_bytes) if name == "intcad"
+                    else info.elf_executable(filler=b"synthetic cli bytes\n"))
+            for label, mutate, reason in cases:
+                with self.subTest(name=name, label=label):
+                    self.setUp()
+                    self.replace_linux_binary(name, mutate(base))
+                    with self.assertRaisesRegex(package_inputs.Refused, reason):
+                        self.load_inputs("linux")
+
+    def test_native_binary_formats_are_static_target_executables(self):
+        for lane in ("msi", "dmg"):
+            for name in native.BINARY_LAYOUTS[lane]:
+                with self.subTest(lane=lane, name=name, label="wrong machine"):
+                    self.setUp()
+                    if lane == "msi":
+                        base = (info.pe(self.record_bytes) if name == "intcad.exe"
+                                else info.pe())
+                        raw = _patch(base, "<H", pe_fixture.PE_OFFSET + 4, 0xAA64)
+                        reason = "AMD64|x64"
+                    else:
+                        base = (info.macho(self.record_bytes) if name == "intcad"
+                                else info.macho(filler=b"synthetic cli bytes\n"))
+                        raw = info.macho(
+                            self.record_bytes if name == "intcad"
+                            else b"synthetic cli bytes\n",
+                            cputype=info.CPU_X86_64)
+                        reason = "ARM64|x86_64"
+                    self.replace_native_member(lane, name, raw)
+                    with self.assertRaisesRegex(package_inputs.Refused, reason):
+                        self.load_inputs(lane)
+                with self.subTest(lane=lane, name=name, label="short header"):
+                    self.setUp()
+                    raw = b"MZ" + bytes(24) if lane == "msi" else (
+                        info.macho(self.record_bytes)[:16]
+                        if name == "intcad" else
+                        info.macho(filler=b"cli")[:16])
+                    self.replace_native_member(lane, name, raw)
+                    with self.assertRaisesRegex(package_inputs.Refused,
+                                                "PE|Windows|Mach-O|header"):
+                        self.load_inputs(lane)
+                with self.subTest(lane=lane, name=name,
+                                  label="non-executable type"):
+                    self.setUp()
+                    if lane == "msi":
+                        base = (info.pe(self.record_bytes) if name == "intcad.exe"
+                                else info.pe())
+                        raw = _patch(base, "<H", pe_fixture.PE_OFFSET + 22,
+                                     0x2022)
+                        reason = "executable image|DLL|Windows"
+                    else:
+                        base = (info.macho(self.record_bytes) if name == "intcad"
+                                else info.macho(filler=b"synthetic cli bytes\n"))
+                        raw = _patch(base, "<I", 12, 6)
+                        reason = "executable|file type|Mach-O"
+                    self.replace_native_member(lane, name, raw)
+                    with self.assertRaisesRegex(package_inputs.Refused, reason):
+                        self.load_inputs(lane)
+                with self.subTest(lane=lane, name=name, label="not executable"):
+                    self.setUp()
+                    raw = (b"not a PE executable\n" if lane == "msi"
+                           else b"not a Mach-O executable\n")
+                    self.replace_native_member(lane, name, raw)
+                    with self.assertRaisesRegex(package_inputs.Refused,
+                                                "PE|Windows|Mach-O"):
+                        self.load_inputs(lane)
+
+    def test_linux_build_outputs_must_match_the_verified_payload(self):
+        self.setUp()
+        locators = self.locators_for("linux")
+        locators.pop("build")
+        with self.refusal():
+            self.load_inputs("linux", locators=locators)
+        for field, value in (
+            ("artifact_id", str(LINUX_ARTIFACT + 1)),
+            ("archive_sha256", sha(b"other archive")),
+            ("receipt_artifact_id", str(LINUX_RECEIPT_ARTIFACT + 1)),
+            ("cache_handoff", "12345"),
+            ("inventory_sha256", sha(b"other inventory")),
+            ("intcad_sha256", sha(b"other binary")),
+            ("source_revision", "9" * 40),
+            ("run_id", str(RUN_ID + 1)),
+            ("run_attempt", "2"),
+        ):
+            with self.subTest(field=field):
+                self.setUp()
+                locators = self.locators_for("linux")
+                locators["build"][field] = value
+                with self.refusal():
+                    self.load_inputs("linux", locators=locators)
+        with self.subTest(field="missing output"):
+            self.setUp()
+            locators = self.locators_for("linux")
+            locators["build"].pop("receipt_artifact_id")
+            with self.refusal():
+                self.load_inputs("linux", locators=locators)
+
+    def test_linux_receipt_artifact_id_and_digest_are_checked(self):
+        result = self.load_inputs("linux")
+        self.assertEqual(result.receipt.artifact_id, LINUX_RECEIPT_ARTIFACT)
+        self.assertEqual(result.receipt.digest,
+                         self.records[LINUX_RECEIPT_NAME]["digest"])
+        self.setUp()
+        self.metadata_overrides[LINUX_RECEIPT_NAME] = deepcopy(
+            self.records[LINUX_RECEIPT_NAME]) | {"digest": sha(b"other")}
+        with self.refusal():
+            self.load_inputs("linux")
+        self.setUp()
+        changed = bytearray(self.blobs[LINUX_RECEIPT_NAME])
+        changed[-1] ^= 1
+        self.blobs[LINUX_RECEIPT_NAME] = bytes(changed)
+        with self.assertRaisesRegex(package_inputs.Refused, "digest mismatch|mismatch"):
+            self.load_inputs("linux")
+        self.setUp()
+        del self.records[LINUX_RECEIPT_NAME]
+        del self.blobs[LINUX_RECEIPT_NAME]
+        with self.assertRaisesRegex(package_inputs.Refused, "missing"):
+            self.load_inputs("linux")
+
+    def test_native_receipt_must_bind_the_measured_binary_pins(self):
+        for lane in ("msi", "dmg"):
+            with self.subTest(lane=lane, label="sha256"):
+                self.setUp()
+                receipt = self.mutate_receipt(lane)
+                pins = deepcopy(receipt["package_binary_pins"])
+                next(iter(pins.values()))["sha256"] = sha(b"other")
+                receipt["package_binary_pins"] = pins
+                self.replace_native_receipt(lane, receipt)
+                with self.assertRaisesRegex(package_inputs.Refused,
+                                            "binary pins|receipt"):
+                    self.load_inputs(lane)
+            with self.subTest(lane=lane, label="bytes"):
+                self.setUp()
+                receipt = self.mutate_receipt(lane)
+                pins = deepcopy(receipt["package_binary_pins"])
+                next(iter(pins.values()))["bytes"] += 1
+                receipt["package_binary_pins"] = pins
+                self.replace_native_receipt(lane, receipt)
+                with self.assertRaisesRegex(package_inputs.Refused,
+                                            "binary pins|receipt"):
+                    self.load_inputs(lane)
+            for label, value in (("missing", None), ("wrong type", [])):
+                with self.subTest(lane=lane, label=label):
+                    self.setUp()
+                    receipt = self.mutate_receipt(lane)
+                    if value is None:
+                        receipt.pop("package_binary_pins")
+                    else:
+                        receipt["package_binary_pins"] = value
+                    self.replace_native_receipt(lane, receipt)
+                    with self.assertRaisesRegex(package_inputs.Refused,
+                                                "binary pins|receipt"):
+                        self.load_inputs(lane)
+
+    def test_job_run_attempt_may_be_omitted_or_must_be_int_one(self):
+        for job in self.jobs:
+            job.pop("run_attempt", None)
+        result = self.load_inputs("linux")
+        self.assertEqual(result.shared.run_id, RUN_ID)
+        for value in (2, True, "1", None):
+            with self.subTest(value=value):
+                self.setUp()
+                index = next(index for index, job in enumerate(self.jobs)
+                             if job["name"] == CALLER + "Verify the one Linux build payload")
+                self.jobs[index]["run_attempt"] = value
+                with self.refusal():
+                    self.load_inputs("linux")
+
+    def test_run_record_attempt_stays_strict_at_start_and_end(self):
+        for value in (2, True, "1", None):
+            with self.subTest(start=value):
+                self.setUp()
+                self.run["run_attempt"] = value
+                with self.refusal():
+                    self.load_inputs("linux")
+        for value in (2, True, "1", None):
+            with self.subTest(end=value):
+                self.setUp()
+                routes = self.routes()
+                run_route = f"{self.prefix()}/runs/{RUN_ID}"
+                changed = self.run | {"run_attempt": value}
+                routes[run_route] = [encode(self.run), encode(changed)]
+                with self.refusal():
+                    self.load_inputs("linux", routes=routes)
 
 
 if __name__ == "__main__":

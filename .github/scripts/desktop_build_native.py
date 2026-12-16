@@ -338,16 +338,18 @@ def stop_compiler_cache(env):
         pass
 
 
-def receipt(facts, runner, target, durations, release, cache):
-    return {
+def receipt(facts, runner, target, durations, release, cache,
+            *, package_pins=None):
+    document = {
         "schema": "intcad-desktop-native-smoke/1",
         "scope": "private-release-build-link-smoke",
         "run": facts,
         "candidate": {"ref": policy.SOURCE_REF, "commit": policy.SOURCE_COMMIT,
                       "tree": policy.SOURCE_TREE, "lock_sha256": policy.LOCK_SHA256},
         "runner": runner,
-        # cache: "none" or "sccache", the compiler cache this build used. The
-        # release inputs check (package_inputs) requires "none".
+        # cache: "none" or "sccache". The release inputs check treats this as
+        # a refusal veto only; a cold build is guaranteed by preceding policy
+        # refusing any cache before candidate code runs.
         "build": {"profile": "release", "target": target, "rust": RUST, "cache": cache},
         "checks": ["release-build-link", "desktop-version", "cli-version"]
         + (["windows-static-crt", "windows-embedded-app-icon"]
@@ -358,6 +360,9 @@ def receipt(facts, runner, target, durations, release, cache):
         "excluded": ["platform-qualification", "gui", "cli-save-reopen", "installer",
                      "signing-notarization", "updates", "binary-publication", "public-release"],
     }
+    if package_pins is not None:
+        document["package_binary_pins"] = package_pins
+    return document
 
 
 def main(cache_receipt=None):
@@ -430,7 +435,9 @@ def main(cache_receipt=None):
 
     verify_source(candidate, admitted)
     with (scratch / "receipt.json").open("x", encoding="utf-8") as output:
-        json.dump(receipt(facts, runner, target, durations, release, cache), output, indent=2, sort_keys=True)
+        json.dump(receipt(facts, runner, target, durations, release, cache,
+                          package_pins=pins if packaging else None),
+                  output, indent=2, sort_keys=True)
         output.write("\n")
     if packaging:
         staged = stage_packaging_binaries(binaries, scratch / "package-payload")
