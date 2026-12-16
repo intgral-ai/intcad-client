@@ -10922,9 +10922,10 @@ fn a_person_edit_then_a_read_only_inspection_does_not_move_the_pin() {
     ui::tickets::pin_readiness_generation(&mut usable.app);
     let before = usable.git.text(&["show-ref"]).unwrap();
     ui::agent_chat::send(&mut usable.app, &usable.ctx, "Look, then save".into());
-    // The person edits before the agent's read-only inspection arrives.
-    usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
+    // The turn has started on the design as it was; the person edits before the agent's read-only
+    // inspection arrives.
     let turn = plan_turn(&mut usable, &record, 0);
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
     let refused = settle_plan_call(&mut usable, &record, 902, &turn);
     assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_CHANGED",
         "a read-only inspection never adopts the person's revision: {refused}");
@@ -10951,8 +10952,8 @@ fn a_refused_save_stays_refused_after_a_ui_poll_and_a_retry() {
     ui::tickets::pin_readiness_generation(&mut usable.app);
     let before = usable.git.text(&["show-ref"]).unwrap();
     ui::agent_chat::send(&mut usable.app, &usable.ctx, "Save it twice".into());
-    usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
     let turn = plan_turn(&mut usable, &record, 0);
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
     let first = settle_plan_call(&mut usable, &record, 901, &turn);
     assert_eq!(first["result"]["structuredContent"]["errorDetails"]["code"], "WORK_CHANGED", "{first}");
     // The window polls its design and its inbox between the two saves.
@@ -11020,8 +11021,8 @@ fn the_next_turn_re_pins_after_a_persons_edit() {
     ui::tickets::pin_readiness_generation(&mut usable.app);
     let before = usable.git.text(&["show-ref"]).unwrap();
     ui::agent_chat::send(&mut usable.app, &usable.ctx, "Save where it is".into());
-    usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
     let turn_one = plan_turn(&mut usable, &record, 0);
+    usable.app.session.execute("solid.sphere", &json!({"diameter": 2})).unwrap();
     let refused = settle_plan_call(&mut usable, &record, 901, &turn_one);
     assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_CHANGED", "{refused}");
     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the first turn's save wrote nothing");
