@@ -12978,9 +12978,10 @@ fn permission_identity_uses_exact_ownership_and_raw_keys() {
     assert_eq!(first, "Create this work item?");
     let index = usable.app.agent_chat.items.len() - 1;
     ui::agent_chat::answer_permission(&mut usable.app, index, Some("always"));
-    assert!(ui::agent_chat::agents::always_allowed(
-        &usable.app.preferences, &usable.app.agent_chat.running_id, "work_item.create"
-    ), "Always allow remembers the raw tool identity");
+    assert!(usable.app.preferences.agent_always_allow.values().any(|tools| tools.iter().any(|tool| tool == "work_item.create")),
+        "Always allow remembers the raw tool identity");
+    assert!(usable.app.preferences.agent_always_allow.values().all(|tools| tools.iter().all(|tool| tool != "Create this work item?")),
+        "the display title is never the remembered key");
     usable.app.agent_chat.items.clear();
     let second = ui::agent_chat::test_permission_offer(&mut usable.app, "intcad-app_work_item_create")
         .expect("a different raw tool with the same display title still asks");
