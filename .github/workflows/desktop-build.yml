@@ -1400,6 +1400,7 @@ jobs:
         env:
           INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
           INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+          INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256: ${{ steps.assemble.outputs.handoff_sha256 }}
         run: python3 -B control/.github/release-drafts/package_inputs_workflow.py pins
 
   inputs_windows:
@@ -1518,6 +1519,7 @@ jobs:
         env:
           INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
           INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+          INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256: ${{ steps.assemble.outputs.handoff_sha256 }}
         run: python3 -B control/.github/release-drafts/package_inputs_workflow.py pins
 
   inputs_macos:
@@ -1630,6 +1632,7 @@ jobs:
         env:
           INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
           INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+          INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256: ${{ steps.assemble.outputs.handoff_sha256 }}
         run: python3 -B control/.github/release-drafts/package_inputs_workflow.py pins
 
   linux_tar_input:

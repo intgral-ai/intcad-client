@@ -329,6 +329,8 @@ class InputJobTests(unittest.TestCase):
                         "${{ steps.upload.outputs.artifact-id }}",
                     "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST":
                         "${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}",
+                    "INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256":
+                        "${{ steps.assemble.outputs.handoff_sha256 }}",
                 })
                 for step in steps:
                     if "env" not in step:

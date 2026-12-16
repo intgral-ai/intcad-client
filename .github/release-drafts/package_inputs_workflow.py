@@ -5,11 +5,23 @@ The jobs run on Jammy control runners with ``actions: read`` and
 same-run desktop lane through ``package_inputs.load_inputs`` and its agent
 through ``agent_inputs.load_agent_inputs``, export the admitted commit from
 Git objects, and assemble the T7.3 package inputs from the trusted control
-tool lock. No candidate program, script or smoke runs here; the only programs
-started are Git object reads and, for the Linux tar prediction, the measured
-Jammy ``tar`` and ``gzip``. The GitHub artifact reader (given the workflow read
-token in the step environment only) is separate from the credential-free
-packaging tool downloads.
+tool lock. No candidate program, script or smoke runs here. The programs
+started are Git object reads (the admitted commit's objects); for the Linux
+tar prediction, the measured Jammy ``tar`` and ``gzip``; and, when a pinned
+packaging tool is distributed as a zstd-compressed ``.deb``, the host
+``zstd`` after it is copied privately and its bytes are verified against the
+lock's ``zstd`` executable pin (the existing ``package_tools`` bootstrap, run
+with its minimal ``PATH``/``LANG`` environment). The GitHub artifact reader
+(given the workflow read token in the step environment only) is separate from
+the credential-free packaging tool downloads.
+
+The assembled handoff raw bytes are measured into the trusted
+``handoff_sha256`` step output. The pins step receives that digest explicitly
+from ``steps.assemble.outputs`` and verifies the raw file before parsing or
+validating any field; its pre-emission checks also require the handoff and
+publish member sets to equal :func:`member_set` and cross-check the embedded
+approval, evidence, inventory and manifest documents against the handoff's
+binding, source and artifact pins.
 
 One outer artifact per lane is uploaded with ``compression-level: 0`` from the
 private ``publish`` directory. Its files are the inner members of the outer
@@ -94,6 +106,10 @@ POLICY_ENV = "INTCAD_PACKAGE_INPUTS_POLICY_ENABLED"
 ADMIT_SOURCE_ENV = "INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT"
 UPLOAD_ID_ENV = "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID"
 UPLOAD_DIGEST_ENV = "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST"
+HANDOFF_SHA_ENV = "INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256"
+REFUSED_MESSAGE = (
+    "Package inputs refused: invalid or mismatched release inputs.")
+FAILED_MESSAGE = "Package inputs failed: unexpected control error."
 
 ADMISSION_ENV = MappingProxyType({
     key: f"ADMISSION_{key.upper()}"
@@ -618,6 +634,8 @@ def _validate_handoff(handoff, lane):
         _require(type(name) is str and MEMBER_NAME.fullmatch(name) is not None
                  and intake._matches(intake.SHA, digest),
                  "invalid package input handoff member")
+    _require(set(members) == member_set(lane),
+             "package input handoff members differ from the lane allowlist")
     formats = handoff["formats"]
     expected_kinds = (set(LINUX_FORMATS) if lane == "linux"
                       else {lane})
@@ -699,13 +717,75 @@ def _validate_handoff(handoff, lane):
              "package input handoff members differ from its allowlist")
 
 
+def _check_binding_fields(handoff, binding, label):
+    _require(type(binding) is dict
+             and binding.get("version") == handoff["version"]
+             and binding.get("workflowSha") == handoff["run"]["workflowSha"]
+             and binding.get("runId") == handoff["run"]["id"]
+             and binding.get("runAttempt") == handoff["run"]["attempt"]
+             and binding.get("sourceRevision") == handoff["source"]["revision"]
+             and binding.get("sourceTree") == handoff["source"]["tree"]
+             and binding.get("lockSha256") == handoff["source"]["lockSha256"],
+             f"{label} binding differs from the handoff")
+
+
+def _check_evidence_binding(handoff, document, label):
+    _require(type(document) is dict, f"{label} is not a JSON object")
+    _require(document.get("bindingSha256") == handoff["bindingSha256"],
+             f"{label} binding digest differs from the handoff")
+    source = document.get("source")
+    _require(type(source) is dict
+             and source.get("revision") == handoff["source"]["revision"]
+             and source.get("tree") == handoff["source"]["tree"],
+             f"{label} source differs from the handoff")
+    if "artifactPins" in document:
+        _require(document["artifactPins"] == handoff["artifacts"],
+                 f"{label} artifact pins differ from the handoff")
+    if "binding" in document:
+        _check_binding_fields(handoff, document["binding"], label)
+
+
+def _check_dmg_manifest(handoff, manifest):
+    label = "DMG stage manifest"
+    _require(type(manifest) is dict and manifest.get("format") == "dmg",
+             f"{label} is invalid")
+    _check_binding_fields(handoff, manifest.get("binding"), label)
+    _require(manifest.get("bindingSha256") == handoff["bindingSha256"]
+             and manifest.get("sourceDateEpoch") == handoff["sourceDateEpoch"]
+             and manifest.get("source") == {
+                 "revision": handoff["source"]["revision"],
+                 "tree": handoff["source"]["tree"]},
+             f"{label} binding or source differs from the handoff")
+    agent = manifest.get("agent")
+    _require(type(agent) is dict
+             and agent.get("tree") == handoff["artifacts"]["agentTree"]
+             and agent.get("smoke") == handoff["artifacts"]["agentSmoke"]
+             and agent.get("toolLockSha256") == handoff["toolLockSha256"],
+             f"{label} agent pins differ from the handoff")
+    _require(manifest.get("admissionArtifact")
+             == handoff["artifacts"]["admission"]
+             and manifest.get("payload") == handoff["artifacts"]["payload"]
+             and manifest.get("receipt") == handoff["artifacts"]["receipt"],
+             f"{label} artifact pins differ from the handoff")
+    run = manifest.get("run")
+    _require(type(run) is dict
+             and run.get("id") == handoff["run"]["id"]
+             and run.get("attempt") == handoff["run"]["attempt"]
+             and run.get("workflowSha") == handoff["run"]["workflowSha"],
+             f"{label} run differs from the handoff")
+
+
 def _validate_publish(handoff, publish):
+    lane = handoff["lane"]
     _require(isinstance(publish, Path) and publish.is_absolute()
              and publish.is_dir() and not publish.is_symlink(),
              "package input publish directory is missing")
     entries = list(publish.iterdir())
-    _require({path.name for path in entries} == set(handoff["members"]),
-             "package input publish directory differs from its allowlist")
+    expected_members = member_set(lane)
+    _require(set(handoff["members"]) == expected_members,
+             "package input handoff members differ from the lane allowlist")
+    _require({path.name for path in entries} == expected_members,
+             "package input publish members differ from the lane allowlist")
     for path in entries:
         info = path.lstat()
         _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
@@ -714,7 +794,7 @@ def _validate_publish(handoff, publish):
         _require(digest == handoff["members"][path.name],
                  "package input publish member differs from its pin")
     for kind, record in handoff["formats"].items():
-        if handoff["lane"] == "dmg":
+        if lane == "dmg":
             raw = intake._read_regular(
                 publish / record["manifestMember"],
                 package_assemble_native.MAX_STAGE_MANIFEST_BYTES,
@@ -722,6 +802,8 @@ def _validate_publish(handoff, publish):
             _require(len(raw) == record["manifestBytes"]
                      and intake._sha(raw) == record["manifestSha256"],
                      "DMG stage manifest differs from its pin")
+            _check_dmg_manifest(
+                handoff, intake._json(raw, "DMG stage manifest"))
             continue
         limit = (package_assemble_fanout.MAX_APPROVAL_BYTES
                  if kind == "arch" else
@@ -731,6 +813,40 @@ def _validate_publish(handoff, publish):
             publish / record["approvalMember"], "approval.json", limit)
         _require(intake._sha(raw) == record["approvalSha256"],
                  f"{kind} approval JSON differs from its pin")
+        approval = intake._json(raw, f"{kind} approval")
+        expected_format = (
+            "msi" if kind == "msi" else
+            "arch" if kind == "arch" else
+            "tar.gz" if kind == "tar" else kind)
+        _require(type(approval) is dict
+                 and approval.get("format") == expected_format,
+                 f"{kind} approval format differs from its lane")
+        if kind == "arch":
+            _require(approval.get("bindingSha256") == handoff["bindingSha256"]
+                     and approval.get("tarballSha256")
+                     == handoff["stage"]["predictedTarball"]["sha256"],
+                     "arch approval binding or tarball differs from the handoff")
+        else:
+            _check_binding_fields(
+                handoff, approval.get("binding"), f"{kind} approval")
+        for key, row in record["evidence"].items():
+            raw_doc = intake._read_regular(
+                publish / row["member"], EVIDENCE_LIMIT,
+                f"{kind} evidence {key}")
+            _require(intake._sha(raw_doc) == row["sha256"],
+                     f"{kind} evidence {key} differs from its pin")
+            _check_evidence_binding(
+                handoff, intake._json(raw_doc, f"{kind} evidence {key}"),
+                f"{kind} evidence {key}")
+        if "inventory" in record:
+            row = record["inventory"]
+            raw_doc = intake._read_regular(
+                publish / row["member"], EVIDENCE_LIMIT, f"{kind} inventory")
+            _require(intake._sha(raw_doc) == row["sha256"],
+                     f"{kind} inventory differs from its pin")
+            _check_evidence_binding(
+                handoff, intake._json(raw_doc, f"{kind} inventory"),
+                f"{kind} inventory")
 
 
 def assemble_from_environment(environ=None, *, reader=None, opener=None,
@@ -791,6 +907,8 @@ def assemble_from_environment(environ=None, *, reader=None, opener=None,
         formats, stage = _assemble_dmg(
             lane_input, agent, tools_lock, candidate, root, publisher), None
     members = publisher.finish()
+    _require(set(members) == member_set(lane),
+             "package input publish members differ from the lane allowlist")
     publish = root / "publish"
     _require(not os.path.lexists(publish),
              "package input publish directory already exists")
@@ -828,7 +946,10 @@ def assemble_from_environment(environ=None, *, reader=None, opener=None,
     _require(len(raw) <= MAX_HANDOFF_BYTES,
              "package input handoff exceeds its size limit")
     intake._write_private(root / "handoff.json", raw)
-    _write_outputs(env, {"publish": str(publish)})
+    _write_outputs(env, {
+        "publish": str(publish),
+        "handoff_sha256": intake._sha(raw),
+    })
     return handoff
 
 
@@ -850,8 +971,13 @@ def emit_pins_from_environment(environ=None):
     context = _trusted_context(env)
     root = _work_root(env, lane, create=False)
     handoff_path = root / "handoff.json"
+    expected_handoff = env.get(HANDOFF_SHA_ENV)
+    _require(intake._matches(intake.SHA, expected_handoff),
+             "missing or invalid package input handoff digest")
     raw = intake._read_regular(
         handoff_path, MAX_HANDOFF_BYTES, "package input handoff")
+    _require(intake._sha(raw) == expected_handoff,
+             "package input handoff differs from its measured digest")
     handoff = intake._json(raw, "package input handoff")
     _validate_handoff(handoff, lane)
     _require(handoff["lane"] == lane
@@ -905,12 +1031,11 @@ def main(argv=None, environ=None):
             assemble_from_environment(env, token=token)
         else:
             emit_pins_from_environment(env)
-    except Refused as error:
-        print(f"Package inputs refused: {error}", file=sys.stderr)
+    except Refused:
+        print(REFUSED_MESSAGE, file=sys.stderr)
         return 1
     except Exception:
-        print("Package inputs refused: unexpected control failure",
-              file=sys.stderr)
+        print(FAILED_MESSAGE, file=sys.stderr)
         return 1
     if arguments.phase == "assemble":
         print("PASS: same-run package inputs assembled and measured.")
