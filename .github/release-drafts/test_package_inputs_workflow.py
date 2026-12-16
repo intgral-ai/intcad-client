@@ -36,6 +36,7 @@ import package_inputs  # noqa: E402
 import package_inputs_workflow as module  # noqa: E402
 import package_tools as tools  # noqa: E402
 import real_tools  # noqa: E402
+import release_rehearsal as rehearsal  # noqa: E402
 import test_package_assemble_same_run as same_run  # noqa: E402
 import test_package_inputs as base  # noqa: E402
 from test_native_package_readback import CodesignStandIn  # noqa: E402
@@ -153,6 +154,13 @@ class PackageInputsWorkflowFixture(SameRunAssemblyFixture):
                 env[name] = smoke[key]
         return env
 
+    def rehearsal_event(self, lane):
+        """The dispatch event of a protected rehearsal of ``lane``."""
+        path = self.next_serial(f"rehearsal-event-{lane}")
+        path.write_text(json.dumps({"inputs": {"lane": lane}}),
+                        encoding="utf-8")
+        return path
+
     def make_env(self, lane, *, runner=None, output=None, cache="present",
                  updates=None, omit=()):
         runner = self.new_runner() if runner is None else runner
@@ -177,6 +185,9 @@ class PackageInputsWorkflowFixture(SameRunAssemblyFixture):
             "RUNNER_TEMP": str(runner),
             "GITHUB_OUTPUT": str(output),
         }
+        if self.PURPOSE == "rehearsal":
+            env["GITHUB_WORKFLOW_REF"] = rehearsal.REHEARSAL_CALLER_REF
+            env["GITHUB_EVENT_PATH"] = str(self.rehearsal_event(lane))
         self.fill_outputs(env, lane)
         cache_env = (module.BUILD_ENV["cache_handoff"] if lane == "linux"
                      else module.NATIVE_ENV["cache_handoff"])
@@ -2340,6 +2351,109 @@ class DmgNativePrepareTests(PackageInputsWorkflowFixture):
             self.assertEqual(native_workflow.main(), 1)
         self.assertEqual(self.read_output(env), {})
         self.assertIn("Native package step refused", err.getvalue())
+
+
+class RehearsalNativePrepareTests(PackageInputsWorkflowFixture):
+    """The native prepare step of a rehearsal, from the real caller context.
+
+    ``native_package_workflow.main`` reads the rehearsal caller ref and the
+    dispatch event through ``linux_tarball_workflow._current_context``. The
+    checked-in packaging switch stays off; the rehearsal enables packaging
+    only for itself.
+    """
+
+    PURPOSE = "rehearsal"
+
+    def setUp(self):
+        super().setUp()
+        self.policy_path = (
+            self.control / ".github/release-drafts/linux_tarball_policy.json")
+        self.policy_path.write_bytes(json.dumps({
+            "schemaVersion": intake.POLICY_SCHEMA_VERSION,
+            "kind": intake.POLICY_KIND,
+            "enabled": False,
+        }, sort_keys=True).encode("utf-8"))
+
+    def native_environment(self, kind, *, event_lane=None):
+        upload = self._msi_upload() if kind == "msi" else self._dmg_upload()
+        pins_text, pins = upload[0], upload[1]
+        env, _, _ = self.make_env(kind)
+        env.update({
+            NATIVE_INPUT_PINS_ENV: pins_text,
+            "INTCAD_LINUX_TAR_POLICY": str(self.policy_path),
+            "NATIVE_ARTIFACT_TOKEN": "synthetic-native-read-token",
+            "PATH": os.environ.get("PATH", ""),
+            "INTCAD_LINUX_TAR_OUTPUT": str(self.next_serial("native-output")),
+        })
+        if kind == "msi":
+            admission = pins["artifacts"]["admission"]
+            payload_pin = pins["artifacts"]["payload"]
+            env.update({
+                "RELEASE_BINDING_SHA256": pins["bindingSha256"],
+                "ADMISSION_ID": str(admission["artifactId"]),
+                "ADMISSION_SHA256": admission["digest"],
+                "PAYLOAD_ID": str(payload_pin["artifactId"]),
+                "PAYLOAD_SHA256": payload_pin["digest"],
+            })
+        else:
+            env.update({"ImageOS": "macos15", "ImageVersion": "20261201.0001",
+                        "RUNNER_ARCH": "ARM64"})
+        if event_lane is not None:
+            env["GITHUB_EVENT_PATH"] = str(self.rehearsal_event(event_lane))
+        return env, pins
+
+    def run_main(self, kind, env, phase="prepare"):
+        reader = FakeReader(self.routes())
+        with patch.object(sys, "argv",
+                          ["native_package_workflow.py", kind, phase]), \
+                patch.dict(os.environ, env, clear=True), \
+                patch.object(native_workflow, "Reader", return_value=reader), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = native_workflow.main()
+        output = Path(env["INTCAD_LINUX_TAR_OUTPUT"])
+        return code, read_outputs(output) if output.exists() else {}
+
+    def test_native_prepare_runs_from_the_real_rehearsal_context(self):
+        for kind in ("msi", "dmg"):
+            with self.subTest(kind=kind):
+                env, pins = self.native_environment(kind)
+                context = intake._current_context(env)
+                self.assertEqual((context["purpose"], context["lane"]),
+                                 ("rehearsal", kind))
+                self.assertTrue(pins["artifacts"]["admission"]["name"]
+                                .startswith("rehearsal-"))
+                code, outputs = self.run_main(kind, env)
+                self.assertEqual(code, 0)
+                self.assertTrue(intake._matches(
+                    intake.SHA, outputs["approval_sha256"]))
+                self.assertIs(json.loads(self.policy_path.read_bytes())[
+                    "enabled"], False)
+
+    def test_native_phases_refuse_another_rehearsal_lane(self):
+        for kind, other in (("msi", "dmg"), ("dmg", "msi"),
+                            ("msi", "linux"), ("dmg", "linux")):
+            with self.subTest(kind=kind, lane=other):
+                env, _ = self.native_environment(kind, event_lane=other)
+                self.assertEqual(intake._current_context(env)["lane"], other)
+                for phase in ("prepare", "stage", "readback"):
+                    code, outputs = self.run_main(kind, env, phase)
+                    self.assertEqual((code, outputs), (1, {}), phase)
+                context = {"run_id": RUN_ID, "attempt": 1,
+                           "workflow_sha": self.head_sha,
+                           "purpose": "rehearsal", "lane": other}
+                work = self.next_serial(f"other-lane-{kind}")
+                with patch.object(native_workflow, "Reader",
+                                  side_effect=AssertionError("no reader")):
+                    for call in (
+                            lambda: native_workflow.prepare(
+                                kind, dict(env), work, context, now=NOW),
+                            lambda: native_workflow.stage(
+                                kind, dict(env), work, context),
+                            lambda: native_workflow.readback(
+                                kind, dict(env), work, context)):
+                        with self.assertRaisesRegex(intake.Refused, "lane"):
+                            call()
+                self.assertFalse(work.exists())
 
 
 class ZstdDebWorkflowFixture(PackageInputsWorkflowFixture):

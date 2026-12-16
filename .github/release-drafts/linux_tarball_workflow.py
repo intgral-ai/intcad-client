@@ -481,9 +481,11 @@ def _current_context(environ):
         caller = rehearsal.purpose_from_environ(environ)
     except ValueError as error:
         raise Refused(str(error)) from None
+    # ``lane`` is the strictly validated rehearsal dispatch input (None for a
+    # release); the lanes compare it with the package they produce.
     context = {"run_id": run_id, "attempt": attempt,
                "workflow_sha": workflow_sha,
-               "purpose": caller["purpose"]}
+               "purpose": caller["purpose"], "lane": caller["lane"]}
     reuse = reuse_download_context(environ)
     if reuse is not None:
         _require(caller["purpose"] == "release",

@@ -404,7 +404,7 @@ class NativeCase(Case):
         native.verify_installer_tree(kit, approval["kit"])
         return approval, stage, kit
 
-    def lane_stage(self, artifacts, run_dmg=None):
+    def lane_stage(self, artifacts, run_dmg=None, context=CONTEXT):
         """Run the lane's own ``stage`` phase on the assembled approval."""
         kind = artifacts.kind
         work = self.root / f"lane-{kind}-{self.counter}"
@@ -465,11 +465,11 @@ class NativeCase(Case):
                                  return_value=native.SUMMARY_COMPRESSED), \
                     patch.object(native, "embedded_cabinet_directories",
                                  return_value=directories):
-                workflow.stage(kind, env, work, CONTEXT)
+                workflow.stage(kind, env, work, context)
             self.wix_build = builds[0]
         else:
             with patch.object(native, "_run_dmg_tool", side_effect=run_dmg):
-                workflow.stage(kind, env, work, CONTEXT)
+                workflow.stage(kind, env, work, context)
         outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
         return work, outputs
 
@@ -989,6 +989,21 @@ class NativeRecordPortabilityTests(NativeCase):
                 self.assertNotIn("readback_record", outputs)
                 self.assertFalse((work / f"{kind}-readback.json").exists())
                 self.assertEqual(sorted(path.name for path in work.glob("*-readback.json")), [])
+
+    def test_stage_refuses_a_caller_purpose_other_than_the_binding(self):
+        # The release binding of this fixture under a rehearsal caller of the
+        # same lane: both native lanes refuse before any tool runs.
+        for kind in ("msi", "dmg"):
+            with self.subTest(kind=kind):
+                artifacts = self.native(kind)
+                self.counter += 1
+                context = CONTEXT | {"purpose": "rehearsal", "lane": kind}
+                with patch.object(native, "_run_wix",
+                                  side_effect=AssertionError("no WiX")), \
+                        patch.object(native, "_run_dmg_tool",
+                                     side_effect=AssertionError("no hdiutil")), \
+                        self.assertRaisesRegex((intake.Refused, workflow.Refused), "purpose"):
+                    self.lane_stage(artifacts, context=context)
 
 
 class NativeDeterminismTests(NativeCase):

@@ -204,12 +204,40 @@ def _artifact(kind_name, context):
     return rehearsal.artifact_name(kind_name, context.get("purpose", "release"))
 
 
+def _require_lane(kind, context):
+    """Refuse a rehearsal of another lane before any read or write.
+
+    The caller context carries the strictly validated rehearsal ``lane``; a
+    release context carries none. MSI and DMG are checked the same way in
+    every phase.
+    """
+    intake._require(kind in LANES, "unknown native package lane")
+    purpose = context.get("purpose", "release")
+    if purpose == rehearsal.PURPOSE_REHEARSAL:
+        intake._require(context.get("lane") == kind,
+                        f"{kind.upper()} rehearsal requires the {kind} lane")
+    else:
+        intake._require(purpose == rehearsal.PURPOSE_RELEASE
+                        and context.get("lane") is None,
+                        "a release run has no rehearsal lane")
+
+
+def _require_binding_purpose(binding, context):
+    try:
+        intake._require(rehearsal.binding_purpose(binding)
+                        == context.get("purpose", "release"),
+                        "native binding purpose differs from the caller")
+    except ValueError as error:
+        raise Refused(str(error)) from None
+
+
 def _prepare_msi(env, work, context, *, now=None, token=None):
     import package_inputs
     import package_inputs_workflow as inputs_workflow
     import package_tools
 
     token = _take_token(env, token)
+    _require_lane("msi", context)
 
     policy_path = Path(intake._environment_text(
         env, "INTCAD_LINUX_TAR_POLICY")).resolve()
@@ -339,6 +367,7 @@ def _prepare_dmg(env, work, context, *, now=None, image=None, token=None):
     import package_tools
 
     token = _take_token(env, token)
+    _require_lane("dmg", context)
     control = _control_directory(env)
     relative = ".github/release-drafts/package_tools.lock.json"
     tools_lock = package_tools.load_tool_lock(
@@ -434,8 +463,6 @@ def _prepare_dmg(env, work, context, *, now=None, image=None, token=None):
         "DMG stage manifest digest or size mismatch")
     locators = {"admission": admission, "dmg": native_outputs}
     agent_locators = {"agent": agent_outputs, "smoke": smoke_outputs}
-    if context.get("purpose") == "rehearsal" and context.get("lane") != "dmg":
-        raise Refused("DMG rehearsal requires the dmg lane")
     lane_input = package_inputs.load_inputs(
         context["run_id"], reader, work / "lane-inputs",
         control=control, trusted_control_sha=context["workflow_sha"],
@@ -471,6 +498,7 @@ def _prepare_dmg(env, work, context, *, now=None, image=None, token=None):
 
 def prepare(kind, env, work, context, *, now=None, image=None, token=None):
     token = _take_token(env, token)
+    _require_lane(kind, context)
     if kind == "msi":
         return _prepare_msi(env, work, context, now=now, token=token)
     return _prepare_dmg(env, work, context, now=now, image=image,
@@ -543,6 +571,7 @@ def _stage_prepared_dmg(env, work, context):
                     "native binding digest mismatch")
     binding = intake._json(raw, "release binding")
     _validate_binding(binding)
+    _require_binding_purpose(binding, context)
     intake._require(
         (binding["runId"], binding["runAttempt"], binding["workflowSha"]) ==
         (context["run_id"], context["attempt"], context["workflow_sha"]),
@@ -619,6 +648,7 @@ def _write_record(path, document):
 
 
 def stage(kind, env, work, context):
+    _require_lane(kind, context)
     if kind == "dmg":
         return _stage_prepared_dmg(env, work, context)
     archive = work / "admission.zip"
@@ -630,12 +660,7 @@ def stage(kind, env, work, context):
     intake._require(intake._sha(raw) == env["RELEASE_BINDING_SHA256"], "native binding digest mismatch")
     binding = intake._json(raw, "release binding")
     _validate_binding(binding)
-    try:
-        intake._require(rehearsal.binding_purpose(binding)
-                        == context.get("purpose", "release"),
-                        "native binding purpose differs from the caller")
-    except ValueError as error:
-        raise Refused(str(error)) from None
+    _require_binding_purpose(binding, context)
     intake._require((binding["runId"], binding["runAttempt"], binding["workflowSha"]) ==
                     (context["run_id"], context["attempt"], context["workflow_sha"]),
                     "native binding is not for this attempt")
@@ -686,6 +711,7 @@ def stage(kind, env, work, context):
 
 def readback(kind, env, work, context, *, token=None):
     token = _take_token(env, token)
+    _require_lane(kind, context)
     path = work / "readback.zip"
     download(Reader(token), int(env["PACKAGE_ID"]),
              f"intcad-private-{kind}", env["PACKAGE_ARCHIVE_SHA256"], path, same_run=context)
