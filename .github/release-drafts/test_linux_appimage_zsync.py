@@ -8,7 +8,10 @@ import datetime
 from email.utils import format_datetime
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -17,7 +20,6 @@ from unittest.mock import patch
 import linux_appimage_producer as appimage
 import linux_appimage_zsync as zsync
 import package_tools
-import real_tools
 from test_linux_appimage_producer import synthetic_appimage
 
 HERE = Path(__file__).resolve().parent
@@ -124,6 +126,13 @@ class ZsyncParserTests(unittest.TestCase):
         self.assertEqual(facts["hash_lengths"], (1, 2, 3))
         self.assertEqual(facts["blocks"], 3)
         self.assertEqual(facts["payload_bytes"], 15)
+        for blocksize in (1024, 2048, 4096, 1048576):
+            with self.subTest(blocksize=blocksize):
+                raw = zsync_bytes(length=5000, blocksize=blocksize,
+                                  hash_lengths="1,2,3")
+                facts = zsync.verify_zsync(raw, name=NAME, length=5000,
+                                           sha1=SHA1, epoch=EPOCH)
+                self.assertEqual(facts["blocksize"], blocksize)
 
     def test_refuses_wrong_expected_facts_and_malformed_header_values(self):
         cases = {
@@ -146,6 +155,13 @@ class ZsyncParserTests(unittest.TestCase):
             "hash lengths oversized strong": (dict(hash_lengths="2,2,17"), dict(), r"Hash-Lengths"),
             "hash lengths zero seq": (dict(hash_lengths="0,2,4"), dict(), r"Hash-Lengths"),
             "hash lengths non numeric": (dict(hash_lengths="a,b,c"), dict(), r"Hash-Lengths"),
+            "blocksize not power of two": (dict(blocksize=3), dict(), r"Blocksize"),
+            "blocksize below range": (dict(blocksize=512), dict(), r"Blocksize"),
+            "blocksize above range": (dict(blocksize=2097152), dict(), r"Blocksize"),
+            "hash lengths seq 16 weak 1 checksum 1": (dict(hash_lengths="16,1,1"), dict(), r"Hash-Lengths"),
+            "hash lengths seq 3": (dict(hash_lengths="3,2,4"), dict(), r"Hash-Lengths"),
+            "hash lengths rsum 5": (dict(hash_lengths="2,5,4"), dict(), r"Hash-Lengths"),
+            "hash lengths checksum 2": (dict(hash_lengths="2,2,2"), dict(), r"Hash-Lengths"),
         }
         for label, (header, expected, pattern) in cases.items():
             with self.subTest(label=label), self.assertRaisesRegex(zsync.Refused, pattern):
@@ -168,6 +184,20 @@ class ZsyncParserTests(unittest.TestCase):
         ):
             with self.subTest(label=label), self.assertRaisesRegex(zsync.Refused, pattern):
                 zsync.verify_zsync(raw, name=NAME, length=len(DATA), sha1=SHA1, epoch=EPOCH)
+
+    def test_refuses_reordered_header_keys(self):
+        raw = zsync_bytes()
+        header, body = raw.split(b"\n\n", 1)
+        lines = header.split(b"\n")
+        reordered = b"\n".join([lines[1], lines[0], *lines[2:]]) + b"\n\n" + body
+        with self.assertRaisesRegex(zsync.Refused, r"order|keys"):
+            zsync.verify_zsync(reordered, name=NAME, length=len(DATA),
+                               sha1=SHA1, epoch=EPOCH)
+        # Displacing only the last two keys is also refused.
+        swapped = b"\n".join([*lines[:-2], lines[-1], lines[-2]]) + b"\n\n" + body
+        with self.assertRaisesRegex(zsync.Refused, r"order|keys"):
+            zsync.verify_zsync(swapped, name=NAME, length=len(DATA),
+                               sha1=SHA1, epoch=EPOCH)
 
     def test_refuses_truncated_or_extended_checksum_payload(self):
         raw = zsync_bytes()
@@ -283,28 +313,100 @@ class ZsyncProduceTests(unittest.TestCase):
                 zsync._prepare_tool(LOCK, work, "opener")
 
 
-class RealAppImageReadTests(unittest.TestCase):
-    REAL = Path(
-        "/home/hyjing/Code/intgral/.dev/release-builtin-agent/rehearsal/"
-        "9d647860361da0f3bded69f4e073897f864d9446/intcad-0.1.4-linux-x86_64.AppImage")
+def local_real_appimage():
+    """Return the configured optional AppImage path and bytes, or skip."""
+    value = os.environ.get("INTCAD_REAL_APPIMAGE")
+    if not value:
+        raise unittest.SkipTest(
+            "optional real AppImage test requires INTCAD_REAL_APPIMAGE; "
+            "set it to a local read-only AppImage")
+    path = Path(value)
+    if not path.is_file():
+        raise unittest.SkipTest(
+            "optional real AppImage test requires an existing INTCAD_REAL_APPIMAGE file")
+    raw = path.read_bytes()
+    expected = os.environ.get("INTCAD_REAL_APPIMAGE_SHA256")
+    if expected is not None:
+        expected = expected.strip().lower()
+        if hashlib.sha256(raw).hexdigest() != expected:
+            raise AssertionError(
+                "INTCAD_REAL_APPIMAGE_SHA256 does not match the configured AppImage")
+    return path, raw
 
+
+def local_pinned_zsyncmake():
+    """Return the configured locked zsyncmake path, or skip."""
+    value = os.environ.get("INTCAD_PINNED_TOOLS")
+    if not value:
+        raise unittest.SkipTest(
+            "optional real AppImage test requires INTCAD_PINNED_TOOLS; "
+            "set it to a directory containing the locked zsyncmake")
+    path = Path(value) / "zsyncmake"
+    if not path.is_file():
+        raise unittest.SkipTest(
+            "optional real AppImage test requires INTCAD_PINNED_TOOLS to contain zsyncmake")
+    return path
+
+
+class RealAppImageReadTests(unittest.TestCase):
     def test_real_r1_appimage_update_info_and_zsync_parser(self):
-        if not self.REAL.is_file():
-            real_tools.missing(
-                "needs the local R1-era rehearsal AppImage; it is not committed")
-        raw = self.REAL.read_bytes()
-        self.assertEqual(len(raw), 210557432)
+        path, raw = local_real_appimage()
         self.assertEqual(appimage.read_update_info(raw), appimage.UPDATE_INFO)
         sha1 = hashlib.sha1(raw).hexdigest()
         blocks = (len(raw) + 4095) // 4096
-        payload = zsync_bytes(name=self.REAL.name, length=len(raw), sha1=sha1,
+        payload = zsync_bytes(name=path.name, length=len(raw), sha1=sha1,
                               epoch=EPOCH, blocksize=4096, hash_lengths="2,2,5",
                               body=bytes(blocks * 7))
-        facts = zsync.verify_zsync(payload, name=self.REAL.name, length=len(raw),
+        facts = zsync.verify_zsync(payload, name=path.name, length=len(raw),
                                    sha1=sha1, epoch=EPOCH)
-        self.assertEqual(facts["length"], 210557432)
+        self.assertEqual(facts["length"], len(raw))
         self.assertEqual(facts["blocks"], blocks)
 
+
+class RealAppImageEndToEndTests(unittest.TestCase):
+    def test_real_appimage_produces_identical_verified_zsync_twice(self):
+        path, raw = local_real_appimage()
+        program = local_pinned_zsyncmake()
+        lock = package_tools.load_tool_lock(HERE / "package_tools.lock.json")
+        tool = lock.tool("zsyncmake")
+        self.assertEqual(
+            "sha256:" + hashlib.sha256(program.read_bytes()).hexdigest(),
+            tool.executable_sha256)
+        match = re.fullmatch(
+            r"intcad-([0-9]+\.[0-9]+\.[0-9]+)-linux-x86_64\.AppImage", path.name)
+        self.assertIsNotNone(match)
+        version = match.group(1)
+        name = zsync.release_name(version)
+        self.assertEqual(path.name, name)
+        self.assertEqual(appimage.read_update_info(raw), appimage.UPDATE_INFO)
+
+        def fetched(lock_arg, tool_name, work, opener, **kwargs):
+            self.assertEqual((lock_arg, tool_name), (lock, "zsyncmake"))
+            root = Path(work) / "root"
+            destination = root / "usr/bin/zsyncmake"
+            destination.parent.mkdir(parents=True)
+            shutil.copyfile(program, destination)
+            destination.chmod(0o755)
+            return root
+
+        with tempfile.TemporaryDirectory() as temporary:
+            outputs = []
+            with patch.object(zsync.package_tools, "fetch_tool", side_effect=fetched):
+                for label in ("out", "again"):
+                    outputs.append(zsync.produce(
+                        source=path, output=Path(temporary) / label,
+                        version=version, epoch=EPOCH, lock=lock))
+            first, second = (path.read_bytes() for path in outputs)
+        self.assertEqual(first, second)
+        fact_map = zsync.verify_zsync(
+            first, name=name, length=len(raw),
+            sha1=hashlib.sha1(raw).hexdigest(), epoch=EPOCH)
+        self.assertEqual(
+            (fact_map["name"], fact_map["length"], fact_map["sha1"], fact_map["epoch"]),
+            (name, len(raw), hashlib.sha1(raw).hexdigest(), EPOCH))
+        self.assertEqual(
+            fact_map["blocks"],
+            (len(raw) + fact_map["blocksize"] - 1) // fact_map["blocksize"])
 
 if __name__ == "__main__":
     unittest.main()

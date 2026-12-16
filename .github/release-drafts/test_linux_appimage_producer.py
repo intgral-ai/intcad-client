@@ -10,7 +10,7 @@ from test_linux_format_readback import pin
 def synthetic_appimage(*, update_name=".upd_info", update_count=1,
                        update_content=None, update_size=None,
                        update_offset=None, extra_tail=1024,
-                       machine=62, elf_class=2):
+                       machine=62, elf_class=2, update_type=1):
     """Build a small ELF64 x86_64 executable carrying .upd_info sections.
 
     The program header and entry point satisfy the production executable
@@ -45,7 +45,7 @@ def synthetic_appimage(*, update_name=".upd_info", update_count=1,
                          offset, length, 0, 0, 1, 0)
 
     for index in range(1, 1 + update_count):
-        header(index, name_offset, 1, update_offset, update_size)
+        header(index, name_offset, update_type, update_offset, update_size)
     header(shnum - 1, strtab_name_offset, 3, strtab_offset, len(names))
     return bytes(raw)
 
@@ -124,6 +124,12 @@ class AppImageProducerTests(unittest.TestCase):
                synthetic_appimage(
                    update_content=appimage.UPDATE_INFO.encode("ascii") + b"\0" * 10 + b"X" + b"\0" * 889),
                r"content")
+
+    def test_update_info_reader_requires_a_progbits_section(self):
+        for label, kind in (("nobits", 8), ("null", 0), ("strtab", 3)):
+            with self.subTest(label=label), self.assertRaisesRegex(
+                    appimage.Refused, r"PROGBITS"):
+                appimage.read_update_info(synthetic_appimage(update_type=kind))
 
     def test_update_info_reader_refuses_malformed_elf(self):
         def expect(label, raw, pattern):

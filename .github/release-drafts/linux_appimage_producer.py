@@ -24,6 +24,7 @@ UPDATE_INFO = "gh-releases-zsync|intgral-ai|intcad-releases|latest|intcad-*-linu
 # The AppImage runtime reserves a fixed 1024-byte update-information section.
 MAX_UPDATE_INFO_BYTES = 1024
 MAX_SHSTRTAB_BYTES = 1024 * 1024
+SHT_PROGBITS = 1
 SHT_STRTAB = 3
 
 
@@ -41,10 +42,10 @@ def read_update_info(raw):
 
     The image must pass the shared x86_64 ELF executable structure checks.
     Its ELF64 section header table is parsed with strict bounds checks; the
-    ``.upd_info`` section must occur exactly once, be no larger than the
-    runtime's fixed 1024-byte slot, and contain ``UPDATE_INFO`` followed only
-    by NUL padding. Any malformed, missing, duplicated, truncated or oversized
-    section is refused.
+    ``.upd_info`` section must occur exactly once, be a ``SHT_PROGBITS``
+    section, be no larger than the runtime's fixed 1024-byte slot, and contain
+    ``UPDATE_INFO`` followed only by NUL padding. Any malformed, missing,
+    duplicated, truncated, oversized or wrong-type section is refused.
     """
     label = "AppImage"
     try:
@@ -79,6 +80,8 @@ def read_update_info(raw):
     _require(len(found) == 1, "AppImage has duplicate .upd_info sections"
              if found else "AppImage has no .upd_info section")
     row = found[0]
+    _require(row[1] == SHT_PROGBITS,
+             "AppImage .upd_info section is not SHT_PROGBITS")
     _require(row[4] <= len(raw) and row[5] <= len(raw) - row[4],
              "AppImage .upd_info section is truncated")
     _require(row[5] <= MAX_UPDATE_INFO_BYTES,
