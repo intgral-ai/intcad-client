@@ -273,6 +273,11 @@ fn discard_all(app: &mut SolveApp) {
     }
 }
 
+#[cfg(feature = "test-support")]
+pub fn test_apply(app: &mut SolveApp, entry: Entry, recover: bool) {
+    apply(app, entry, recover);
+}
+
 /// Shared recovery action for the launch prompt and File view; dirty work is never replaced.
 pub(crate) fn apply(app: &mut SolveApp, entry: Entry, recover: bool) {
     let dir_s = app.autosave.as_ref().map(|a| a.dir.clone()).or_else(recovery::default_dir).map(|d| d.to_string_lossy().to_string());
@@ -286,7 +291,10 @@ pub(crate) fn apply(app: &mut SolveApp, entry: Entry, recover: bool) {
         // Rebuilt off the window thread like any other file; once it is in, it is
         // autosaved under this app's entry before the old entry goes.
         let kind = crate::file_load::Kind::Recover { id: entry.id.clone(), dir: dir_s };
-        let _ = crate::file_load::begin_request(app, crate::file_load::Request::new(&entry.name, kind));
+        if let Err(e) = crate::file_load::begin_request(app, crate::file_load::Request::new(&entry.name, kind)) {
+            app.recoverable.insert(0, entry);
+            app.set_status(e, true);
+        }
     } else {
         let _ = app.run("doc.recovery_discard", json!({"id": entry.id, "dir": dir_s}));
     }

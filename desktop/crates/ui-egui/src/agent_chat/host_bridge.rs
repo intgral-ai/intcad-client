@@ -217,6 +217,9 @@ impl ChatBackend {
     fn raw_call(&mut self, method: &str, mut params: Value, work_label: Option<&str>) -> Result<Value, String> {
         let turn = self.state.current()?;
         let mut stamped = false;
+        // The effective guarded precondition this call ran under, injected or explicit: the
+        // turn pin advances only to the result of a call whose precondition was the pin itself.
+        let mut precondition: Option<(String, u64)> = None;
         // A Work Items call carries its own capture and document pin; it does not take the
         // generic guarded `expectedDocument` precondition, whose allowlist would refuse it.
         let work = work_label.is_some();
@@ -224,14 +227,19 @@ impl ChatBackend {
             && let Some(stamp) = self.acp_document.as_ref()
             && let Some(envelope) = params.as_object_mut()
         {
-            // The caller's own precondition stays first: advancing it here would let a request
-            // conditioned on an older revision commit against the current one. Only a call that
-            // named no condition gets the window's stamp, which is what binds it to this design.
-            if matches!(method, "engine.execute" | "engine.batch" | "document.inspect" | "document.revision")
-                && !envelope.contains_key("expectedDocument")
-            {
+            let guarded = matches!(method, "engine.execute" | "engine.batch" | "document.inspect" | "document.revision");
+            if guarded && let Some(explicit) = envelope.get("expectedDocument") {
+                // The caller's own precondition stays first: advancing it here would let a request
+                // conditioned on an older revision commit against the current one.
+                let document = explicit["documentId"].as_str().map(str::to_owned);
+                let revision = explicit["revision"].as_u64().or_else(|| explicit["revision"].as_str().and_then(|r| r.parse().ok()));
+                if let (Some(document), Some(revision)) = (document, revision) {
+                    precondition = Some((document, revision));
+                }
+            } else if guarded {
                 envelope.insert("expectedDocument".into(), json!({"documentId": stamp.document_id, "revision": stamp.revision.to_string()}));
                 stamped = true;
+                precondition = Some((stamp.document_id.clone(), stamp.revision));
             }
             if let Some(scope) = solidcraft_engine::io::vfs::current_scope() {
                 envelope.insert("allow_paths".into(), json!(scope.roots().iter().map(|root| root.to_string_lossy()).collect::<Vec<_>>()));
@@ -281,8 +289,9 @@ impl ChatBackend {
         // lane's stamp for the turn the agent was given, or its last window stamp when it has no
         // turn pin.
         if work {
-            request.work_document = self.acp_document.clone()
-                .or_else(|| self.turn_pin.as_ref().and_then(|slot| slot.lock().ok().and_then(|stamp| stamp.clone())))
+            request.work_pin = self.turn_pin.clone();
+            request.work_document = self.turn_pin.as_ref().and_then(|slot| slot.lock().ok().and_then(|stamp| stamp.clone()))
+                .or_else(|| self.acp_document.clone())
                 .or_else(|| {
                     self.turn_document.as_ref().and_then(|slot| slot.lock().ok().and_then(|stamp| stamp.clone()))
                 });
@@ -301,11 +310,24 @@ impl ChatBackend {
                 // after a write with `expect`) is bound to the state this call left. A change by
                 // anyone else in between still makes that request stale. Only within this one
                 // tool call: the next one starts from the window's stamp again.
-                if stamped
-                    && let Ok(answer) = solidcraft_mcp::decode_guarded_reply(&value)
-                    && self.acp_document.as_ref().is_some_and(|stamp| stamp.document_id == answer.document_stamp.document_id)
-                {
-                    self.acp_document = Some(answer.document_stamp);
+                if let Ok(answer) = solidcraft_mcp::decode_guarded_reply(&value) {
+                    if stamped
+                        && self.acp_document.as_ref().is_some_and(|stamp| stamp.document_id == answer.document_stamp.document_id)
+                    {
+                        self.acp_document = Some(answer.document_stamp.clone());
+                    }
+                    // The turn pin moves only when this command actually ran on it (its effective
+                    // precondition, injected or explicit, equalled the pin), to the revision the
+                    // command left: a refused call or one preconditioned on a person's newer
+                    // design never becomes what the agent is judged to have seen.
+                    if let Some((document, revision)) = precondition.as_ref()
+                        && answer.document_stamp.document_id == *document
+                        && let Some(pin) = self.turn_pin.as_ref()
+                        && let Ok(mut pin) = pin.lock()
+                        && pin.as_ref().is_some_and(|pin| pin.document_id == *document && pin.revision == *revision)
+                    {
+                        *pin = Some(answer.document_stamp);
+                    }
                 }
                 Ok(value)
             }
@@ -531,6 +553,7 @@ pub(crate) fn serve_acp_cad(
     expected_account: Arc<std::sync::atomic::AtomicU64>,
     active: Arc<AtomicBool>,
     document: DocumentStamp,
+    turn_pin: Option<Arc<Mutex<Option<DocumentStamp>>>>,
     working_dir: std::path::PathBuf,
     locale: crate::i18n::Locale,
     name: String,
@@ -551,7 +574,7 @@ pub(crate) fn serve_acp_cad(
         helper: None,
         acp_document: Some(document),
         turn_document: None,
-        turn_pin: None,
+        turn_pin: turn_pin.clone(),
         work_ready: ready,
         work_expected: expected,
         work_account: account,

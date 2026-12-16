@@ -656,7 +656,7 @@ mod tests {
         let mut app = SolveApp::new(Session::default(), Default::default());
         let mut opened = Session::default();
         opened.execute("doc.open", &json!({"path": folder.join("case.solidcraft")})).unwrap();
-        crate::documents::adopt(&mut app, opened);
+        let _ = crate::documents::adopt(&mut app, opened);
         assert_eq!(app.docs.count(), 1);
         save_part(&plate, [10.0, 20.0, 30.0], true);
         crate::documents::open_tab(&mut app, Session::default()).unwrap();
@@ -680,7 +680,7 @@ mod tests {
             }
             let mut opened = Session::default();
             opened.execute("doc.open", &json!({"path": case})).unwrap();
-            crate::documents::adopt(&mut app, opened);
+            let _ = crate::documents::adopt(&mut app, opened);
             assert_eq!(app.docs.count(), if in_tab { 2 } else { 1 });
             app
         };
@@ -730,7 +730,7 @@ mod tests {
         let mut app = SolveApp::new(Session::default(), Default::default());
         let mut opened = Session::default();
         opened.execute("doc.open", &json!({"path": folder.join("case.solidcraft")})).unwrap();
-        crate::documents::adopt(&mut app, opened);
+        let _ = crate::documents::adopt(&mut app, opened);
         crate::documents::open_tab(&mut app, Session::default()).unwrap();
         crate::documents::switch(&mut app, 0);
         assert!(app.file_load.idle(), "a missing file is not read");

@@ -331,12 +331,14 @@ pub fn begin_request(app: &mut SolveApp, mut request: Request) -> Result<(), Str
                 app.insert_path(&request.path);
                 Ok(Value::Null)
             }
-            Kind::Open => {
-                app.open_path(&request.path);
-                // Opened in place of the blank tab it made, with no switch to it.
-                crate::edit_in_place::attach(app);
-                Ok(Value::Null)
-            }
+            Kind::Open => match app.open_path(&request.path) {
+                Ok(()) => {
+                    // Opened in place of the blank tab it made, with no switch to it.
+                    crate::edit_in_place::attach(app);
+                    Ok(Value::Null)
+                }
+                Err(refusal) => Err(refusal),
+            },
             Kind::Recover { .. } => {
                 let (command, params) = request.command();
                 let r = app.run(command, params);
@@ -528,9 +530,12 @@ fn start(app: &mut SolveApp) {
         && app.docs.count() >= crate::documents::MAX_OPEN
         && !crate::documents::active_is_blank(app)
     {
-        let e = "too many open designs; close a tab before opening another";
-        app.set_status(e, true);
-        request.answer(Err(e.into()));
+        if let Kind::Recover { id, dir } = &request.kind {
+            reoffer(app, id, dir.as_deref());
+        }
+        let words = crate::documents::Refusal::limit().words();
+        app.set_status(words.clone(), true);
+        request.answer(Err(words));
         return;
     }
     let insert = request.insert();
@@ -1152,50 +1157,69 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
             Ok(_) if reuse_open(app, request) => {}
             Ok(made) if running.matches(&app.session) => {
                 // Not meshed yet: framing it while it goes in must not mesh it here.
+                let previous_framing = app.open_meshing_next;
                 app.open_meshing_next = true;
                 crate::frame_watch::step(app, "before the open");
-                if request.insert() {
+                let adopted = if request.insert() {
                     app.session.accept_computed(made.session);
                     app.big_operation = true;
+                    Ok(())
                 } else {
-                    crate::agent_chat::with_tool_request(app, request.chat_turn.as_ref(), |app| crate::documents::adopt(app, made.session));
-                    if request.kind == Kind::Open {
-                        app.home.add_recent(&request.path);
+                    crate::agent_chat::with_tool_request(app, request.chat_turn.as_ref(), |app| crate::documents::adopt_opened(app, made.session))
+                };
+                if adopted.is_err() {
+                    app.open_meshing_next = previous_framing;
+                }
+                match adopted {
+                    Err(refusal) => {
+                        // The switch could not be made: nothing was opened, the previous design is
+                        // untouched, and the person reads the localized words, never a success.
+                        if let Kind::Recover { id, dir } = &request.kind {
+                            reoffer(app, id, dir.as_deref());
+                        }
+                        let words = refusal.words();
+                        request.answer(Err(words.clone()));
+                        app.set_status(words, true);
+                    }
+                    Ok(()) => {
+                        if request.kind == Kind::Open {
+                            app.home.add_recent(&request.path);
+                        }
+                        app.home.open = false;
+                        // An open design's `ci.toml` decides whether its checks run by themselves. This
+                        // path adopts the session without `finish_command`, so read the switch here too.
+                        crate::agent_chat::refresh_dfm_auto(app);
+                        crate::frame_watch::step(app, "adopt the design");
+                        // Shown as its bodies are meshed, framed from their outlines meanwhile; its Home
+                        // picture is drawn once they all are.
+                        let thumbnail = app.work_item_editor.is_none() && request.kind == Kind::Open && made.thumbnail;
+                        crate::open_meshing::start(app, thumbnail.then(|| request.path.clone()));
+                        crate::frame_watch::step(app, "start meshing and frame");
+                        // A caller that said which way is up has been answered: no offer to stand the part up.
+                        if (request.kind == Kind::Open || request.insert()) && !request.options.contains_key("up") {
+                            crate::stand_up::offer(app, &request.path, &running.before, Some(&made.result));
+                        }
+                        crate::frame_watch::step(app, "stand-up offer");
+                        let warnings = made.result.get("warnings").and_then(Value::as_array);
+                        if let Kind::Recover { .. } = request.kind {
+                            recovered(app, request);
+                        } else {
+                            app.set_status(
+                                if made.result.get("read_only").and_then(Value::as_bool) == Some(true) {
+                                    crate::i18n::tr("document.opened_read_only").to_string()
+                                } else if let Some(summary) = crate::timeline::import_status(app, &made.result) {
+                                    summary
+                                } else if let Some(w) = warnings.filter(|w| !w.is_empty()) {
+                                    format!("imported with {} warning(s): {}", w.len(), w.first().and_then(Value::as_str).unwrap_or(""))
+                                } else {
+                                    format!("{} done", if request.insert() { "Insert" } else { "Open" })
+                                },
+                                false,
+                            );
+                        }
+                        request.answer(Ok(made.result));
                     }
                 }
-                app.home.open = false;
-                // An open design's `ci.toml` decides whether its checks run by themselves. This
-                // path adopts the session without `finish_command`, so read the switch here too.
-                crate::agent_chat::refresh_dfm_auto(app);
-                crate::frame_watch::step(app, "adopt the design");
-                // Shown as its bodies are meshed, framed from their outlines meanwhile; its Home
-                // picture is drawn once they all are.
-                let thumbnail = app.work_item_editor.is_none() && request.kind == Kind::Open && made.thumbnail;
-                crate::open_meshing::start(app, thumbnail.then(|| request.path.clone()));
-                crate::frame_watch::step(app, "start meshing and frame");
-                // A caller that said which way is up has been answered: no offer to stand the part up.
-                if (request.kind == Kind::Open || request.insert()) && !request.options.contains_key("up") {
-                    crate::stand_up::offer(app, &request.path, &running.before, Some(&made.result));
-                }
-                crate::frame_watch::step(app, "stand-up offer");
-                let warnings = made.result.get("warnings").and_then(Value::as_array);
-                if let Kind::Recover { .. } = request.kind {
-                    recovered(app, request);
-                } else {
-                    app.set_status(
-                        if made.result.get("read_only").and_then(Value::as_bool) == Some(true) {
-                            crate::i18n::tr("document.opened_read_only").to_string()
-                        } else if let Some(summary) = crate::timeline::import_status(app, &made.result) {
-                            summary
-                        } else if let Some(w) = warnings.filter(|w| !w.is_empty()) {
-                            format!("imported with {} warning(s): {}", w.len(), w.first().and_then(Value::as_str).unwrap_or(""))
-                        } else {
-                            format!("{} done", if request.insert() { "Insert" } else { "Open" })
-                        },
-                        false,
-                    );
-                }
-                request.answer(Ok(made.result));
             }
             Ok(_) => {
                 let e = "the active design changed while loading; the file operation was discarded";

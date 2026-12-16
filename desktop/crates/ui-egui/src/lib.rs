@@ -577,6 +577,10 @@ pub struct SolveApp {
     /// The last readiness key, so a change mints a new admission id.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) work_items_key: Option<crate::tickets::ReadinessKey>,
+    /// The readiness key that last earned an admission id, and that id: an identical key coming
+    /// back after a transient unready frame keeps the id a running turn pinned.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) work_items_admitted: Option<(crate::tickets::ReadinessKey, u64)>,
     /// The signed-in account epoch, refreshed each frame and pinned at the turn start.
     pub(crate) work_items_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub(crate) work_items_expected_account: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -928,6 +932,8 @@ impl SolveApp {
         let work_items_expected = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         #[cfg(not(target_arch = "wasm32"))]
         let work_items_key = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        let work_items_admitted = None;
         let work_items_account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let work_items_expected_account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         #[cfg(test)]
@@ -947,6 +953,8 @@ impl SolveApp {
             work_items_expected,
             #[cfg(not(target_arch = "wasm32"))]
             work_items_key,
+            #[cfg(not(target_arch = "wasm32"))]
+            work_items_admitted,
             work_items_account,
             work_items_expected_account,
             work_item_editor: None,
@@ -1593,6 +1601,11 @@ impl SolveApp {
             if let Some(reason) = crate::tickets::work_items_save_block_reason(self, id, &params) {
                 return Err(crate::i18n::format(reason, &[]));
             }
+        }
+        if id == "doc.open"
+            && let Some(refusal) = crate::documents::Refusal::for_window(self)
+        {
+            return Err(refusal.words());
         }
         if self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some()
             || (!save && !navigation
@@ -2928,23 +2941,34 @@ impl SolveApp {
         self.status_undo = false;
     }
 
-    pub fn open_path(&mut self, path: &str) {
+    pub fn open_path(&mut self, path: &str) -> Result<(), String> {
         match documents::reuse_path(self, path) {
-            Ok(true) => return,
+            Ok(true) => return Ok(()),
             Err(e) => {
-                self.set_status(e, true);
-                return;
+                self.set_status(e.clone(), true);
+                return Err(e);
             }
             Ok(false) => {}
         }
+        if let Err(refusal) = documents::prepare_open(self) {
+            let words = refusal.words();
+            self.set_status(words.clone(), true);
+            return Err(words);
+        }
         self.home.open = false;
-        documents::prepare_open(self);
-        if let Ok(r) = self.run("doc.open", json!({ "path": path })) {
-            // An opened design comes up at the home view, not at the angle the design before it
-            // was left at: `prepare_open` keeps the camera when it reuses a blank design.
-            self.cam.set_view(StandardView::Iso);
-            self.fit_view();
-            stand_up::offer(self, path, &[], Some(&r));
+        match self.run("doc.open", json!({ "path": path })) {
+            Ok(r) => {
+                // An opened design comes up at the home view, not at the angle the design before it
+                // was left at: `prepare_open` keeps the camera when it reuses a blank design.
+                self.cam.set_view(StandardView::Iso);
+                self.fit_view();
+                stand_up::offer(self, path, &[], Some(&r));
+                Ok(())
+            }
+            Err(e) => {
+                self.set_status(e.clone(), true);
+                Err(e)
+            }
         }
     }
 
@@ -3340,6 +3364,8 @@ impl SolveApp {
         #[cfg(not(target_arch = "wasm32"))]
         #[cfg(not(target_arch = "wasm32"))]
         crate::tickets::refresh_readiness(self);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::work_items_session::dispatch::apply_copy_transition(self);
         #[cfg(not(target_arch = "wasm32"))]
         crate::agent_chat::poll_goal_handoff_frame(self, ctx);
         self.frame_clock.record(ctx.input(|i| f64::from(i.unstable_dt)));
@@ -4068,6 +4094,18 @@ pub fn friendly_error(id: &str, e: &str) -> String {
 pub fn now_ms() -> f64 {
     use web_time::{SystemTime, UNIX_EPOCH};
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
+}
+
+/// Tests: run `f` as the web build runs, with no background meshing thread.
+#[cfg(feature = "test-support")]
+pub fn test_without_open_meshing_threads<R>(f: impl FnOnce() -> R) -> R {
+    open_meshing::without_threads(f)
+}
+
+/// Tests: whether the view frames from outlines while a design is opened and meshed.
+#[cfg(feature = "test-support")]
+pub fn test_open_meshing_framing(app: &SolveApp) -> bool {
+    open_meshing::framing(app)
 }
 
 #[cfg(test)]
