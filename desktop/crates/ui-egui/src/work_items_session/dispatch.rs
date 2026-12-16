@@ -359,8 +359,124 @@ struct Review {
     expected: String,
 }
 
+/// One verified copy transition, shared between the window and the packaged backend: recorded
+/// only when the Assistant's own contribution-copy open and its rebinding both succeeded.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub(crate) struct CopyTransition {
+    /// The conversation turn that opened its own copy.
+    pub(crate) turn: u64,
+    /// The binding after the copy was rebound (the contribution copy's own binding).
+    pub(crate) binding: crate::work_items_session::Binding,
+    /// The signed-in account epoch the turn was admitted under.
+    pub(crate) account: u64,
+    /// The destination copy's exact design identity (document id and revision at open).
+    pub(crate) document: solidcraft_engine::DocumentStamp,
+    /// The page activation before the copy switch, so the copy's own re-key is recognised.
+    pub(crate) activation_before: u64,
+    /// The admission the turn pinned before the copy switch.
+    pub(crate) expected_before: u64,
+    /// The backend adopted this destination document as the running turn's design.
+    pub(crate) adopted: bool,
+    /// The window re-pinned the turn's admission to the copy's ready window.
+    pub(crate) repinned: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type CopySlot = std::sync::Arc<std::sync::Mutex<Option<CopyTransition>>>;
+
+/// Clear a pending copy transition: a revocation, a failed open or another binding invalidates it.
+pub(crate) fn invalidate_copy_transition(app: &mut SolveApp) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(mut slot) = app.work_items_session.dispatch.copy_transition.lock() {
+        *slot = None;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = app;
+}
+
+/// Record the Assistant's own copy transition after the open and the rebinding both succeeded.
+/// It holds the original turn, binding, account epoch and destination document; only a window
+/// whose admission is still the turn's can start one, so a revoked turn is never revived.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn record_copy_transition(app: &mut SolveApp, document: &solidcraft_engine::DocumentStamp, activation_before: u64) -> bool {
+    let Some(turn) = crate::agent_chat::active_turn_id(app) else { return false };
+    let Some(binding) = app.work_items_session.active_binding().cloned() else { return false };
+    let expected = app.work_items_expected.load(std::sync::atomic::Ordering::Acquire);
+    let ready = crate::tickets::readiness_generation(app);
+    if expected == 0 || ready != expected {
+        return false;
+    }
+    let transition = CopyTransition {
+        turn,
+        binding,
+        account: crate::tickets::work_items_account_epoch(app).value(),
+        document: document.clone(),
+        activation_before,
+        expected_before: expected,
+        adopted: false,
+        repinned: false,
+    };
+    match app.work_items_session.dispatch.copy_transition.lock() {
+        Ok(mut slot) => {
+            *slot = Some(transition);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Apply a pending copy transition each frame: validate it against the live turn, binding,
+/// account and destination document; re-pin the turn's admission once the copy's own window is
+/// ready; consume it when both the backend adopted the copy and the admission was re-pinned.
+/// Anything else clears it, so the turn ends as it did before a copy transition existed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn apply_copy_transition(app: &mut SolveApp) {
+    let current = match app.work_items_session.dispatch.copy_transition.lock() {
+        Ok(slot) => slot.clone(),
+        Err(_) => return,
+    };
+    let Some(t) = current else { return };
+    let running = crate::agent_chat::turn_active(app, t.turn);
+    let same = app.work_items_session.active_binding() == Some(&t.binding)
+        && crate::tickets::work_items_account_epoch(app).value() == t.account
+        && app.session.document_stamp().document_id == t.document.document_id
+        && crate::tickets::panel_signed_in(app);
+    // The original turn ended without adopting the copy: this transition legitimately
+    // needs a continuation, in the same live window and account.
+    let continuation = !running && !t.adopted && same;
+    if !running || !same {
+        invalidate_copy_transition(app);
+        if continuation {
+            crate::agent_chat::queue_goal_continuation(app);
+        }
+        return;
+    }
+    let ready = crate::tickets::readiness_generation(app);
+    let activation = crate::tickets::page_activation(app);
+    let mut next = t.clone();
+    if !next.repinned
+        && ready != 0
+        && (ready != next.expected_before || activation != next.activation_before)
+    {
+        app.work_items_expected.store(ready, std::sync::atomic::Ordering::Release);
+        app.work_items_expected_account.store(crate::tickets::account_pin(app), std::sync::atomic::Ordering::Release);
+        next.repinned = true;
+    }
+    if let Ok(mut slot) = app.work_items_session.dispatch.copy_transition.lock() {
+        if slot.as_ref().is_some_and(|held| held.turn == t.turn && held.document.document_id == t.document.document_id) {
+            *slot = if next.adopted && next.repinned { None } else { Some(next) };
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct State {
+    /// The Assistant's own verified contribution-copy transition, shared with the packaged
+    /// backend: the running turn follows only the exact destination document recorded here, and
+    /// any revocation, failed open or different document invalidates it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) copy_transition: CopySlot,
     #[cfg(feature = "test-support")]
     pub(super) last_spawns: usize,
     #[cfg(feature = "test-support")]
@@ -648,11 +764,19 @@ pub(crate) fn capture(
     document: Option<solidcraft_engine::DocumentStamp>,
 ) -> Result<Pending, WorkFailure> {
     check_conversation(app)?;
+    // The Work Items route belongs to the Assistant this package ships; another chat (a Mastra
+    // connection, an agent found on the computer) never gets its lease. With no chat at all the
+    // app's own control path is the caller, as tests and the page's own steps use it.
+    if !crate::agent_chat::work_items_lane_allowed(app) {
+        return Err(WorkFailure::new(Reason::Unavailable));
+    }
     let binding = app
         .work_items_session
         .active
         .clone()
         .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?;
+    // Every call here is the Assistant's: its lease names the agent label pinned on the binding
+    // at binding time, acting for the signed-in account, never the person.
     let lease = super::admit(app, &binding).map_err(|_| WorkFailure::new(Reason::Changed))?;
     let action = WorkAction::parse(
         control::execute_command(params).unwrap_or_default(),
@@ -755,7 +879,7 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
             worker.turn = turn;
             worker.reply = Some(reply);
         }
-        Err(error) => reply.finish(app, error.response(app), false),
+        Err(error) => reply.finish(app, error.response(app), false, None),
     }
 }
 
@@ -1566,6 +1690,8 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         );
     }
     let delivered = matches!(&result, Ok(Outcome::Delivered(_)));
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut switched_pin: Option<solidcraft_engine::DocumentStamp> = None;
     let result = match result {
         Ok(Outcome::Delivered(delivery)) => {
             crate::tickets::finish_window_delivery(
@@ -1577,7 +1703,7 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             );
             Ok(json!({}))
         }
-        Ok(Outcome::Command(value)) => Ok(chat_result(worker.kind, value)),
+        Ok(Outcome::Command(value)) => Ok(chat_result(worker.kind, value, app.work_items_session.active_binding().map(|binding| binding.goal()))),
         Ok(Outcome::Reviewed(value, review)) if current => {
             app.work_items_session.dispatch.review = Some((worker.lease.clone(), review));
             app.work_items_session.dispatch.integration = None;
@@ -1589,6 +1715,8 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             Ok(value)
         }
         Ok(Outcome::Contribution(started, session)) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            let activation_before = crate::tickets::page_activation(app);
             let opened = current
                 && app.docs.quitting.is_none()
                 && !app.quit_requested
@@ -1600,7 +1728,22 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                 });
             if opened {
                 if rebind_opened_contribution(app, &worker.lease, &started).is_ok() {
-                    crate::agent_chat::queue_goal_continuation(app);
+                    // One verified transition: the running turn follows this exact copy, under
+                    // this turn, binding and account, and the pin advances only to the stamp it left.
+                    // The transition schedules a continuation only if the turn ends without
+                    // adopting the copy; a following turn keeps going without a successor turn.
+                    let mut follows = false;
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let destination = app.session.document_stamp();
+                        if record_copy_transition(app, &destination, activation_before) {
+                            switched_pin = Some(destination);
+                            follows = true;
+                        }
+                    }
+                    if !follows {
+                        crate::agent_chat::queue_goal_continuation(app);
+                    }
                     Ok(json!({}))
                 } else {
                     let message = crate::i18n::Locale::for_language(&app.preferences.language)
@@ -1639,7 +1782,10 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             }
             Err(error) => error.response(app),
         };
-        reply.finish(app, value, effect);
+        #[cfg(not(target_arch = "wasm32"))]
+        reply.finish(app, value, effect, switched_pin);
+        #[cfg(target_arch = "wasm32")]
+        reply.finish(app, value, effect, None);
     }
     ctx.request_repaint();
 }
@@ -1669,7 +1815,7 @@ fn inspected_item(raw: &Value, summary: Value) -> Value {
     item
 }
 
-fn chat_result(kind: Kind, value: Value) -> Value {
+fn chat_result(kind: Kind, value: Value, bound: Option<&str>) -> Value {
     let item = |item: &Value| {
         let links: Vec<_> = item["links"]
             .as_array()
@@ -1694,7 +1840,13 @@ fn chat_result(kind: Kind, value: Value) -> Value {
         Kind::Inspect => {
             json!({"item":inspected_item(&value["item"], item(&value["item"])), "version":value["version"]})
         }
-        Kind::List => json!({"items":items("items")}),
+        Kind::List => {
+            let mut rows = items("items").unwrap_or_default();
+            for row in &mut rows {
+                row["bound"] = json!(row["id"].as_str().is_some_and(|id| Some(id) == bound));
+            }
+            json!({"items":rows})
+        }
         Kind::OpenDecisions => json!({"decisions":items("decisions")}),
         Kind::Gate => {
             let requirements: Vec<_> = value["requirements"].as_array().into_iter().flatten().map(|row|

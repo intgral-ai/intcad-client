@@ -533,8 +533,11 @@ pub fn open_sample(app: &mut SolveApp, i: usize) {
             let mut copy = s.scratch();
             copy.mark_saved();
             let copy = crate::documents::inherit_render_provider(&app.session, copy);
-            crate::documents::adopt(app, copy);
-            app.home.open = false;
+            match crate::documents::adopt(app, copy) {
+                Ok(()) => app.home.open = false,
+                // A blocked switch opens nothing and leaves the window as it was; say why.
+                Err(refusal) => app.set_status(refusal.words(), true),
+            }
         }
         None if i < solidcraft_engine::sample::samples().len() => {
             app.home.open = true;

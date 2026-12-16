@@ -636,8 +636,8 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
         use crate::control::WorkSaveResult;
         match outcome {
             Some((copy, Ok(_), capture)) => {
-                adopt_saved_copy(app, session_uid, &copy);
-                after_work_save(app, capture, work);
+                let post_save = adopt_saved_copy(app, session_uid, &copy);
+                after_work_save(app, capture, work, post_save);
                 if session_uid == app.session.uid {
                     crate::documents::saved_for_close(app);
                 }
@@ -744,7 +744,9 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
     }
 }
 
-fn adopt_saved_copy(app: &mut SolveApp, session_uid: u64, copy: &Session) {
+/// Adopt the saved copy and return the exact design stamp it produced: the Assistant's turn pin
+/// advances only to this stamp, never to a later revision a person edits.
+fn adopt_saved_copy(app: &mut SolveApp, session_uid: u64, copy: &Session) -> Option<solidcraft_engine::DocumentStamp> {
     let opened = crate::documents::session_by_uid_mut(app, session_uid).and_then(|session| {
         session.adopt_save(copy);
         session.path.clone()
@@ -753,6 +755,7 @@ fn adopt_saved_copy(app: &mut SolveApp, session_uid: u64, copy: &Session) {
     if let Some(path) = opened {
         crate::file_tree::reload_opened(app, &path);
     }
+    crate::documents::session_by_uid_mut(app, session_uid).map(|session| session.document_stamp())
 }
 
 /// Finish a save whose tab is not the one shown. It must not echo in, rename or mark the shown
@@ -809,9 +812,12 @@ pub fn after_save(app: &mut SolveApp, capture: SavedCapture) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn after_work_save(app: &mut SolveApp, capture: SavedCapture, work: WorkSave) {
+fn after_work_save(app: &mut SolveApp, capture: SavedCapture, mut work: WorkSave, post_save: Option<solidcraft_engine::DocumentStamp>) {
     use crate::control::WorkSaveResult;
     use intcad_project::work_items::Situation;
+    if let Some(stamp) = post_save {
+        work.set_post_save(stamp);
+    }
     match capture {
         Some(Ok(snapshot)) if work.target.checkout.verifies_opened(&snapshot.root)
             && snapshot.branch_ref.strip_prefix("refs/heads/") == Some(work.target.branch.as_str())
@@ -848,6 +854,12 @@ fn after_work_save(app: &mut SolveApp, capture: SavedCapture, work: WorkSave) {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl WorkSave {
+    fn set_post_save(&mut self, stamp: solidcraft_engine::DocumentStamp) {
+        if let Some(completion) = self.completion.as_mut() {
+            completion.set_post_save(stamp);
+        }
+    }
+
     fn report(&self, app: &mut SolveApp, view: RecordStateView) {
         if self.account == crate::tickets::work_items_account_epoch(app)
             && app.account.record_writer_account() == Some(&self.actor.account)

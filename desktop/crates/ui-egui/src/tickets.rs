@@ -577,7 +577,9 @@ pub fn test_handoff_attempt_id(app: &SolveApp) -> Option<String> {
 }
 
 /// Recompute the live admission id once a frame (or before a pin). The id is 0 while the window
-/// cannot admit, and changes whenever any readiness input changes.
+/// cannot admit, and changes whenever any readiness input changes. A transient unready frame
+/// that leaves every input as it was (an inbox re-read, a briefly absent account writer) keeps
+/// the id the running turn pinned: 0 is published meanwhile, and the same key mints no new id.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn refresh_readiness(app: &mut SolveApp) {
     #[cfg(feature = "test-support")]
@@ -590,12 +592,19 @@ pub(crate) fn refresh_readiness(app: &mut SolveApp) {
     }
     let key = readiness_key(app);
     if key != app.work_items_key {
-        app.work_items_key = key;
-        let id = if app.work_items_key.is_some() {
-            NEXT_ADMISSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
-        } else {
-            0
+        let id = match &key {
+            None => 0,
+            Some(key) => match app.work_items_admitted.as_ref() {
+                // The same key came back: the window was only transiently unready, so the turn
+                // that pinned this id is still the one running in it.
+                Some((admitted, id)) if admitted == key => *id,
+                _ => NEXT_ADMISSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+            },
         };
+        if let Some(key) = key.clone() {
+            app.work_items_admitted = Some((key, id));
+        }
+        app.work_items_key = key;
         app.work_items_ready.store(id, std::sync::atomic::Ordering::Release);
     }
     app.work_items_account.store(account_pin(app), std::sync::atomic::Ordering::Release);
@@ -605,6 +614,8 @@ pub(crate) fn refresh_readiness(app: &mut SolveApp) {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn revoke_readiness(app: &mut SolveApp) {
     app.work_items_key = None;
+    app.work_items_admitted = None;
+    crate::work_items_session::dispatch::invalidate_copy_transition(app);
     app.work_items_ready.store(0, std::sync::atomic::Ordering::Release);
 }
 
@@ -2188,7 +2199,7 @@ Tickets are this project's shared work list. You run them; the person reads them
   list the blocked ones at the end.
 - A ticket no longer needed: void it with the reason.
 - While a goal is open, a change the person asks for becomes change tickets under it, in the
-  current round. A new round (goal_round) starts only after the goal is closed (goal_close).
+  current round. A new round starts only after the goal is closed.
 - Write tickets in the person's language."#;
 
 /// The first and last lines of the tickets' state a message carries: said to be the app's, not the
@@ -2198,7 +2209,8 @@ pub const STATE_OPENS: &str =
 pub const STATE_CLOSES: &str = "[The person's message follows. Answer in the language of that message.]";
 /// The most characters the tickets' state takes (about 600 tokens).
 pub const STATE_BUDGET: usize = 2400;
-/// The most characters of the ticket in progress it carries; the rest is a `ticket_get` away.
+/// The most characters of the ticket in progress it carries; a cut line points at the ticket
+/// itself, never at a tool name: a session may have been offered different ones.
 #[cfg(not(target_arch = "wasm32"))]
 const IN_PROGRESS_CHARS: usize = 1200;
 /// The other tickets it names one by one, at most; more are counted by state.
@@ -2236,8 +2248,28 @@ pub fn note(app: &mut SolveApp) -> Option<String> {
         refresh(app);
         let goals = tickets::goals(&root).unwrap_or_default();
         let by = app.tickets.host.assistant();
-        Some(state_note(&app.tickets.tickets, &goals, &by))
+        let mut state = state_note(&app.tickets.tickets, &goals, &by);
+        if let Some(line) = bound_work_items_goal(app) {
+            state = state.replacen(STATE_CLOSES, &format!("{line}\n{STATE_CLOSES}"), 1);
+        }
+        Some(state)
     }
+}
+
+/// The goal this chat is bound to, for the model's own context: its title, key and the id the
+/// Work Items tools take, so a model never has to guess one from another tool's example.
+#[cfg(not(target_arch = "wasm32"))]
+fn bound_work_items_goal(app: &mut SolveApp) -> Option<String> {
+    let goal = app.work_items_session.active_binding()?.goal().to_owned();
+    let root = root(app)?;
+    let found = intcad_project::work_items::WorkItems::open(&root).ok()?.load(&goal).ok()?;
+    let item = found.item?;
+    let key = item.key.as_deref().unwrap_or_default();
+    let title = cut(&item.title, TITLE_CHARS);
+    let named = if key.is_empty() { format!("\"{title}\"") } else { format!("{key} \"{title}\"") };
+    Some(format!(
+        "Work Items goal in hand: {named}, and the id the Work Items tools take is {goal}; it is this chat's bound goal."
+    ))
 }
 
 /// [`note`] for these tickets and goals, seen by the Assistant `by`.
@@ -2271,7 +2303,7 @@ pub(crate) fn state_note(all: &[Ticket], goals: &[tickets::Goal], by: &Who) -> S
             let full = format!("In progress with you: {}", summary(ticket));
             let mut line = cut(&full, IN_PROGRESS_CHARS);
             if full.chars().count() > IN_PROGRESS_CHARS {
-                line += &format!(" (cut: ticket_get {} has the rest)", ticket.id);
+                line += " (cut: open the ticket for the rest)";
             }
             lines.push(line);
         }
@@ -2297,7 +2329,7 @@ pub(crate) fn state_note(all: &[Ticket], goals: &[tickets::Goal], by: &Who) -> S
             }
         }
         let counted: Vec<String> = counts.iter().map(|(state, n)| format!("{n} {state}")).collect();
-        lines.push(format!("Other tickets: {} (ticket_list names them).", counted.join(", ")));
+        lines.push(format!("Other tickets: {}.", counted.join(", ")));
     }
     lines.push(STATE_CLOSES.into());
     let text = lines.join("\n");

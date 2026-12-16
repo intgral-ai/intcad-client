@@ -10450,14 +10450,14 @@ mod tests {
         src.run("file.export", json!({"path": path})).unwrap();
 
         let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
-        app.open_path(&path);
+        app.open_path(&path).unwrap();
         assert!(app.stand_up.is_none(), "SolidCraft's own exports already have Z up");
         // Another originating system is offered (asked in the dialog, without looking at how the
         // flat box rests).
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, text.replace("'SolidCraft','SolidCraft'", "'SolidCraft','Example CAD'")).unwrap();
         app.preferences.stand_up_unknown = StandUpUnknown::Ask;
-        app.open_path(&path);
+        app.open_path(&path).unwrap();
         let offered = app.stand_up.clone().unwrap_or_default();
         assert_eq!(offered.len(), 1, "the file's body is offered");
         let size = |app: &SolveApp| solidcraft_engine::view::bounds(&app.session).unwrap();
@@ -10472,11 +10472,11 @@ mod tests {
         // Not offered when turned off, or with Y up as the default orientation.
         let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
         app.preferences.offer_stand_up = false;
-        app.open_path(&path);
+        app.open_path(&path).unwrap();
         assert!(app.stand_up.is_none());
         let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
         app.preferences.up_axis = "y".into();
-        app.open_path(&path);
+        app.open_path(&path).unwrap();
         assert!(app.stand_up.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }

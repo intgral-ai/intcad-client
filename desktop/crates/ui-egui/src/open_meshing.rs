@@ -289,23 +289,23 @@ pub(crate) fn refresh(app: &mut SolveApp, now: f64) {
 /// Whether the meshes may be made on a thread of their own. The web build cannot start one; a
 /// test says no to do the same ([`without_threads`]).
 fn threads() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         !NO_THREADS.with(std::cell::Cell::get)
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         true
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static NO_THREADS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Run `f` as the web build runs: meshing cannot start a thread.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn without_threads<R>(f: impl FnOnce() -> R) -> R {
     NO_THREADS.with(|t| t.set(true));
     let r = f();
