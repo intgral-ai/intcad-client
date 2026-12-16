@@ -1,19 +1,16 @@
-"""Load the package inputs of one waiting protected Client release run.
+"""Load and verify the same-run inputs of the protected Client release lanes.
 
-The protected producer runs on the Jammy job only, while ``desktop-release.yml``
-waits at the ``intcad-linux-tarball-approval`` environment gate. The shared hash
-helper uses POSIX open flags, so this module refuses to run on Windows. Before
-it may stage any package it must prove that the run's own, unexpired, exact
-artifacts are the release inputs:
+The protected producer runs on Jammy; each same-run lane reads only the
+outputs of its own run's upstream jobs, never an approval environment or a
+waiting deployment. The shared hash helper uses POSIX open flags, so this
+module refuses to run on Windows. Before it may stage any package it proves
+that the selected lane's unexpired, exact artifacts are its release inputs:
 
 * the run is the one registered release workflow on ``refs/heads/main`` of this
   repository, first attempt, protected actor, and its head SHA is the workflow
   SHA; it called ``.github/workflows/desktop-build.yml`` at that same SHA;
-* the run is paused at the Linux tarball approval environment. GitHub reports
-  ``waiting`` for a run paused at environment protection, so ``waiting`` or
-  ``in_progress`` is accepted only while ``pending_deployments`` lists that
-  environment; the run, attempt and gate are re-read at the end;
-* the admission, Linux build and both native scopes succeeded;
+* the selected lane's protected control jobs succeeded; the run remains
+  ``in_progress`` and unchanged when the read finishes;
 * every required artifact exists exactly once by exact name, is unexpired with
   at least the requested remaining lifetime, belongs to this run and head SHA,
   and has the expected archive length and digest and ZIP member set;
@@ -25,6 +22,15 @@ artifacts are the release inputs:
   ``linux_build_payload.py`` after the facts are reconstructed from the
   authenticated archive. The producer's own ``GITHUB_*`` context is never
   synthesized.
+
+``load_inputs`` admits one lane (``linux``, ``msi`` or ``dmg``) from the
+actual upstream job outputs: the shared ``release_admission`` outputs, the lane
+payload and receipt outputs and the agent/smoke outputs are accepted only as
+exact artifact ID and digest locators, matched against the unique expected
+name, run listing, by-ID metadata and downloaded bytes. A receipt is never
+selected by name alone. It returns typed per-lane results carrying the shared
+admission/binding and the selected verified payload, facts and per-slice
+build-info records.
 
 The caller must supply ``control``, a checkout whose object store contains the
 trusted control revision, and ``trusted_control_sha``: the protected-main SHA
@@ -50,20 +56,10 @@ from ``cat-file --batch`` with mode 0644/0755, re-hashes the exported inventory
 against the tree, and verifies the exported ``desktop/Cargo.lock`` SHA-256
 against the binding. Later steps use only the exported directory.
 
-``load_inputs`` is the separate same-run path: it admits one lane (``linux``,
-``msi`` or ``dmg``) of a protected in-progress run from the actual upstream
-job outputs, without the approval gate or unrelated platform jobs. It returns
-typed per-lane results carrying the shared admission/binding and the selected
-verified payload, facts and per-slice build-info records. Admission, payload
-and receipt artifacts use their exact upstream ID and digest locators, matched
-against the unique expected name, run listing, by-ID metadata and downloaded
-bytes; a receipt is never selected by name alone. The waiting-run
-``load_release`` contract above is unchanged.
-
 This module reads only. It downloads into a private directory, does not run a
-packager, does not upload, and does not approve the waiting environment. The
-GitHub artifact metadata does not expose the uploading job or the run attempt;
-those links stay caller-trusted exactly as the existing lanes document.
+packager, does not upload, and does not approve anything. The GitHub artifact
+metadata does not expose the uploading job or the run attempt; those links stay
+caller-trusted exactly as the existing lanes document.
 """
 
 from dataclasses import dataclass
@@ -109,8 +105,6 @@ BUILD_JOB = CALLER_PREFIX + "build"
 LINUX_VERIFY_JOB = CALLER_PREFIX + "Verify the one Linux build payload"
 WINDOWS_JOB = CALLER_PREFIX + "windows"
 MACOS_JOB = CALLER_PREFIX + "macos"
-REQUIRED_JOBS = (ADMISSION_JOB, BUILD_JOB, LINUX_VERIFY_JOB, WINDOWS_JOB,
-                 MACOS_JOB)
 # A same-run intake waits only for the selected lane's control jobs, never for
 # an unrelated platform build.
 LANE_JOBS = {
@@ -120,8 +114,6 @@ LANE_JOBS = {
 }
 LANES = ("linux", "msi", "dmg")
 CALLED_WORKFLOW = f"{payload.REPOSITORY}/.github/workflows/desktop-build.yml"
-# Legacy waiting-run gate retained until 8d removes it with the old consumers.
-GATE_ENVIRONMENT = "intcad-linux-tarball-approval"
 NATIVE_LABELS = {
     kind: lanes[0] for kind, lanes in native_workflow.LANES.items()
 }
@@ -147,7 +139,6 @@ MAX_NATIVE_PINS_BYTES = 64 * 1024
 MAX_RUN_BYTES = 1024 * 1024
 MAX_JOBS_BYTES = 4 * 1024 * 1024
 MAX_ARTIFACT_PAGE_BYTES = 4 * 1024 * 1024
-MAX_PENDING_BYTES = 256 * 1024
 MAX_CONTROL_BYTES = 8 * 1024 * 1024
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
 MAX_LISTING_BYTES = 64 * 1024 * 1024
@@ -167,7 +158,7 @@ _PAGE = r"[1-9][0-9]{0,2}"
 _ROUTE = re.compile(
     rf"repos/{re.escape(payload.REPOSITORY)}/actions/(?:"
     rf"runs/{_ID}(?:/attempts/1/jobs\?per_page=100"
-    rf"|/artifacts\?per_page=100&page={_PAGE}|/pending_deployments)?"
+    rf"|/artifacts\?per_page=100&page={_PAGE})?"
     rf"|artifacts/{_ID}(?:/zip)?)"
 )
 
@@ -181,9 +172,6 @@ JOBS_ROUTE = (
 ARTIFACTS_ROUTE = (
     f"repos/{payload.REPOSITORY}/actions/runs/{{run_id}}/artifacts"
     "?per_page=100&page={page}"
-)
-PENDING_ROUTE = (
-    f"repos/{payload.REPOSITORY}/actions/runs/{{run_id}}/pending_deployments"
 )
 
 # The actual output names of the protected jobs this intake consumes. Values
@@ -213,23 +201,6 @@ NATIVE_OUTPUT_NAMES = frozenset({
     "receipt_artifact_id", "receipt_artifact_digest", "cache_handoff",
 })
 _DECIMAL = re.compile(r"[1-9][0-9]{0,19}")
-
-
-@dataclass(frozen=True)
-class ReleaseInputs:
-    """The exact, authenticated inputs of one waiting protected release run."""
-
-    run_id: int
-    run_attempt: int
-    workflow_sha: str
-    created_at: str
-    binding: dict[str, object]
-    binding_sha256: str
-    admission: dict[str, object]
-    linux_payload: Path
-    linux_facts: dict[str, object]
-    native_payloads: dict[str, Path]
-    native_facts: dict[str, dict[str, dict[str, object]]]
 
 
 @dataclass(frozen=True)
@@ -352,86 +323,6 @@ class GitHubReader:
         self._read(path, limit, sink)
 
 
-def load_release(
-    run_id: int,
-    reader: Reader,
-    work: Path,
-    *,
-    control: Path,
-    trusted_control_sha: str,
-    now: datetime | None = None,
-    min_lifetime: timedelta = MIN_LIFETIME,
-) -> ReleaseInputs:
-    """Return the verified inputs of one waiting protected release run.
-
-    ``trusted_control_sha`` is the producer job's own protected-main SHA; the
-    release run must name the same revision. ``control`` is a checkout whose
-    object store contains it. ``now`` is the caller's sampled UTC time;
-    artifacts must have ``min_lifetime`` left.
-    """
-    _require_posix()
-    intake._require(intake._positive(run_id), "invalid release run ID")
-    intake._require(isinstance(work, Path) and work.is_absolute(),
-                    "release work directory must be absolute")
-    intake._require(intake._matches(intake.COMMIT, trusted_control_sha),
-                    "invalid trusted control SHA")
-    now, min_lifetime = _sampled_time(now, min_lifetime)
-
-    run = _document(reader, RUN_ROUTE.format(run_id=run_id), MAX_RUN_BYTES,
-                    "release run record")
-    state = _validate_run(run, run_id)
-    intake._require(state["workflow_sha"] == trusted_control_sha,
-                    "release run is not at the trusted control revision")
-    _validate_jobs(
-        _document(reader, JOBS_ROUTE.format(run_id=run_id), MAX_JOBS_BYTES,
-                  "release jobs record"),
-        run_id=run_id, workflow_sha=state["workflow_sha"],
-    )
-    _require_gate(reader, run_id)
-    approved = _approved_release(
-        control, trusted_control_sha, run_id=run_id,
-        workflow_sha=state["workflow_sha"],
-    )
-    context = {"run_id": run_id, "workflow_sha": state["workflow_sha"]}
-    records = _artifact_listing(reader, run_id)
-    root = _work_directory(work)
-
-    admission_record = _single_artifact(
-        records, intake.ADMISSION_ARTIFACT_NAME, **context,
-    )
-    admission_path = root / ADMISSION_ARCHIVE
-    _download(reader, admission_record, intake.ADMISSION_ARTIFACT_NAME,
-              intake.MAX_ADMISSION_ARCHIVE_BYTES, admission_path, context,
-              now=now, min_lifetime=min_lifetime)
-    binding, binding_sha256, admission = _release_documents(
-        admission_path, context, approved,
-    )
-
-    linux_payload, linux_facts = _linux_inputs(
-        reader, records, root, binding=binding, admission=admission,
-        run_id=run_id, workflow_sha=state["workflow_sha"],
-        now=now, min_lifetime=min_lifetime,
-    )
-    native_payloads, native_facts = _native_inputs(
-        reader, records, root, binding=binding, run_id=run_id,
-        workflow_sha=state["workflow_sha"], now=now, min_lifetime=min_lifetime,
-    )
-    _recheck_release(reader, run_id, state)
-    return ReleaseInputs(
-        run_id=run_id,
-        run_attempt=1,
-        workflow_sha=state["workflow_sha"],
-        created_at=state["created_at"],
-        binding=binding,
-        binding_sha256=binding_sha256,
-        admission=admission,
-        linux_payload=linux_payload,
-        linux_facts=linux_facts,
-        native_payloads=native_payloads,
-        native_facts=native_facts,
-    )
-
-
 def load_inputs(
     run_id: int,
     reader: Reader,
@@ -453,7 +344,8 @@ def load_inputs(
     payload and receipt artifacts use their exact upstream ID and digest
     locators, matched against the unique expected name, the run listing, by-ID
     metadata and downloaded bytes. A receipt is never selected by name alone.
-    No approval environment or unrelated platform job is required.
+    No approval environment or unrelated platform job is required; the run
+    must remain in progress and unchanged across the read.
 
     The exact ``source_date_epoch`` is accepted only from the protected
     ``needs.release_admission`` outputs of this reusable workflow. The GUI
@@ -544,10 +436,8 @@ def load_inputs(
 
 
 def _candidate_binding(release):
-    """Return the admitted binding of a ReleaseInputs or verified lane context."""
-    if type(release) is ReleaseInputs:
-        binding = release.binding
-    elif type(release) is SharedInputs:
+    """Return the admitted binding of a verified same-run context or lane."""
+    if type(release) is SharedInputs:
         binding = release.binding
     elif type(release) in (LinuxInputs, NativeInputs):
         shared = release.shared
@@ -560,8 +450,7 @@ def _candidate_binding(release):
 
 
 def export_candidate(repository: Path,
-                      release: ReleaseInputs | SharedInputs | LinuxInputs
-                      | NativeInputs,
+                      release: SharedInputs | LinuxInputs | NativeInputs,
                       destination: Path) -> Path:
     """Materialise the admitted commit's tree into a new, empty directory.
 
@@ -570,9 +459,9 @@ def export_candidate(repository: Path,
     and only regular blobs are written (symlinks, gitlinks, devices and unsafe
     paths are refused) with modes 0644/0755. The exported inventory is re-hashed
     against the tree listing and ``desktop/Cargo.lock`` must equal the binding.
-    ``release`` may be the waiting-run ``ReleaseInputs`` or a same-run verified
-    ``SharedInputs``, ``LinuxInputs`` or ``NativeInputs``; the admitted binding
-    checks are the same. This does not build, qualify or accept the candidate.
+    ``release`` is a same-run verified ``SharedInputs``, ``LinuxInputs`` or
+    ``NativeInputs``; the admitted binding checks are the same. This does not
+    build, qualify or accept the candidate.
     """
     _require_posix()
     binding = _candidate_binding(release)
@@ -618,8 +507,8 @@ class CandidateTree:
 
 
 def read_candidate(source: Path,
-                   release: ReleaseInputs | SharedInputs | LinuxInputs
-                   | NativeInputs) -> CandidateTree:
+                   release: SharedInputs | LinuxInputs | NativeInputs
+                   ) -> CandidateTree:
     """Re-hash an exported tree and require the admitted Git tree identity.
 
     Every file below ``source`` is read and hashed as a Git blob, the Git tree
@@ -630,8 +519,8 @@ def read_candidate(source: Path,
     0644 and 0755 and empty directories, none of which an export holds, are
     refused. ``blobs`` maps every path to its Git mode and blob id;
     ``read_candidate_file`` uses it to verify a file again when it is read.
-    ``release`` may be ``ReleaseInputs`` or a same-run verified ``SharedInputs``,
-    ``LinuxInputs`` or ``NativeInputs``; the admitted tree check is unchanged.
+    ``release`` is a same-run verified ``SharedInputs``, ``LinuxInputs`` or
+    ``NativeInputs``; the admitted tree check is unchanged.
     """
     _require_posix()
     binding = _candidate_binding(release)
@@ -756,14 +645,6 @@ def _document(reader, path, limit, label):
     return intake._json(_read(reader, path, limit, label), label)
 
 
-def _validate_run(run, run_id):
-    state = _validate_run_identity(run, run_id)
-    intake._require(state["status"] in ("waiting", "in_progress")
-                    and run.get("conclusion") is None,
-                    "release run is not paused at the approval gate")
-    return state
-
-
 def _validate_same_run(run, run_id):
     state = _validate_run_identity(run, run_id)
     intake._require(state["status"] == "in_progress"
@@ -863,53 +744,11 @@ def _require_job(rows, counts, name, *, run_id, workflow_sha):
                     f"release job {name!r} is not at the release workflow SHA")
 
 
-def _validate_jobs(document, *, run_id, workflow_sha):
-    rows, counts = _job_rows(document)
-    for name in REQUIRED_JOBS:
-        _require_job(rows, counts, name, run_id=run_id,
-                     workflow_sha=workflow_sha)
-
-
 def _validate_selected_jobs(document, names, *, run_id, workflow_sha):
     rows, counts = _job_rows(document)
     for name in names:
         _require_job(rows, counts, name, run_id=run_id,
                      workflow_sha=workflow_sha)
-
-
-def _pending_environments(reader, run_id):
-    document = _document(reader, PENDING_ROUTE.format(run_id=run_id),
-                         MAX_PENDING_BYTES, "release pending deployments")
-    intake._require(type(document) is list, "invalid pending deployments")
-    names = []
-    for row in document:
-        intake._require(type(row) is dict, "invalid pending deployment record")
-        environment = row.get("environment")
-        intake._require(type(environment) is dict
-                        and type(environment.get("name")) is str
-                        and bool(environment["name"]),
-                        "invalid pending deployment environment")
-        names.append(environment["name"])
-    return names
-
-
-def _require_gate(reader, run_id):
-    names = _pending_environments(reader, run_id)
-    intake._require(names.count(GATE_ENVIRONMENT) == 1,
-                    "release run is not waiting for the Linux tarball approval")
-
-
-def _recheck_release(reader, run_id, state):
-    run = _document(reader, RUN_ROUTE.format(run_id=run_id), MAX_RUN_BYTES,
-                    "release run record")
-    intake._require(type(run) is dict and run.get("id") == run_id
-                    and run.get("run_attempt") == 1
-                    and run.get("head_sha") == state["workflow_sha"],
-                    "release run changed while its inputs were loaded")
-    intake._require(run.get("status") == state["status"]
-                    and run.get("conclusion") is None,
-                    "release run is no longer paused at the approval gate")
-    _require_gate(reader, run_id)
 
 
 def _recheck_inputs_run(reader, run_id, state):
@@ -1000,14 +839,6 @@ def _download_checked(reader, record, name, limit, destination, context, *,
     )
     _remaining_lifetime(actual, name, now, min_lifetime)
     return destination, actual
-
-
-def _download(reader, record, name, limit, destination, context, *, now,
-              min_lifetime):
-    return _download_checked(
-        reader, record, name, limit, destination, context, now=now,
-        min_lifetime=min_lifetime,
-    )[0]
 
 
 _POLICY_CONSTANTS = {
@@ -1403,29 +1234,6 @@ def _release_documents(path, context, approved):
     return binding, binding_sha256, admission
 
 
-def _linux_inputs(reader, records, root, *, binding, admission, run_id,
-                  workflow_sha, now, min_lifetime):
-    """Reconstruct the producer's exact facts and accept them as the verifier would."""
-    context = {"run_id": run_id, "workflow_sha": workflow_sha}
-    artifact = _single_artifact(records, payload.ARTIFACT_NAME, **context)
-    receipt_artifact = _single_artifact(
-        records, transport.RECEIPT_ARTIFACT_NAME, **context,
-    )
-    archive_path = root / LINUX_ARCHIVE
-    receipt_path = root / LINUX_RECEIPT_ARCHIVE
-    _download(reader, artifact, payload.ARTIFACT_NAME,
-              intake.MAX_PAYLOAD_ARCHIVE_BYTES, archive_path, context,
-              now=now, min_lifetime=min_lifetime)
-    _download(reader, receipt_artifact, transport.RECEIPT_ARTIFACT_NAME,
-              transport.MAX_RECEIPT_ZIP_BYTES, receipt_path, context,
-              now=now, min_lifetime=min_lifetime)
-    facts, _, _ = _linux_payload_from_download(
-        archive_path, receipt_path, artifact, binding=binding,
-        admission=admission, run_id=run_id, workflow_sha=workflow_sha,
-    )
-    return archive_path, facts
-
-
 def _linux_payload_from_download(archive_path, receipt_path, artifact, *,
                                  binding, admission, run_id, workflow_sha):
     """Verify one downloaded Linux payload and its receipt against the binding."""
@@ -1514,32 +1322,6 @@ def _download_native_lane(reader, root, kind, label, payload_record,
     )
     _validate_native_receipt(receipt, kind, binding, **context)
     return archive_path, receipt_path, payload_actual, receipt_actual, receipt
-
-
-def _native_inputs(reader, records, root, *, binding, run_id, workflow_sha,
-                   now, min_lifetime):
-    context = {"run_id": run_id, "workflow_sha": workflow_sha}
-    payloads, facts = {}, {}
-    for kind, label in NATIVE_LABELS.items():
-        payload_name = f"intcad-native-package-payload-{label}"
-        receipt_name = f"intcad-desktop-native-{label}"
-        artifact = _single_artifact(records, payload_name, **context)
-        receipt_artifact = _single_artifact(records, receipt_name, **context)
-        archive_path = _download_native_lane(
-            reader, root, kind, label, artifact, receipt_artifact,
-            binding=binding, run_id=run_id, workflow_sha=workflow_sha,
-            now=now, min_lifetime=min_lifetime,
-        )[0]
-        members = intake._read_zip_entries(archive_path, {
-            name: native.MAX_NATIVE_ARCHIVE_BYTES // 2
-            for name in native.BINARY_LAYOUTS[kind]
-        })
-        payloads[kind] = archive_path
-        facts[kind] = {
-            name: {"sha256": intake._sha(content), "bytes": len(content)}
-            for name, content in members.items()
-        }
-    return payloads, facts
 
 
 def _located_artifact(records, name, *, artifact_id, digest=None, run_id,

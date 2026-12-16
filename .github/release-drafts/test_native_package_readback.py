@@ -196,7 +196,7 @@ class NativeInstallerReadbackTests(unittest.TestCase):
                 ("repos/intgral-ai/intcad-client/actions/runs/17/artifacts"
                  "?per_page=100&page=6", 4 * 1024 * 1024),
                 ("repos/intgral-ai/intcad-client/actions/runs/17"
-                 "/pending_deployments", 256 * 1024),
+                 "/attempts/2/jobs?per_page=100", 4 * 1024 * 1024),
                 ("repos/intgral-ai/intcad-client/actions/artifacts/0", 1024)):
             with self.subTest(path=path, limit=limit):
                 with self.assertRaises(workflow.intake.Refused):

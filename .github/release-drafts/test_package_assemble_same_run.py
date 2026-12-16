@@ -761,16 +761,22 @@ class SameRunNativeTests(SameRunAssemblyFixture):
         """Run the DMG lane's stage phase with explicitly simulated tools."""
         work = artifacts.root / "lane-dmg"
         work.mkdir()
+        inputs = work / "lane-inputs"
+        inputs.mkdir()
+        prepared = work / "dmg"
+        prepared.mkdir()
         binding = json.dumps(self.binding).encode()
-        with ZipFile(work / "admission.zip", "w") as archive_file:
+        with ZipFile(inputs / "admission.zip", "w") as archive_file:
             archive_file.writestr("binding.json", binding)
             archive_file.writestr("admission.json", b"{}")
-        shutil.copyfile(artifacts.archive, work / "approval.zip")
-        shutil.copyfile(lane.payload, work / "payload.zip")
+        shutil.copyfile(artifacts.approval, prepared / "approval.json")
+        shutil.copytree(artifacts.stage, prepared / "stage")
+        shutil.copytree(artifacts.kit, prepared / "kit")
+        shutil.copyfile(lane.payload, inputs / "native-payload-dmg.zip")
         output = artifacts.root / "lane-outputs"
         output.touch()
         env = {
-            "ADMISSION_SHA256": sha((work / "admission.zip").read_bytes()),
+            "ADMISSION_SHA256": sha((inputs / "admission.zip").read_bytes()),
             "RELEASE_BINDING_SHA256": sha(binding),
             "NATIVE_APPROVAL_SHA256": artifacts.approval_sha256,
             "PAYLOAD_SHA256": sha(lane.payload.read_bytes()),

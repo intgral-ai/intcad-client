@@ -2261,6 +2261,71 @@ class DmgNativePrepareTests(PackageInputsWorkflowFixture):
                                   self.native_context)
         self.assertEqual(self.read_output(stage_env), {})
 
+    def test_dmg_stage_refuses_retired_flat_admission_and_payload_fallback(self):
+        env = self.prepare_environment()
+        work, env, _ = self.run_prepare(env)
+        approval_sha = self.read_output(env)["approval_sha256"]
+        # Move the prepared inputs to the retired flat locations. The new
+        # layout must be the only accepted one.
+        shutil.move(work / "lane-inputs/admission.zip", work / "admission.zip")
+        shutil.move(work / "lane-inputs/native-payload-dmg.zip",
+                    work / "payload.zip")
+        stage_env = self.stage_environment(approval_sha)
+        with patch.object(native_readback, "_run_dmg_tool",
+                          side_effect=AssertionError("Apple tool ran")):
+            with self.assertRaisesRegex(
+                    intake.Refused, "admission|payload|missing"):
+                native_workflow.stage("dmg", stage_env, work,
+                                      self.native_context)
+        self.assertEqual(self.read_output(stage_env), {})
+
+    def test_dmg_stage_refuses_missing_new_layout_files(self):
+        for relative in (
+                "dmg/approval.json",
+                "lane-inputs/admission.zip",
+                "lane-inputs/native-payload-dmg.zip"):
+            with self.subTest(missing=relative):
+                env = self.prepare_environment()
+                work, env, _ = self.run_prepare(env)
+                approval_sha = self.read_output(env)["approval_sha256"]
+                (work / relative).unlink()
+                stage_env = self.stage_environment(approval_sha)
+                with patch.object(native_readback, "_run_dmg_tool",
+                                  side_effect=AssertionError("Apple tool ran")):
+                    with self.assertRaisesRegex(
+                            intake.Refused, "missing|approval|admission|payload"):
+                        native_workflow.stage("dmg", stage_env, work,
+                                              self.native_context)
+                self.assertEqual(self.read_output(stage_env), {})
+
+    def test_dmg_prepare_main_removes_token_before_tool_lock_and_export(self):
+        env = self.prepare_environment()
+        reader = FakeReader(self.routes())
+        seen = []
+        real_load = tools.load_tool_lock
+        real_export = package_inputs.export_candidate
+
+        def observed(label, call):
+            def wrapper(*args, **kwargs):
+                seen.append((label, "NATIVE_ARTIFACT_TOKEN" in os.environ))
+                return call(*args, **kwargs)
+            return wrapper
+
+        with patch.object(sys, "argv",
+                          ["native_package_workflow.py", "dmg", "prepare"]), \
+                patch.dict(os.environ, env, clear=True), \
+                patch.object(native_workflow, "Reader", return_value=reader), \
+                patch.object(tools, "load_tool_lock",
+                             side_effect=observed("tool lock", real_load)), \
+                patch.object(package_inputs, "export_candidate",
+                             side_effect=observed("candidate", real_export)), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(native_workflow.main(), 0)
+            self.assertNotIn("NATIVE_ARTIFACT_TOKEN", os.environ)
+        self.assertTrue(seen)
+        self.assertIn("candidate", {label for label, _ in seen})
+        self.assertEqual({missing for _, missing in seen}, {False})
+
     def test_dmg_prepare_refuses_a_disabled_policy(self):
         disabled = self.write_policy(enabled=False)
         env = self.prepare_environment(policy=disabled)

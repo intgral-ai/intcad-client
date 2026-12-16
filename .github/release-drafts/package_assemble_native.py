@@ -204,29 +204,25 @@ def assemble_native(kind, release, agent, tools, work, *, source, opener=None,
                     image=None, local_reference=False):
     """Write one native lane's approval archive, staged tree, kit and evidence.
 
-    Called by ``package_assemble.assemble`` for ``msi`` and ``dmg``, with its
-    arguments. ``release``/``agent`` are either the waiting-run
-    ``ReleaseInputs``/``AgentBuild`` pair or, for the same-run MSI lane, the
-    verified ``NativeInputs``/``AgentInputs`` pair. The same-run DMG lane is
-    explicitly split: stage on Linux with ``stage_dmg`` and finalize on macOS
-    with ``assemble_dmg`` after verifying the measured stage manifest.
+    Called by ``package_assemble.assemble`` for ``msi``, with its arguments.
+    ``release``/``agent`` are the verified same-run ``NativeInputs`` /
+    ``AgentInputs`` pair. The same-run DMG lane is explicitly split: stage on
+    Linux with ``stage_dmg`` and finalize on macOS with ``assemble_dmg`` after
+    verifying the measured stage manifest.
     """
     intake._require(kind in KINDS, f"unknown native package kind {kind!r}")
     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
-    same_run = base._arguments(release, agent, work, source)
+    base._arguments(release, agent, work, source)
     context = base._context(release)
     base._require_selected_lane(context, kind)
-    if same_run:
-        intake._require(type(local_reference) is bool,
-                        "local_reference must be True or False")
-        intake._require(
-            local_reference is False,
-            "local_reference is not allowed on the same-run release path")
-        intake._require(kind != "dmg",
-                        "same-run DMG assembly is split: stage_dmg on the "
-                        "Linux control host and assemble_dmg on macOS")
-    else:
-        base._linux_facts(release, context)
+    intake._require(type(local_reference) is bool,
+                    "local_reference must be True or False")
+    intake._require(
+        local_reference is False,
+        "local_reference is not allowed on the same-run release path")
+    intake._require(kind != "dmg",
+                    "same-run DMG assembly is split: stage_dmg on the "
+                    "Linux control host and assemble_dmg on macOS")
     binding = context.binding
     version = binding["version"]
     intake._require(intake._matches(STABLE, version),
@@ -351,9 +347,7 @@ def _finish_native(kind, root, context, binding, agent_build, rows, tools,
 def _prepare_dmg(lane, agent, tools, work, source):
     """Validate the split same-run DMG inputs without acquiring any Apple kit."""
     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
-    same_run = base._arguments(lane, agent, work, source)
-    intake._require(same_run,
-                    "DMG stage assembly needs the verified DMG lane and agent inputs")
+    base._arguments(lane, agent, work, source)
     context = base._context(lane)
     base._require_selected_lane(context, "dmg")
     binding = context.binding
@@ -562,34 +556,23 @@ def _vc_runtime(by_path, tools, candidate):
 
 def _payload(kind, release):
     """Return the native payload archive, its measured digest and binary pins."""
-    if type(release) is package_inputs.NativeInputs:
-        intake._require(release.kind == kind,
-                        "native payload lane does not match the requested package")
-        path, pins = release.payload, release.facts
-        intake._require(
-            isinstance(path, Path) and path.is_absolute()
-            and type(pins) is dict
-            and set(pins) == set(native.BINARY_LAYOUTS[kind])
-            and all(type(pin) is dict and set(pin) == {"sha256", "bytes"}
-                    and intake._matches(intake.SHA, pin["sha256"])
-                    and type(pin["bytes"]) is int and pin["bytes"] > 0
-                    for pin in pins.values()),
-            f"release has no verified native payload for {kind}")
-        base._verify_artifact_file(path, release.payload_artifact,
-                                   "native payload")
-        return path, release.payload_artifact.digest, pins
-    payloads, facts = release.native_payloads, release.native_facts
-    path = payloads.get(kind) if type(payloads) is dict else None
-    pins = facts.get(kind) if type(facts) is dict else None
-    intake._require(isinstance(path, Path) and type(pins) is dict
-                    and set(pins) == set(native.BINARY_LAYOUTS[kind])
-                    and all(type(pin) is dict and set(pin) == {"sha256", "bytes"}
-                            for pin in pins.values()),
-                    f"release has no verified native payload for {kind}")
-    try:
-        return path, intake._hash_path(path)[1], pins
-    except (OSError, Refused):
-        raise Refused(f"native payload for {kind} is unreadable") from None
+    intake._require(type(release) is package_inputs.NativeInputs,
+                    "invalid release inputs")
+    intake._require(release.kind == kind,
+                    "native payload lane does not match the requested package")
+    path, pins = release.payload, release.facts
+    intake._require(
+        isinstance(path, Path) and path.is_absolute()
+        and type(pins) is dict
+        and set(pins) == set(native.BINARY_LAYOUTS[kind])
+        and all(type(pin) is dict and set(pin) == {"sha256", "bytes"}
+                and intake._matches(intake.SHA, pin["sha256"])
+                and type(pin["bytes"]) is int and pin["bytes"] > 0
+                for pin in pins.values()),
+        f"release has no verified native payload for {kind}")
+    base._verify_artifact_file(path, release.payload_artifact,
+                               "native payload")
+    return path, release.payload_artifact.digest, pins
 
 
 class _Plan:

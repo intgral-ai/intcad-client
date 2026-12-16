@@ -79,6 +79,39 @@ class RepositoryTests(unittest.TestCase):
                          "release runs build cold; list a non-release exception in CACHE_JOBS")
         self.assertEqual(rules.CACHE_JOBS, frozenset(), "an exception must not name a release job")
 
+    def test_release_build_and_caller_declare_no_environment(self):
+        declared = rules.environment_jobs(self.docs)
+        for workflow in ("workflows/desktop-build.yml",
+                         "workflows/desktop-release.yml"):
+            with self.subTest(workflow=workflow):
+                self.assertEqual(
+                    {job for name, job in declared if name == workflow}, set())
+        self.assertEqual(
+            {name for name, _ in declared} - {
+                "workflows/verify-release-secrets.yml",
+                "workflows/release-publish.yml",
+            }, set())
+
+    def test_no_workflow_mentions_the_retired_approval_gate(self):
+        self.assertEqual(rules.retired_approval_mentions(self.texts), set())
+
+    def test_signing_allowlist_is_exactly_the_two_design_pairs(self):
+        self.assertEqual(rules.SIGNING_JOBS, frozenset({
+            (VERIFY, "verify"),
+            ("workflows/release-publish.yml", "publish"),
+        }))
+        self.assertLessEqual(rules.signing_jobs(self.docs), rules.SIGNING_JOBS)
+
+    def test_desktop_build_reads_no_secret_except_the_admitted_platform_credential(self):
+        reads = rules.secret_reads(self.docs)
+        build = "workflows/desktop-build.yml"
+        self.assertEqual({job for name, job in reads if name == build},
+                         {"release_admission"})
+        self.assertEqual(reads[build, "release_admission"],
+                         {"secrets.PLATFORM_EVIDENCE_TOKEN"})
+        self.assertNotIn("secrets[", self.texts[build])
+        self.assertNotIn("secrets[", self.texts["workflows/desktop-release.yml"])
+
 
 class SigningRuleTests(unittest.TestCase):
     def assert_refused(self, texts):
@@ -175,6 +208,38 @@ class SigningRuleTests(unittest.TestCase):
     def test_unlisted_signing_job_is_reported_not_hidden(self):
         found = signing({PROBE: workflow(job("runs-on: x\nenvironment: release-signing"))})
         self.assertFalse(found <= rules.SIGNING_JOBS)
+
+    def test_environment_jobs_are_read_for_every_job(self):
+        text = workflow(
+            job("runs-on: x\nenvironment: build-env", name="first"),
+            job("runs-on: x\nsteps:\n  - run: true", name="second"))
+        self.assertEqual(rules.environment_jobs(rules.load({PROBE: text})),
+                         {(PROBE, "first")})
+
+    def test_retired_approval_mentions_are_found_in_workflow_text(self):
+        for text in (
+            workflow(job("runs-on: x\nenvironment: intcad-linux-tarball-approval")),
+            workflow(job("runs-on: x\nenv:\n  PIN: INTCAD_MSI_ENVIRONMENT_PIN")),
+            workflow(job("runs-on: x\nsteps:\n  - run: echo INTCAD_RELEASE_ACCEPTANCE_PIN")),
+            "# intcad-linux-tarball-approval\n" + workflow(job("runs-on: x")),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(rules.retired_approval_mentions({PROBE: text}),
+                                 {PROBE})
+
+    def test_secret_reads_are_found_in_env_and_step_values(self):
+        text = workflow(job(
+            "runs-on: x\n"
+            "env:\n"
+            "  TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}\n"
+            "steps:\n"
+            "  - run: true\n"
+            "    env:\n"
+            "      OTHER: ${{ secrets[env.NAME] }}"))
+        self.assertEqual(rules.secret_reads(rules.load({PROBE: text})),
+                         {(PROBE, "other"): {
+                             "secrets.PLATFORM_EVIDENCE_TOKEN",
+                             "secrets[env.NAME]"}})
 
 
 class CacheRuleTests(unittest.TestCase):

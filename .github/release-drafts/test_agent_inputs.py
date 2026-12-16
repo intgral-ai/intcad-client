@@ -783,15 +783,6 @@ class CandidateContextTests(AgentFixture):
                                     "differs from the admitted"):
             package_inputs.read_candidate(destination, linux.shared)
 
-    def test_waiting_release_old_path_remains_unchanged(self):
-        self.run["status"] = "waiting"
-        release = self.load()
-        self.assertIsInstance(release, package_inputs.ReleaseInputs)
-        self.assertEqual(release.run_id, RUN_ID)
-        self.assertEqual(release.workflow_sha, self.head_sha)
-        destination = self.next_path("release-export")
-        candidate = self.export_read(release, destination)
-        self.assertEqual(candidate.tree, release.binding["sourceTree"])
 
 
 if __name__ == "__main__":

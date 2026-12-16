@@ -347,18 +347,6 @@ class ProtectedBuildGateTests(unittest.TestCase):
     def setUp(self):
         self.text, self.top, self.jobs = split_workflow(BUILD)
 
-    def test_only_release_readiness_waits_for_all_eight_packages(self):
-        formats = {"windows_msi", "macos_dmg", "linux_deb", "linux_rpm",
-                   "linux_appimage", "linux_tar", "linux_arch", "linux_flatpak"}
-        gate = self.jobs["release_readiness"]
-        self.assertEqual(set(needs(gate)), formats | {"linux_tar_policy", "release_admission"})
-        self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", gate)
-        self.assertIn("INTCAD_RELEASE_ACCEPTANCE_PIN", gate)
-        self.assertIn("active_release_aggregate.py", gate)
-        self.assertNotIn("upload-artifact", gate)
-        for name in formats:
-            self.assertFalse(set(needs(self.jobs[name])) & formats)
-
     MSI_GATE = (
         "needs.linux_tar_policy.result == 'success'",
         "needs.linux_tar_policy.outputs.enabled == 'true'",
@@ -523,7 +511,7 @@ class ProtectedBuildGateTests(unittest.TestCase):
             self.assertNotIn("github.token", step_block(job, step_id))
         self.assertEqual(job.count("github.token"), 2)
 
-    def test_only_release_readiness_keeps_environment_and_secret_index(self):
+    def test_no_job_declares_environment_or_uses_a_secret_index(self):
         import release_workflow_rules as rules
 
         doc = rules.load({
@@ -533,15 +521,23 @@ class ProtectedBuildGateTests(unittest.TestCase):
             job for job in rules.job_names(doc)
             if doc.get(("jobs", job, "environment")) is not None
         ]
-        self.assertEqual(with_environment, ["release_readiness"])
+        self.assertEqual(with_environment, [])
+        self.assertEqual(BUILD.read_text(encoding="utf-8").count("secrets["), 0)
         for job, body in self.jobs.items():
             with self.subTest(job=job):
-                if job == "release_readiness":
-                    self.assertIn("secrets[", body)
+                self.assertNotIn("secrets[", body)
+                if job == "release_admission":
+                    self.assertIn(
+                        "PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}",
+                        body)
+                    self.assertEqual(body.count("secrets."), 1)
                 else:
-                    self.assertNotIn("secrets[", body)
-        self.assertEqual(
-            BUILD.read_text(encoding="utf-8").count("secrets["), 1)
+                    self.assertNotIn("secrets.", body)
+        for retired in ("intcad-linux-tarball-approval",
+                        "INTCAD_RELEASE_ACCEPTANCE_PIN",
+                        "_ENVIRONMENT_PIN", "release_readiness"):
+            with self.subTest(retired=retired):
+                self.assertNotIn(retired, BUILD.read_text(encoding="utf-8"))
 
     def test_native_installer_jobs_only_wait_for_their_own_build(self):
         for name, build, kind, dependencies in (

@@ -3320,33 +3320,3 @@ jobs:
           PACKAGE_SHA256: ${{ steps.stage.outputs.sha256 }}
           PACKAGE_BYTES: ${{ steps.stage.outputs.bytes }}
         run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/native_package_workflow.py dmg readback
-
-  release_readiness:
-    name: Verify the eight accepted packages before manual promotion
-    needs: [linux_tar_policy, release_admission, windows_msi, macos_dmg, linux_deb, linux_rpm, linux_appimage, linux_tar, linux_arch, linux_flatpak]
-    # Inspect all format results, including failures and skips, only on the
-    # approved packaging path. This never signs, promotes or publishes bytes.
-    if: >-
-      !cancelled() &&
-      needs.linux_tar_policy.result == 'success' &&
-      needs.linux_tar_policy.outputs.enabled == 'true' &&
-      needs.release_admission.result == 'success' &&
-      needs.release_admission.outputs.approved == 'true'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 45
-    environment:
-      name: intcad-linux-tarball-approval
-    permissions:
-      contents: read
-      actions: read
-    env:
-      ACCEPTANCE_PIN_NAME: INTCAD_RELEASE_ACCEPTANCE_PIN
-    steps:
-      - *control
-      - name: Read back independently accepted package bytes
-        env:
-          INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
-          RELEASE_NEEDS: ${{ toJSON(needs) }}
-          AGGREGATE_ARTIFACT_TOKEN: ${{ github.token }}
-          AGGREGATE_ACCEPTANCE_PIN: ${{ secrets[env.ACCEPTANCE_PIN_NAME] }}
-        run: python3 -B control/.github/release-drafts/active_release_aggregate.py

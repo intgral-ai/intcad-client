@@ -26,6 +26,12 @@ The rules (design W, sections 3 and 4):
   ``workflow_call`` trigger.
 - ``cache_jobs``: the jobs that restore or save through a GitHub Actions
   cache: ``actions/cache``, ``rust-cache``, or a ``setup-*`` action's cache.
+- ``environment_jobs``: every job that declares an environment (one literal
+  name); no build or release caller job may declare one.
+- ``retired_approval_mentions``: workflows whose text mentions the retired
+  approval environment, an owner environment pin or the acceptance pin.
+- ``secret_reads``: the secret expressions each job reads (``secrets.NAME``
+  or ``secrets[...]``), so the sole admitted credential can be pinned.
 """
 
 from dataclasses import dataclass, field, replace
@@ -65,6 +71,11 @@ _CACHE = re.compile(r"(?:actions/cache|swatinem/rust-cache)(?:[/@]|$)", re.IGNOR
 _SETUP = re.compile(r"[A-Za-z0-9_.-]+/setup-([A-Za-z0-9_-]+)(?:[/@]|$)", re.IGNORECASE)
 _SIGNING_FILE = re.compile(
     r"(?:^|/)\.github/workflows/(verify-release-secrets|release-publish)\.ya?ml(?:@|$)")
+# Retired with the waiting-run approval environment (T8d).
+RETIRED_APPROVAL = re.compile(
+    r"intcad-linux-tarball-approval|INTCAD_RELEASE_ACCEPTANCE_PIN"
+    r"|[A-Za-z0-9_]*_ENVIRONMENT_PIN\b")
+_SECRET_READ = re.compile(r"secrets\.[A-Za-z_][A-Za-z0-9_]*|secrets\[[^\]]+\]")
 
 
 class Refused(ValueError):
@@ -427,6 +438,35 @@ def signing_jobs(docs):
                 if node.path[0] == "on" and ("workflow_call" in node.path
                                              or "workflow_call" in node.text):
                     doc.refuse(node, "a signing workflow can be called")
+    return found
+
+
+def environment_jobs(docs):
+    """Return the (workflow, job) pairs that declare a literal environment."""
+    found = set()
+    for name, doc in docs.items():
+        for job in job_names(doc):
+            if _environment(doc, job) is not None:
+                found.add((name, job))
+    return found
+
+
+def retired_approval_mentions(texts):
+    """Return workflows whose text mentions a retired approval environment or pin."""
+    return {name for name, text in texts.items()
+            if RETIRED_APPROVAL.search(text) is not None}
+
+
+def secret_reads(docs):
+    """Map each (workflow, job) that reads a secret to its secret expressions."""
+    found = {}
+    for name, doc in docs.items():
+        for node in doc.nodes:
+            if node.path[0] != "jobs" or len(node.path) < 3:
+                continue
+            expressions = set(_SECRET_READ.findall(node.text))
+            if expressions:
+                found.setdefault((name, node.path[1]), set()).update(expressions)
     return found
 
 

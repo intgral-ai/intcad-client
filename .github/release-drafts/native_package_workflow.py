@@ -29,6 +29,7 @@ EMPTY_SHA256 = intake._sha(b"")
 # approved bundle ad hoc before it (native_package_readback.seal_app_bundle).
 DMG_KIT = {"hdiutil", "codesign"}
 INPUT_PINS_ENV = "NATIVE_INPUT_PINS"
+TOKEN_ENV = "NATIVE_ARTIFACT_TOKEN"
 # package_inputs MAX_RUN_BYTES/MAX_JOBS_BYTES/MAX_ARTIFACT_PAGE_BYTES.
 _RUN_BYTES = 1024 * 1024
 _JOBS_BYTES = 4 * 1024 * 1024
@@ -182,10 +183,22 @@ def extract_materials(path, approval_digest, binding, kind, stage, kit):
     return approval
 
 
-def _prepare_msi(env, work, context, *, now=None):
+def _take_token(env, token=None):
+    """Take the read token out of the process environment before any subprocess."""
+    if token is None:
+        token = env.get(TOKEN_ENV)
+    if type(env) is dict and env is not os.environ:
+        env.pop(TOKEN_ENV, None)
+    os.environ.pop(TOKEN_ENV, None)
+    return token
+
+
+def _prepare_msi(env, work, context, *, now=None, token=None):
     import package_inputs
     import package_inputs_workflow as inputs_workflow
     import package_tools
+
+    token = _take_token(env, token)
 
     policy_path = Path(intake._environment_text(
         env, "INTCAD_LINUX_TAR_POLICY")).resolve()
@@ -224,8 +237,7 @@ def _prepare_msi(env, work, context, *, now=None):
         and payload["name"] == payload_name,
         "MSI inputs pins payload differs from the windows job outputs")
     work.mkdir(mode=0o700)
-    reader = Reader(env["NATIVE_ARTIFACT_TOKEN"],
-                    listing_run_id=context["run_id"])
+    reader = Reader(token, listing_run_id=context["run_id"])
     sampled, min_lifetime = package_inputs._sampled_time(
         now, package_inputs.MIN_LIFETIME)
     outer = work / "inputs-upload.zip"
@@ -295,7 +307,7 @@ def _require_pin(pin, *, name, artifact_id, digest, label):
                     f"DMG inputs pins {label} differs from upstream outputs")
 
 
-def _prepare_dmg(env, work, context, *, now=None, image=None):
+def _prepare_dmg(env, work, context, *, now=None, image=None, token=None):
     import agent_inputs
     import package_assemble
     import package_assemble_native
@@ -303,6 +315,7 @@ def _prepare_dmg(env, work, context, *, now=None, image=None):
     import package_inputs_workflow as inputs_workflow
     import package_tools
 
+    token = _take_token(env, token)
     control = _control_directory(env)
     relative = ".github/release-drafts/package_tools.lock.json"
     tools_lock = package_tools.load_tool_lock(
@@ -370,8 +383,7 @@ def _prepare_dmg(env, work, context, *, now=None, image=None):
         intake._require(intake._matches(intake.SHA, digest),
                         f"invalid DMG inputs pins {label} digest")
     work.mkdir(mode=0o700)
-    reader = Reader(env["NATIVE_ARTIFACT_TOKEN"],
-                    listing_run_id=context["run_id"])
+    reader = Reader(token, listing_run_id=context["run_id"])
     sampled, min_lifetime = package_inputs._sampled_time(
         now, package_inputs.MIN_LIFETIME)
     outer = work / "inputs-upload.zip"
@@ -420,10 +432,12 @@ def _prepare_dmg(env, work, context, *, now=None, image=None):
         env, {"approval_sha256": assembled.approval_sha256})
 
 
-def prepare(kind, env, work, context, *, now=None, image=None):
+def prepare(kind, env, work, context, *, now=None, image=None, token=None):
+    token = _take_token(env, token)
     if kind == "msi":
-        return _prepare_msi(env, work, context, now=now)
-    return _prepare_dmg(env, work, context, now=now, image=image)
+        return _prepare_msi(env, work, context, now=now, token=token)
+    return _prepare_dmg(env, work, context, now=now, image=image,
+                        token=token)
 
 
 def _finish_dmg_stage(env, work, binding, approval, root, kit, approval_sha):
@@ -455,8 +469,7 @@ def _finish_dmg_stage(env, work, binding, approval, root, kit, approval_sha):
 
 def _stage_prepared_dmg(env, work, context):
     archive = work / "lane-inputs" / "admission.zip"
-    if not archive.is_file():
-        archive = work / "admission.zip"
+    intake._require(archive.is_file(), "staged admission archive is missing")
     with _regular(archive) as disk:
         _, actual = _measure(disk, byte_limit=ZIP_LIMIT)
     intake._require(actual == env["ADMISSION_SHA256"],
@@ -474,8 +487,14 @@ def _stage_prepared_dmg(env, work, context):
         "native binding is not for this attempt")
     root = work / "dmg" / "stage"
     kit = work / "dmg" / "kit"
+    approval_path = work / "dmg" / "approval.json"
+    intake._require(approval_path.is_file(), "staged DMG approval is missing")
+    intake._require(root.is_dir() and not root.is_symlink(),
+                    "staged DMG tree is missing")
+    intake._require(kit.is_dir() and not kit.is_symlink(),
+                    "staged DMG kit is missing")
     raw_approval = intake._read_regular(
-        work / "dmg" / "approval.json", 16 * 1024 * 1024, "native approval")
+        approval_path, 16 * 1024 * 1024, "native approval")
     intake._require(
         intake._sha(raw_approval) == env["NATIVE_APPROVAL_SHA256"],
         "native approval digest mismatch")
@@ -491,8 +510,7 @@ def _stage_prepared_dmg(env, work, context):
     native.verify_installer_tree(root, approval["files"])
     native.verify_installer_tree(kit, approval["kit"])
     payload = work / "lane-inputs" / "native-payload-dmg.zip"
-    if not payload.is_file():
-        payload = work / "payload.zip"
+    intake._require(payload.is_file(), "staged native payload archive is missing")
     with _regular(payload) as disk:
         _, payload_digest = _measure(disk, byte_limit=ZIP_LIMIT)
     intake._require(payload_digest == env["PAYLOAD_SHA256"],
@@ -516,7 +534,7 @@ def _stage_prepared_dmg(env, work, context):
 
 
 def stage(kind, env, work, context):
-    if kind == "dmg" and (work / "dmg" / "approval.json").is_file():
+    if kind == "dmg":
         return _stage_prepared_dmg(env, work, context)
     archive = work / "admission.zip"
     with _regular(archive) as disk:
@@ -540,10 +558,6 @@ def stage(kind, env, work, context):
     # The staged desktop program must carry this release's build-info record.
     native.check_build_info(kind, root, native.release_build_info(
         binding, env.get("RELEASE_SOURCE_DATE_EPOCH")))
-    if kind == "dmg":
-        _finish_dmg_stage(env, work, binding, approval, root, kit,
-                          env["NATIVE_APPROVAL_SHA256"])
-        return
     name = f"intcad-{binding['version']}-{LANES[kind][1]}.{kind}"
     package = work / name
     native.produce_msi(root, approval["files"], approval["fileIds"],
@@ -554,27 +568,34 @@ def stage(kind, env, work, context):
                                "sha256": digest})
 
 
-def readback(kind, env, work, context):
+def readback(kind, env, work, context, *, token=None):
+    token = _take_token(env, token)
     path = work / "readback.zip"
-    download(Reader(env["NATIVE_ARTIFACT_TOKEN"]), int(env["PACKAGE_ID"]),
+    download(Reader(token), int(env["PACKAGE_ID"]),
              f"intcad-private-{kind}", env["PACKAGE_ARCHIVE_SHA256"], path, same_run=context)
     with _regular(path) as stream:
         intake.check_zip_members(stream, {env["PACKAGE_NAME"]: (env["PACKAGE_SHA256"], int(env["PACKAGE_BYTES"]))})
     intake._write_output(env, {"verified": "true"})
 
 
-def main():
+def main(argv=None, environ=None):
+    source = os.environ if environ is None else environ
+    env = dict(source)
+    token = _take_token(env, None)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kind", choices=LANES)
     parser.add_argument("phase", choices=("prepare", "stage", "readback"))
-    args = parser.parse_args()
-    env = os.environ
+    args = parser.parse_args(argv)
     try:
         intake._load_policy(env, require_enabled=True)
         context = intake._current_context(env)
         work = Path(env["RUNNER_TEMP"]) / f"intcad-native-{args.kind}"
         intake._require(work.is_absolute(), "invalid native temporary directory")
-        {"prepare": prepare, "stage": stage, "readback": readback}[args.phase](args.kind, env, work, context)
+        if args.phase == "stage":
+            stage(args.kind, env, work, context)
+        else:
+            {"prepare": prepare, "readback": readback}[args.phase](
+                args.kind, env, work, context, token=token)
     except Exception:
         print("Native package step refused. Check the approved inputs and fixed artifact identities.", file=sys.stderr)
         return 1

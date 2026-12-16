@@ -782,7 +782,7 @@ class PolicyTests(ConsumerFixture):
             "schema 1 environment": {
                 "schemaVersion": 1, "kind": consumer.POLICY_KIND,
                 "enabled": True,
-                "environment": "intcad-linux-tarball-approval",
+                "environment": "old-approved-environment",
             },
             "schema bool": {
                 "schemaVersion": True, "kind": consumer.POLICY_KIND,
