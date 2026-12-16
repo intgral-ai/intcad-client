@@ -9,6 +9,7 @@ import { TechnicalDetails, useActorName } from './ErrorNotice';
 type Words = TicketsState['strings'];
 type Goal = WorkItemsGoalProgress;
 type Request = WorkItemsInbox['requests'][number];
+type Turn = WorkItemsInbox['assistantTurn'];
 
 function counts(goal: Goal) {
   const confirmed = goal.requirements.filter(row => row.confirmed === true);
@@ -38,14 +39,14 @@ export function goalReviewSecond(goal: Goal, words: Words) {
     ? { kind: 'review' as const, action: words.workItemsGoalReviewWork } : undefined;
 }
 
-export function goalNextStep(goal: Goal, request: Request | undefined, words: Words, stalled?: boolean): NextStep {
-  const next = describeGoal(goal, request, words, stalled);
+export function goalNextStep(goal: Goal, request: Request | undefined, words: Words, stalled?: boolean, turn?: Turn): NextStep {
+  const next = describeGoal(goal, request, words, stalled, turn);
   // A stopped hand-off keeps the gate's review beside it as the one secondary action.
   const second = next.kind === 'openAssistant' ? goalReviewSecond(goal, words) : next.second;
   return { ...next, ...(second ? { second } : {}), ...(goal.scanLayout ? { verifying: true } : {}) };
 }
 
-function describeGoal(goal: Goal, request: Request | undefined, words: Words, stalled?: boolean): NextStep {
+function describeGoal(goal: Goal, request: Request | undefined, words: Words, stalled?: boolean, turn?: Turn): NextStep {
   if (goal.legacy) return { kind: 'new', group: 'active', state: words.workItemsGoalLegacy, action: words.workItemsGoalNew, step: 0 };
   if (request?.kind === 'setTarget' && !goal.readOnly) {
     if (!goal.targetChoices?.length) {
@@ -79,14 +80,29 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words, st
   if (!goal.session && goal.designPath && !goal.readOnly && outcome !== 'closed') {
     return { kind: 'openAssistant', group: 'active', state: words.workItemsGoalStopped, action: words.workItemsHandoffOpen, step: 3 };
   }
+  const step = !integrated ? 1 : goal.requirements.length ? 2 : 0;
+  // The inbox carries the chat's own turn, the one its header shows, and `session` is set only
+  // when this goal is bound to this window's conversation: together they are the goal's turn. A
+  // running turn is working and never ready for review, even when earlier work or a waiver would
+  // open the gate; an approval prompt waits for the person, so it is not work either. The gate's
+  // review stays the one secondary action, and a bound conversation at rest with nothing to
+  // review says it stopped.
+  if (goal.session && (turn === 'running' || turn === 'waitingForPerson')) {
+    const review = goalReviewSecond(goal, words);
+    const state = turn === 'waitingForPerson' ? words.workItemsGoalWaiting
+      : goal.assistantAvailable === false ? words.workItemsHandoffBound : words.workItemsGoalWorking;
+    return { kind: 'progress', group: 'active', state,
+      action: words.workItemsGoalProgress, step, secondary: true, ...(review ? { second: review } : {}) };
+  }
   if (canOpenAcceptance(goal)) {
     return { kind: 'review', group: 'active', state: words.workItemsGoalReviewReady, action: words.workItemsGoalReviewWork, step: 3 };
   }
-  const step = !integrated ? 1 : goal.requirements.length ? 2 : 0;
-  return goal.session
-    ? { kind: 'progress', group: 'active', state: goal.assistantAvailable === false ? words.workItemsHandoffBound : words.workItemsGoalWorking,
-      action: words.workItemsGoalProgress, step, secondary: true }
-    : { ...stopped, state: words.workItemsGoalStopped, step };
+  // Nothing to review and no running turn: the bound goal says it stopped and keeps the existing
+  // progress action, rather than offering the hand-off again or claiming to be working.
+  if (goal.session) {
+    return { kind: 'progress', group: 'active', state: words.workItemsGoalStopped, action: words.workItemsGoalProgress, step };
+  }
+  return { ...stopped, state: words.workItemsGoalStopped, step };
 }
 
 export function goalRequest(inbox: WorkItemsInbox, goal: Goal) {
@@ -112,7 +128,7 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
 }) {
   const cards = inbox.goals.map(goal => {
     const stalled = !!inbox.continuationStalled && goal.session != null;
-    return { goal, stalled, next: goalNextStep(goal, goalRequest(inbox, goal), words, stalled) };
+    return { goal, stalled, next: goalNextStep(goal, goalRequest(inbox, goal), words, stalled, inbox.assistantTurn) };
   });
   const active = cards.filter(({ next }) => next.group !== 'completed')
     .sort((a, b) => Number(b.next.group === 'pending') - Number(a.next.group === 'pending'));
@@ -176,11 +192,11 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
   </div>;
 }
 
-export function WorkItemsGoalFlow({ goal, request, words, language, nextAction, stalled }: {
-  goal: Goal; request?: Request; words: Words; language: string; nextAction?: ReactNode; stalled?: boolean;
+export function WorkItemsGoalFlow({ goal, request, words, language, nextAction, stalled, turn }: {
+  goal: Goal; request?: Request; words: Words; language: string; nextAction?: ReactNode; stalled?: boolean; turn?: Turn;
 }) {
   const actorName = useActorName();
-  const next = goalNextStep(goal, request, words, stalled);
+  const next = goalNextStep(goal, request, words, stalled, turn);
   const verdict = {
     pending: words.workItemsGoalCheckPending, pass: words.workItemsGoalCheckPass, miss: words.workItemsGoalCheckMiss,
     waived: words.workItemsGoalCheckWaived, uncovered: words.workItemsGoalCheckUncovered, unknown: words.workItemsGoalCheckUnknown,

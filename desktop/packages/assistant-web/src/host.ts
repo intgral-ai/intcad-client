@@ -522,7 +522,7 @@ export type TicketStringKey =
   | 'workItemsManualUpdate' | 'workItemsManualSaved' | 'workItemsManualResume' | 'workItemsManualAbandon'
   | 'workItemsManualHandBack' | 'workItemsAcceptDestinationChanged' | 'workItemsAcceptAskAssistant'
   | 'workItemsGoalCompleted' | 'workItemsGoalHere' | 'workItemsGoalLegacy' | 'workItemsGoalStopped'
-  | 'workItemsGoalContinue' | 'workItemsGoalContinueMissed' | 'workItemsGoalContinueUnavailable' | 'workItemsGoalWorking' | 'workItemsGoalProgress' | 'workItemsGoalConfirmRequirements'
+  | 'workItemsGoalContinue' | 'workItemsGoalContinueMissed' | 'workItemsGoalContinueUnavailable' | 'workItemsGoalWorking' | 'workItemsGoalWaiting' | 'workItemsGoalProgress' | 'workItemsGoalConfirmRequirements'
   | 'workItemsGoalDecide' | 'workItemsGoalReviewWork' | 'workItemsGoalViewResult' | 'workItemsGoalDelivered'
   | 'workItemsOpenStale'
   | 'workItemsAcceptReview' | 'workItemsAcceptReviewBlocked' | 'workItemsAcceptDeliver' | 'workItemsAcceptLater' | 'workItemsAcceptDecline'
@@ -708,6 +708,9 @@ export interface WorkItemsInbox {
   humanControlsReady?: boolean;
   /** A recorded choice's continuation did not start; the bound goal offers to continue. */
   continuationStalled?: boolean;
+  /** The Assistant chat's turn, the state its header shows; a goal's `session` says whether it
+   * is that goal's own turn. A hand-off's wait for its first turn is `running`. */
+  assistantTurn?: 'running' | 'waitingForPerson' | 'idle';
   readOnly?: boolean;
   loaded: boolean;
   refreshing?: boolean;
