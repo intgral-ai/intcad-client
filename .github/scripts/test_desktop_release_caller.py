@@ -115,12 +115,14 @@ def translate(expression):
     return "".join(translated)
 
 
-def evaluate(condition, github, contexts=None, *, cancelled=False, variables=None):
+def evaluate(condition, github, contexts=None, *, cancelled=False, variables=None,
+             inputs=None):
     namespace = {
         "github": SimpleNamespace(**github),
         "needs": SimpleNamespace(**(contexts or {})),
         "cancelled": lambda: cancelled,
         "vars": SimpleNamespace(**(variables or {})),
+        "inputs": SimpleNamespace(**({"reuse_run_id": ""} | (inputs or {}))),
         "format": gh_format,
         "__builtins__": {},
     }
@@ -229,15 +231,32 @@ class ProtectedReleaseCallerTests(unittest.TestCase):
     def setUp(self):
         self.text, self.top, self.jobs = split_workflow(CALLER)
 
-    def test_caller_is_manual_only_with_no_dispatch_inputs(self):
+    def test_caller_is_manual_only_with_only_the_optional_reuse_input(self):
         self.assertIn("\non:\n  workflow_dispatch:\n", self.text)
         for forbidden in ("workflow_call:", "workflow_run:", "push:",
                           "pull_request:", "schedule:", "repository_dispatch:"):
             with self.subTest(trigger=forbidden):
                 self.assertNotIn(forbidden, self.top)
-        self.assertNotIn("inputs:", self.top)
-        self.assertNotIn("${{ inputs.", self.text)
-        self.assertNotIn("with:", self.jobs["qualify"])
+        self.assertIn(
+            "\non:\n"
+            "  workflow_dispatch:\n"
+            "    inputs:\n"
+            "      reuse_run_id:\n"
+            "        description: Prior protected release run ID whose "
+            "verified payloads are reused\n"
+            "        required: false\n"
+            "        type: string\n"
+            "        default: ''\n"
+            "\npermissions:\n",
+            self.top)
+        self.assertEqual(self.top.count("    inputs:\n"), 1)
+        self.assertEqual(self.top.count("      reuse_run_id:\n"), 1)
+        self.assertEqual(self.text.count("${{ inputs."), 1)
+        self.assertIn(
+            "    with:\n"
+            "      reuse_run_id: ${{ inputs.reuse_run_id }}\n",
+            self.jobs["qualify"])
+        self.assertNotIn("reuse_run_id", self.jobs["publish"])
 
     def test_caller_makes_same_revision_calls_and_pinned_preflight(self):
         uses = re.findall(r"^\s+uses: (.+)$", self.text, flags=re.M)
@@ -384,9 +403,9 @@ class ProtectedBuildGateTests(unittest.TestCase):
         "needs.release_admission.outputs.run_attempt == github.run_attempt",
         "needs.release_admission.outputs.workflow_sha == github.workflow_sha",
         "needs.release_admission.outputs.source_date_epoch != ''",
-        "needs.windows.result == 'success'",
-        "needs.windows.outputs.package_payload_id != ''",
-        "needs.windows.outputs.package_binary_pins != ''",
+        "(needs.windows.result == 'success' || needs.reuse_payloads.result == 'success')",
+        "(needs.windows.outputs.package_payload_id || needs.reuse_payloads.outputs.windows_package_payload_id) != ''",
+        "(needs.windows.outputs.package_binary_pins || needs.reuse_payloads.outputs.windows_package_binary_pins) != ''",
         "needs.inputs_windows.result == 'success'",
         "needs.inputs_windows.outputs.pins != ''",
     )
@@ -472,9 +491,9 @@ class ProtectedBuildGateTests(unittest.TestCase):
         "needs.release_admission.outputs.run_attempt == github.run_attempt",
         "needs.release_admission.outputs.workflow_sha == github.workflow_sha",
         "needs.release_admission.outputs.source_date_epoch != ''",
-        "needs.macos.result == 'success'",
-        "needs.macos.outputs.package_payload_id != ''",
-        "needs.macos.outputs.package_binary_pins != ''",
+        "(needs.macos.result == 'success' || needs.reuse_payloads.result == 'success')",
+        "(needs.macos.outputs.package_payload_id || needs.reuse_payloads.outputs.macos_package_payload_id) != ''",
+        "(needs.macos.outputs.package_binary_pins || needs.reuse_payloads.outputs.macos_package_binary_pins) != ''",
         "needs.inputs_macos.result == 'success'",
         "needs.inputs_macos.outputs.pins != ''",
         "needs.agent_macos.result == 'success'",
@@ -486,6 +505,7 @@ class ProtectedBuildGateTests(unittest.TestCase):
         self.assertEqual(needs(job), [
             "linux_tar_policy", "release_admission", "macos",
             "inputs_macos", "agent_macos", "agent_macos_smoke", "admit",
+            "reuse_payloads",
         ])
         self.assertEqual(gate_value(self.jobs, "macos_dmg"),
                          " && ".join(self.DMG_GATE))
@@ -526,8 +546,8 @@ class ProtectedBuildGateTests(unittest.TestCase):
             "          ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}",
             "          ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}",
             "          ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}",
-            "          NATIVE_PACKAGE_PAYLOAD_ID: ${{ needs.macos.outputs.package_payload_id }}",
-            "          NATIVE_RECEIPT_ARTIFACT_ID: ${{ needs.macos.outputs.receipt_artifact_id }}",
+            "          NATIVE_PACKAGE_PAYLOAD_ID: ${{ (needs.macos.outputs.package_payload_id || needs.reuse_payloads.outputs.macos_package_payload_id) }}",
+            "          NATIVE_RECEIPT_ARTIFACT_ID: ${{ (needs.macos.outputs.receipt_artifact_id || needs.reuse_payloads.outputs.macos_receipt_artifact_id) }}",
             "          AGENT_ARTIFACT_ID: ${{ needs.agent_macos.outputs.artifact_id }}",
             "          SMOKE_ARTIFACT_ID: ${{ needs.agent_macos_smoke.outputs.artifact_id }}",
         ):
@@ -571,15 +591,19 @@ class ProtectedBuildGateTests(unittest.TestCase):
         for name, build, kind, dependencies in (
                 ("windows_msi", "windows", "msi",
                  ["linux_tar_policy", "release_admission", "windows",
-                  "inputs_windows"]),
+                  "inputs_windows", "reuse_payloads"]),
                 ("macos_dmg", "macos", "dmg",
                  ["linux_tar_policy", "release_admission", "macos",
                   "inputs_macos", "agent_macos", "agent_macos_smoke",
-                  "admit"])):
+                  "admit", "reuse_payloads"])):
             job = self.jobs[name]
             self.assertEqual(needs(job), dependencies)
             self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", gate_value(self.jobs, name))
-            self.assertIn(f"PAYLOAD_ID: ${{{{ needs.{build}.outputs.package_payload_id }}}}", job)
+            self.assertIn(
+                f"PAYLOAD_ID: ${{{{ (needs.{build}.outputs.package_payload_id || "
+                f"needs.reuse_payloads.outputs."
+                f"{'windows' if kind == 'msi' else 'macos'}_package_payload_id) }}}}",
+                job)
             self.assertNotIn("NATIVE_PIN_NAME", job)
             self.assertNotIn("NATIVE_APPROVAL_PIN", job)
             self.assertNotIn("environment:", job)
@@ -917,8 +941,19 @@ class ProtectedBuildGateTests(unittest.TestCase):
 
     def test_only_default_off_tar_path_is_wired_into_the_shared_build(self):
         call = self.top.split("\n  workflow_call:\n", 1)[1]
-        self.assertNotIn("inputs:", call)
+        self.assertIn(
+            "    inputs:\n"
+            "      reuse_run_id:\n"
+            "        description: Prior protected release run ID whose "
+            "verified payloads are reused\n"
+            "        required: false\n"
+            "        type: string\n"
+            "        default: ''\n",
+            call)
         self.assertNotIn("package_linux_tarball", self.text)
+        self.assertEqual(
+            set(re.findall(r"inputs\.([a-z0-9_]+)", self.text)),
+            {"reuse_run_id"})
         for job in ("linux_tar_policy", "linux_tar_input", "linux_build_payload",
                     "linux_tar", "linux_arch", "linux_flatpak"):
             with self.subTest(job=job):

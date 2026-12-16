@@ -60,28 +60,34 @@ class ClientArtifactRedirect(HTTPRedirectHandler):
 
 
 class Reader:
-    def __init__(self, token, *, listing_run_id=None):
+    def __init__(self, token, *, listing_run_id=None, reuse_run_id=None):
         intake._require(token and re.fullmatch(r"[!-~]+", token), "missing native artifact token")
-        if listing_run_id is not None:
-            intake._require(type(listing_run_id) is int
-                            and 0 < listing_run_id < 10**20,
-                            "invalid native artifact listing run")
+        allowed_runs = set()
+        for label, value in (("listing", listing_run_id),
+                             ("reuse", reuse_run_id)):
+            if value is not None:
+                intake._require(type(value) is int
+                                and 0 < value < 10**20,
+                                f"invalid native artifact {label} run")
+                allowed_runs.add(value)
         self.token = token
         self.listing_run_id = listing_run_id
+        self.reuse_run_id = reuse_run_id
+        self.allowed_run_ids = frozenset(allowed_runs)
         self.opener = build_opener(ProxyHandler({}), ClientArtifactRedirect())
 
     def _read(self, path, limit, sink):
         allowed = re.fullmatch(
             r"repos/intgral-ai/intcad-client/actions/artifacts/"
             r"[1-9][0-9]*(?:/zip)?", path) is not None
-        if not allowed and self.listing_run_id is not None:
+        if not allowed and self.allowed_run_ids:
             for route, limit_expected in (
                     (_LISTING_ROUTE, _LISTING_BYTES),
                     (_JOBS_ROUTE, _JOBS_BYTES),
                     (_RUN_ROUTE, _RUN_BYTES)):
                 match = route.fullmatch(path)
                 if match is not None:
-                    allowed = (int(match.group(1)) == self.listing_run_id
+                    allowed = (int(match.group(1)) in self.allowed_run_ids
                                and limit == limit_expected)
                     break
         intake._require(allowed, "invalid native artifact route")
@@ -237,7 +243,19 @@ def _prepare_msi(env, work, context, *, now=None, token=None):
         and payload["name"] == payload_name,
         "MSI inputs pins payload differs from the windows job outputs")
     work.mkdir(mode=0o700)
-    reader = Reader(token, listing_run_id=context["run_id"])
+    reuse = pins.get("reuse")
+    reader_context = dict(context)
+    if reuse is not None:
+        import payload_reuse
+        payload_reuse.validate_reuse_document(reuse)
+        reader_context["reuse"] = {
+            "run_id": reuse["sourceRunId"],
+            "workflow_sha": reuse["workflowSha"],
+        }
+    reader = (Reader(token, listing_run_id=context["run_id"])
+              if reuse is None else
+              Reader(token, listing_run_id=context["run_id"],
+                     reuse_run_id=reuse["sourceRunId"]))
     sampled, min_lifetime = package_inputs._sampled_time(
         now, package_inputs.MIN_LIFETIME)
     outer = work / "inputs-upload.zip"
@@ -261,7 +279,7 @@ def _prepare_msi(env, work, context, *, now=None, token=None):
          "payload.zip"),
     ):
         download(reader, identifier, name, digest, work / filename,
-                 same_run=context)
+                 same_run=reader_context)
     intake._write_output(env, {"approval_sha256": record["approvalSha256"]})
 
 
@@ -383,7 +401,14 @@ def _prepare_dmg(env, work, context, *, now=None, image=None, token=None):
         intake._require(intake._matches(intake.SHA, digest),
                         f"invalid DMG inputs pins {label} digest")
     work.mkdir(mode=0o700)
-    reader = Reader(token, listing_run_id=context["run_id"])
+    reuse = pins.get("reuse")
+    if reuse is not None:
+        import payload_reuse
+        payload_reuse.validate_reuse_document(reuse)
+    reader = (Reader(token, listing_run_id=context["run_id"])
+              if reuse is None else
+              Reader(token, listing_run_id=context["run_id"],
+                     reuse_run_id=reuse["sourceRunId"]))
     sampled, min_lifetime = package_inputs._sampled_time(
         now, package_inputs.MIN_LIFETIME)
     outer = work / "inputs-upload.zip"
@@ -407,7 +432,10 @@ def _prepare_dmg(env, work, context, *, now=None, image=None, token=None):
         context["run_id"], reader, work / "lane-inputs",
         control=control, trusted_control_sha=context["workflow_sha"],
         lane="dmg", locators=locators, now=sampled,
-        min_lifetime=min_lifetime)
+        min_lifetime=min_lifetime, reuse=reuse,
+        candidate=_repository_directory(env))
+    intake._require(lane_input.reuse == reuse,
+                    "loaded DMG reuse provenance differs from the request")
     agent_inputs_value = agent_inputs.load_agent_inputs(
         lane_input, reader, work / "agent", control=control,
         trusted_control_sha=context["workflow_sha"],

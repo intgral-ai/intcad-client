@@ -1680,38 +1680,32 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
     LINUX_CONSUMER_GATE = (
         "needs.linux_tar_policy.result == 'success'",
         "needs.linux_tar_policy.outputs.enabled == 'true'",
-        "(github.event_name == 'workflow_dispatch' || "
-        "github.event_name == 'workflow_call')",
-        "github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/"
-        "desktop-release.yml@refs/heads/main'",
+        "(github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call')",
+        "github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
         "github.repository == 'intgral-ai/intcad-client'",
         "github.repository_id == '1472230509'",
         "github.ref == 'refs/heads/main' && github.ref_protected",
         "github.actor_id == '61653609'",
         "github.run_attempt == '1'",
-        "needs.linux_build_payload.result == 'success'",
+        "(needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success')",
         "needs.release_admission.result == 'success'",
-        "needs.linux_build_payload.outputs.verified == 'true'",
+        "(needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true'",
         "needs.release_admission.outputs.approved == 'true'",
-        "needs.linux_build_payload.outputs.run_id == github.run_id",
-        "needs.linux_build_payload.outputs.run_attempt == "
-        "github.run_attempt",
-        "needs.release_admission.outputs.run_id == github.run_id",
-        "needs.release_admission.outputs.run_attempt == "
-        "github.run_attempt",
-        "needs.linux_build_payload.outputs.binding_sha256 == "
-        "needs.release_admission.outputs.binding_sha256",
-        "needs.linux_build_payload.outputs.qualification_sha256 == "
-        "needs.release_admission.outputs.qualification_sha256",
-        "needs.linux_build_payload.outputs.artifact_id != ''",
-        "needs.linux_build_payload.outputs.archive_sha256 != ''",
-        "needs.linux_build_payload.outputs.archive_bytes != ''",
-        "needs.linux_build_payload.outputs.inventory_sha256 != ''",
-        "needs.linux_build_payload.outputs.inventory_bytes != ''",
-        "needs.linux_build_payload.outputs.intcad_sha256 != ''",
-        "needs.linux_build_payload.outputs.intcad_bytes != ''",
-        "needs.linux_build_payload.outputs.intcad_cli_sha256 != ''",
-        "needs.linux_build_payload.outputs.intcad_cli_bytes != ''",
+        '(needs.linux_build_payload.outputs.run_id || needs.reuse_payloads.outputs.linux_run_id) == github.run_id',
+        '(needs.linux_build_payload.outputs.run_attempt || needs.reuse_payloads.outputs.linux_run_attempt) == github.run_attempt',
+        'needs.release_admission.outputs.run_id == github.run_id',
+        'needs.release_admission.outputs.run_attempt == github.run_attempt',
+        '(needs.linux_build_payload.outputs.binding_sha256 || needs.reuse_payloads.outputs.linux_binding_sha256) == needs.release_admission.outputs.binding_sha256',
+        '(needs.linux_build_payload.outputs.qualification_sha256 || needs.reuse_payloads.outputs.linux_qualification_sha256) == needs.release_admission.outputs.qualification_sha256',
+        "(needs.linux_build_payload.outputs.artifact_id || needs.reuse_payloads.outputs.linux_artifact_id) != ''",
+        "(needs.linux_build_payload.outputs.archive_sha256 || needs.reuse_payloads.outputs.linux_archive_sha256) != ''",
+        "(needs.linux_build_payload.outputs.archive_bytes || needs.reuse_payloads.outputs.linux_archive_bytes) != ''",
+        "(needs.linux_build_payload.outputs.inventory_sha256 || needs.reuse_payloads.outputs.linux_inventory_sha256) != ''",
+        "(needs.linux_build_payload.outputs.inventory_bytes || needs.reuse_payloads.outputs.linux_inventory_bytes) != ''",
+        "(needs.linux_build_payload.outputs.intcad_sha256 || needs.reuse_payloads.outputs.linux_intcad_sha256) != ''",
+        "(needs.linux_build_payload.outputs.intcad_bytes || needs.reuse_payloads.outputs.linux_intcad_bytes) != ''",
+        "(needs.linux_build_payload.outputs.intcad_cli_sha256 || needs.reuse_payloads.outputs.linux_intcad_cli_sha256) != ''",
+        "(needs.linux_build_payload.outputs.intcad_cli_bytes || needs.reuse_payloads.outputs.linux_intcad_cli_bytes) != ''",
         "needs.release_admission.outputs.artifact_id != ''",
         "needs.release_admission.outputs.artifact_digest != ''",
         "needs.inputs_linux.result == 'success'",
@@ -1757,7 +1751,7 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         job = JOBS["linux_deb"]
         self.assertEqual(needs("linux_deb"), [
             "linux_tar_policy", "linux_build_payload", "release_admission",
-            "inputs_linux",
+            "inputs_linux", "reuse_payloads",
         ])
         self.assert_pins_and_gate("linux_deb")
         self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", job)
@@ -1773,7 +1767,7 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         job = JOBS["linux_rpm"]
         self.assertEqual(needs("linux_rpm"), [
             "linux_tar_policy", "linux_build_payload", "release_admission",
-            "inputs_linux",
+            "inputs_linux", "reuse_payloads",
         ])
         self.assert_pins_and_gate("linux_rpm")
         self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", job)
@@ -1790,7 +1784,7 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         job = JOBS["linux_appimage"]
         self.assertEqual(needs("linux_appimage"), [
             "linux_tar_policy", "linux_build_payload", "release_admission",
-            "inputs_linux",
+            "inputs_linux", "reuse_payloads",
         ])
         self.assert_pins_and_gate("linux_appimage")
         self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", job)
@@ -1886,7 +1880,7 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         )
         self.assertEqual(needs("linux_tar_input"), [
             "linux_tar_policy", "linux_build_payload", "release_admission",
-            "inputs_linux",
+            "inputs_linux", "reuse_payloads",
         ])
         self.assertIn("linux_tarball_workflow.py authorize\n", job)
         for forbidden in ("windows", "macos", "linux_deb"):
@@ -2007,7 +2001,13 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         }
         for name, source in expected.items():
             with self.subTest(name=name):
-                self.assertIn(f"          {name}: ${{{{ {source} }}}}", acquire)
+                if source.startswith("needs.linux_build_payload.outputs."):
+                    key = source.rsplit(".", 1)[1]
+                    text = (f"${{{{ ({source} || needs.reuse_payloads.outputs."
+                            f"linux_{key}) }}}}")
+                else:
+                    text = f"${{{{ {source} }}}}"
+                self.assertIn(f"          {name}: {text}", acquire)
         self.assertIn(
             "          ADMISSION_ARCHIVE_SHA256: ${{ format('sha256:{0}', "
             "needs.release_admission.outputs.artifact_digest) }}",

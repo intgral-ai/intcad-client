@@ -1356,11 +1356,13 @@ class TokenAndCliTests(ReleaseStageFixture):
     def test_token_is_only_handed_to_reader_and_removed_before_git_subprocess(self):
         token_env = {key: value for key, value in self.env.items()
                      if key != "INTCAD_RELEASE_STAGE_TOKEN"}
+        token_env.setdefault("PATH", os.environ.get("PATH", ""))
         captured = {}
         fake = self.new_reader()
 
-        def factory(token):
+        def factory(token, **kwargs):
             captured["token"] = token
+            captured["kwargs"] = kwargs
             return fake
 
         calls = []
@@ -1381,6 +1383,7 @@ class TokenAndCliTests(ReleaseStageFixture):
             # fresh_environment copies self.env which contains the token.
             release_stage.stage_from_environment(env, now=NOW)
         self.assertEqual(captured["token"], TOKEN)
+        self.assertEqual(captured["kwargs"], {"run_id": int(RUN_ID)})
         self.assertTrue(calls, "Git subprocesses for notes must have run")
         for process_env, child_env in calls:
             self.assertNotIn(release_stage.TOKEN_ENV, process_env)
@@ -1427,8 +1430,9 @@ class TokenAndCliTests(ReleaseStageFixture):
         stdout, stderr = io.StringIO(), io.StringIO()
         reader = self.new_reader()
 
-        def factory(token):
+        def factory(token, **kwargs):
             self.assertEqual(token, TOKEN)
+            self.assertEqual(kwargs, {"run_id": int(RUN_ID)})
             return reader
 
         with patch.object(release_stage.package_inputs, "GitHubReader",

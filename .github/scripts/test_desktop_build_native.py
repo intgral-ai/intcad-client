@@ -108,7 +108,7 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                           "agent_windows_smoke", "agent_macos_smoke",
                           "inputs_linux", "inputs_windows", "inputs_macos",
                           "flatpak_runtime_check", "inputs_flatpak",
-                          "payload_record"})
+                          "payload_record", "reuse_payloads"})
         self.assertIn("int1501-protected-desktop-build", top)
         self.assertIn("queue: max", top)
         self.assertIn("cancel-in-progress: false", top)
@@ -116,6 +116,13 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             "on:\n"
             "  workflow_dispatch:\n"
             "  workflow_call:\n"
+            "    inputs:\n"
+            "      reuse_run_id:\n"
+            "        description: Prior protected release run ID whose "
+            "verified payloads are reused\n"
+            "        required: false\n"
+            "        type: string\n"
+            "        default: ''\n"
             "    secrets:\n"
             "      PLATFORM_EVIDENCE_TOKEN:\n"
             "        description: Read-only Platform evidence credential\n"
@@ -123,7 +130,8 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
             "    outputs:\n",
             top,
         )
-        self.assertNotIn("inputs:", top)
+        self.assertIn("    inputs:\n      reuse_run_id:\n", top)
+        self.assertEqual(top.count("    inputs:\n"), 1)
         self.assertIn("contents: read", top)
         for guard in ("github.event_name == 'workflow_call'",
                       "github.repository_id == '1472230509'", "github.ref_protected",
@@ -207,6 +215,13 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         block = top.split("\n  workflow_call:\n", 1)[1]
         self.assertEqual(
             block,
+            "    inputs:\n"
+            "      reuse_run_id:\n"
+            "        description: Prior protected release run ID whose "
+            "verified payloads are reused\n"
+            "        required: false\n"
+            "        type: string\n"
+            "        default: ''\n"
             "    secrets:\n"
             "      PLATFORM_EVIDENCE_TOKEN:\n"
             "        description: Read-only Platform evidence credential\n"
@@ -242,12 +257,14 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
         )
         self.assertEqual(
             re.findall(r"^      ([a-z0-9_]+):$", block, flags=re.M),
-            ["artifact_id", "archive_sha256", "receipt_artifact_id", "run_id",
-             "run_attempt", "release_manifest_artifact_id",
+            ["reuse_run_id", "artifact_id", "archive_sha256",
+             "receipt_artifact_id", "run_id", "run_attempt",
+             "release_manifest_artifact_id",
              "release_manifest_archive_sha256", "release_manifest_sha256",
              "release_source_revision"],
         )
-        self.assertNotIn("inputs:", top)
+        self.assertIn("    inputs:\n      reuse_run_id:\n", top)
+        self.assertEqual(top.count("    inputs:\n"), 1)
 
     def test_private_artifact_boundaries(self):
         text = WORKFLOW.read_text()

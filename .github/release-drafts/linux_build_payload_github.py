@@ -124,7 +124,7 @@ _ID = r"[1-9][0-9]{0,19}"
 _METADATA_ROUTE = re.compile(re.escape(_PREFIX) + rf"artifacts/{_ID}")
 _ZIP_ROUTE = re.compile(re.escape(_PREFIX) + rf"artifacts/{_ID}/zip")
 _RUN_ARTIFACTS_ROUTE = re.compile(
-    re.escape(_PREFIX) + rf"runs/{_ID}/artifacts\?per_page=100&page=[1-5]")
+    re.escape(_PREFIX) + rf"runs/({_ID})/artifacts\?per_page=100&page=[1-5]")
 MAX_RUN_ARTIFACTS_BYTES = 4 * 1024 * 1024
 _TIMEOUT_SECONDS = 300
 _REAP_SECONDS = 5
@@ -170,7 +170,7 @@ def _validate_zip_limit(allow_run_artifacts, max_zip_bytes):
 
 
 def _check_route(path, limit, *, allow_run_artifacts=False,
-                 max_zip_bytes=None):
+                 max_zip_bytes=None, allowed_run_ids=()):
     _require(type(path) is str and type(limit) is int)
     if max_zip_bytes is None:
         max_zip_bytes = MAX_PAYLOAD_BYTES
@@ -178,9 +178,14 @@ def _check_route(path, limit, *, allow_run_artifacts=False,
     if _METADATA_ROUTE.fullmatch(path) is not None:
         _require(limit == MAX_METADATA_BYTES)
         return
-    if allow_run_artifacts and _RUN_ARTIFACTS_ROUTE.fullmatch(path) is not None:
-        _require(limit == MAX_RUN_ARTIFACTS_BYTES)
-        return
+    if allow_run_artifacts:
+        match = _RUN_ARTIFACTS_ROUTE.fullmatch(path)
+        if match is not None:
+            # Run-scoped artifact listings are default closed and may name
+            # only an exact configured run (current or exact reuse source).
+            _require(limit == MAX_RUN_ARTIFACTS_BYTES
+                     and int(match.group(1)) in allowed_run_ids)
+            return
     _require(_ZIP_ROUTE.fullmatch(path) is not None)
     # The payload ZIP uses the authenticated metadata length; the receipt ZIP
     # uses its own fixed bound. Callers may only lower this bound.
@@ -461,7 +466,7 @@ def _download_receipt(reader, artifact_id, receipt_raw, directory,
 
 
 def make_reader(*, gh_path, token, allow_run_artifacts=False,
-                max_zip_bytes=None):
+                max_zip_bytes=None, run_id=None, reuse_run_id=None):
     """Return a reader for fixed Client by-ID artifact routes and limits."""
     try:
         executable = Path(gh_path)
@@ -474,20 +479,28 @@ def make_reader(*, gh_path, token, allow_run_artifacts=False,
     if max_zip_bytes is None:
         max_zip_bytes = MAX_PAYLOAD_BYTES
     _validate_zip_limit(allow_run_artifacts, max_zip_bytes)
+    allowed = set()
+    for label, value in (("run", run_id), ("reuse run", reuse_run_id)):
+        if value is not None:
+            _require(_positive_int(value))
+            allowed.add(value)
+    if allow_run_artifacts:
+        _require(bool(allowed))
     return _Reader(str(executable), token, allow_run_artifacts,
-                   max_zip_bytes)
+                   max_zip_bytes, frozenset(allowed))
 
 
 class _Reader:
     __slots__ = ("_executable", "_token", "_allow_run_artifacts",
-                 "_max_zip_bytes")
+                 "_max_zip_bytes", "_allowed_run_ids")
 
     def __init__(self, executable, token, allow_run_artifacts=False,
-                 max_zip_bytes=MAX_PAYLOAD_BYTES):
+                 max_zip_bytes=MAX_PAYLOAD_BYTES, allowed_run_ids=()):
         self._executable = executable
         self._token = token
         self._allow_run_artifacts = allow_run_artifacts
         self._max_zip_bytes = max_zip_bytes
+        self._allowed_run_ids = frozenset(allowed_run_ids)
 
     def fetch(self, path, limit):
         return self._invoke(path, limit, None)
@@ -499,7 +512,8 @@ class _Reader:
     def _invoke(self, path, limit, sink):
         _check_route(path, limit,
                      allow_run_artifacts=self._allow_run_artifacts,
-                     max_zip_bytes=self._max_zip_bytes)
+                     max_zip_bytes=self._max_zip_bytes,
+                     allowed_run_ids=self._allowed_run_ids)
         try:
             with tempfile.TemporaryDirectory(dir=_TEMP_ROOT) as home:
                 environment = {

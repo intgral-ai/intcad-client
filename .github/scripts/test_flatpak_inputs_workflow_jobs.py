@@ -38,7 +38,8 @@ TOKEN = "${{ github.token }}"
 JOBS_SPEC = {
     "flatpak_runtime_check": {
         "needs": ["admit", "release_admission", "linux_tar_policy", "build",
-                  "linux_build_payload", "agent_linux", "inputs_linux"],
+                  "linux_build_payload", "agent_linux", "inputs_linux",
+                  "reuse_payloads"],
         "outputs": {
             "artifact_id": "${{ steps.upload.outputs.artifact-id }}",
             "artifact_digest":
@@ -53,7 +54,7 @@ JOBS_SPEC = {
     "inputs_flatpak": {
         "needs": ["admit", "release_admission", "linux_tar_policy", "build",
                   "linux_build_payload", "agent_linux", "inputs_linux",
-                  "flatpak_runtime_check"],
+                  "flatpak_runtime_check", "reuse_payloads"],
         "outputs": {"pins": "${{ steps.pins.outputs.pins }}"},
         "run": [
             f"python3 -B {SCRIPT} provision",
@@ -74,6 +75,16 @@ class Outputs:
 
 def upstream_env():
     env = {
+        "INTCAD_REUSE_RUN_ID":
+            "${{ needs.reuse_payloads.outputs.reuse_run_id }}",
+        "INTCAD_REUSE_WORKFLOW_SHA":
+            "${{ needs.reuse_payloads.outputs.reuse_workflow_sha }}",
+        "INTCAD_REUSE_RECORD_ARTIFACT_ID":
+            "${{ needs.reuse_payloads.outputs.record_artifact_id }}",
+        "INTCAD_REUSE_RECORD_DIGEST":
+            "${{ needs.reuse_payloads.outputs.record_digest }}",
+        "INTCAD_REUSE_RECORD_SHA256":
+            "${{ needs.reuse_payloads.outputs.record_sha256 }}",
         "INTCAD_PACKAGE_INPUTS_CONTROL": "${{ github.workspace }}/control",
         "INTCAD_PACKAGE_INPUTS_REPOSITORY": "${{ github.workspace }}/candidate",
         "INTCAD_FLATPAK_LINUX_PINS": "${{ needs.inputs_linux.outputs.pins }}",
@@ -85,9 +96,13 @@ def upstream_env():
     for key, env_name in inputs.ADMISSION_ENV.items():
         env[env_name] = f"${{{{ needs.release_admission.outputs.{key} }}}}"
     for key, env_name in inputs.BUILD_ENV.items():
-        env[env_name] = f"${{{{ needs.build.outputs.{key} }}}}"
+        env[env_name] = (
+            "${{ (needs.build.outputs.%s || "
+            "needs.reuse_payloads.outputs.build_%s) }}" % (key, key))
     for key, env_name in inputs.LINUX_ENV.items():
-        env[env_name] = f"${{{{ needs.linux_build_payload.outputs.{key} }}}}"
+        env[env_name] = (
+            "${{ (needs.linux_build_payload.outputs.%s || "
+            "needs.reuse_payloads.outputs.linux_%s) }}" % (key, key))
     for key, env_name in inputs.AGENT_ENV.items():
         env[env_name] = f"${{{{ needs.agent_linux.outputs.{key} }}}}"
     return env
@@ -105,6 +120,8 @@ def success_contexts(job):
         "admit": arm(source_commit=SOURCE),
         "release_admission": arm(**admission_outputs),
         "linux_tar_policy": arm(enabled="true"),
+        "reuse_payloads": SimpleNamespace(
+            result="skipped", outputs=Outputs()),
         "build": arm(
             run_id=RUN_ID, run_attempt="1", workflow_sha=WORKFLOW_SHA,
             artifact_id="11", archive_sha256="sha256:" + "a" * 64,

@@ -1203,7 +1203,7 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
              or (type(token_value) is str and bool(token_value)),
              "missing release read token")
     if reader is None:
-        reader = package_inputs.GitHubReader(token_value)
+        reader = package_inputs.GitHubReader(token_value, run_id=context["run_id"])
     control = inputs_flow._path_env(env, CONTROL_ENV, "control checkout")
     repository = inputs_flow._path_env(
         env, REPOSITORY_ENV, "candidate repository")

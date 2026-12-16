@@ -747,12 +747,39 @@ class TransportRouteTests(GitHubPayloadTests):
                                 io.BytesIO())
             spawn.assert_not_called()
 
+    def test_optional_reader_requires_explicit_exact_run_scope(self):
+        limit = inputs_workflow.upload_limit("linux")
+        with self.assertRaises(RuntimeError):
+            bridge.make_reader(
+                gh_path=self.cli, token=TOKEN, allow_run_artifacts=True,
+                max_zip_bytes=limit)
+        reader = bridge.make_reader(
+            gh_path=self.cli, token=TOKEN, allow_run_artifacts=True,
+            max_zip_bytes=limit, run_id=1, reuse_run_id=2)
+        with patch.object(bridge, "_read_cli", return_value=b"{}") as read:
+            self.assertEqual(reader.fetch(
+                f"{PREFIX}runs/2/artifacts?per_page=100&page=1",
+                4 * 1024 * 1024), b"{}")
+            for run in (0, 3):
+                with self.subTest(run=run), self.assertRaises(RuntimeError):
+                    reader.fetch(
+                        f"{PREFIX}runs/{run}/artifacts?per_page=100&page=1",
+                        4 * 1024 * 1024)
+            self.assertEqual(read.call_count, 1)
+        default = bridge.make_reader(gh_path=self.cli, token=TOKEN)
+        with patch.object(bridge, "_read_cli") as read:
+            with self.assertRaises(RuntimeError):
+                default.fetch(
+                    f"{PREFIX}runs/1/artifacts?per_page=100&page=1",
+                    4 * 1024 * 1024)
+            read.assert_not_called()
+
     def test_optional_reader_allows_only_exact_listing_route_and_scoped_zip_limit(self):
         limit = inputs_workflow.upload_limit("linux")
         self.assertGreater(limit, bridge.MAX_PAYLOAD_BYTES)
         reader = bridge.make_reader(
             gh_path=self.cli, token=TOKEN, allow_run_artifacts=True,
-            max_zip_bytes=limit)
+            max_zip_bytes=limit, run_id=1)
         listing = f"{PREFIX}runs/1/artifacts?per_page=100&page=1"
         with patch.object(bridge, "_read_cli", return_value=b"{}") as read:
             self.assertEqual(reader.fetch(listing, 4 * 1024 * 1024), b"{}")
@@ -801,7 +828,8 @@ class TransportRouteTests(GitHubPayloadTests):
             for lane in ("linux", "msi", "dmg", "flatpak"):
                 bridge.make_reader(
                     gh_path=self.cli, token=TOKEN, allow_run_artifacts=True,
-                    max_zip_bytes=inputs_workflow.upload_limit(lane))
+                    max_zip_bytes=inputs_workflow.upload_limit(lane),
+                    run_id=1)
             spawn.assert_not_called()
 
     def test_requires_explicit_existing_executable_and_plain_token(self):

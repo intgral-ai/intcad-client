@@ -376,10 +376,17 @@ def _reconstruct_linux(env, root, *, reader, image, now):
     tools_lock = agent_inputs._control_tool_lock(control, context["workflow_sha"])
     pins, pins_raw, pins_sha = inputs_workflow.parse_input_pins(
         env.get(LINUX_PINS_ENV), "linux", context, tools_lock)
+    reuse = pins.get("reuse")
+    if reuse is not None:
+        import payload_reuse
+        payload_reuse.validate_reuse_document(reuse)
     lane_input = package_inputs.load_inputs(
         context["run_id"], reader, root / "lane-inputs",
         control=control, trusted_control_sha=context["workflow_sha"],
-        lane="linux", locators=locators, now=now)
+        lane="linux", locators=locators, now=now, reuse=reuse,
+        candidate=repository)
+    _require(lane_input.reuse == reuse,
+             "loaded Linux reuse provenance differs from the request")
     binding = lane_input.shared.binding
     _require(binding.get("sourceRevision") == admit_source,
              "admitted source differs from the release admission")
@@ -469,7 +476,10 @@ def prepare_from_environment(environ=None, *, reader=None, image=None, now=None,
     _require(reader is not None or (type(token_value) is str and bool(token_value)),
              "missing artifact read token")
     if reader is None:
-        reader = package_inputs.GitHubReader(token_value)
+        reuse = intake.reuse_environment(env)
+        reader = package_inputs.GitHubReader(
+            token_value, run_id=context["run_id"],
+            reuse_run_id=None if reuse is None else reuse["sourceRunId"])
     root = _runtime_root(env, create=True)
     parts = _reconstruct_linux(
         env, root, reader=reader, image=image, now=now)
@@ -886,12 +896,17 @@ def _validate_flatpak_format(record, members):
 
 
 def _validate_flatpak_handoff(handoff):
-    _require(type(handoff) is dict
-             and set(handoff) == {
-                 "schemaVersion", "kind", "run", "version", "bindingSha256",
-                 "source", "sourceDateEpoch", "toolLockSha256",
-                 "linuxPinsSha256", "linux", "artifacts", "agent", "runtime",
-                 "members", "formats", "gitSource"},
+    keys = {
+        "schemaVersion", "kind", "run", "version", "bindingSha256",
+        "source", "sourceDateEpoch", "toolLockSha256",
+        "linuxPinsSha256", "linux", "artifacts", "agent", "runtime",
+        "members", "formats", "gitSource"}
+    reuse = None
+    if type(handoff) is dict and "reuse" in handoff:
+        import payload_reuse
+        keys.add("reuse")
+        reuse = payload_reuse.validate_reuse_document(handoff["reuse"])
+    _require(type(handoff) is dict and set(handoff) == keys,
              "invalid Flatpak inputs handoff fields")
     _require(type(handoff["schemaVersion"]) is int
              and handoff["schemaVersion"] == 1
@@ -927,6 +942,12 @@ def _validate_flatpak_handoff(handoff):
              "invalid Flatpak inputs handoff artifact pins")
     for label, pin in artifacts.items():
         inputs_workflow._pin_dict(pin, label)
+    if reuse is not None:
+        original = reuse["originalPins"]["lanes"]["linux"]
+        _require(reuse["sourceRunId"] != handoff["run"]["id"]
+                 and artifacts["payload"] == original["payload"]
+                 and artifacts["receipt"] == original["receipt"],
+                 "Flatpak inputs handoff reuse differs from its original pins")
     agent = handoff["agent"]
     _require(type(agent) is dict
              and set(agent) == {"lane", "platform", "target", "treeSha256",
@@ -1073,7 +1094,8 @@ def assemble_from_environment(environ=None, *, reader=None, opener=None,
     _require(reader is not None or (type(token_value) is str and bool(token_value)),
              "missing artifact read token")
     if reader is None:
-        reader = package_inputs.GitHubReader(token_value)
+        reader = package_inputs.GitHubReader(
+            token_value, run_id=context["run_id"])
     root = inputs_workflow._work_root(env, "flatpak", create=True)
     parts = _reconstruct_linux(
         env, root, reader=reader, image=image, now=now)
@@ -1190,6 +1212,8 @@ def assemble_from_environment(environ=None, *, reader=None, opener=None,
             "bytes": git_size,
         },
     }
+    if parts["lane_input"].reuse is not None:
+        handoff["reuse"] = parts["lane_input"].reuse
     _validate_flatpak_handoff(handoff)
     _validate_publish_dirs(handoff, publish, git_publish)
     _, digest = _write_handoff(
@@ -1291,6 +1315,8 @@ def emit_pins_from_environment(environ=None):
             },
         },
     }
+    if "reuse" in handoff:
+        pins["reuse"] = handoff["reuse"]
     text = json.dumps(pins, sort_keys=True, separators=(",", ":"))
     _require(not any(char in text for char in "\r\n\x00"),
              "invalid pins output")

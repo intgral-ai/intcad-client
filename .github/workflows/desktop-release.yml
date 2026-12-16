@@ -8,6 +8,12 @@ name: Protected Client release qualification
 
 on:
   workflow_dispatch:
+    inputs:
+      reuse_run_id:
+        description: Prior protected release run ID whose verified payloads are reused
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -66,6 +72,8 @@ jobs:
       contents: read
       id-token: write
     uses: ./.github/workflows/desktop-build.yml
+    with:
+      reuse_run_id: ${{ inputs.reuse_run_id }}
     secrets:
       PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}
 
