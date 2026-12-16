@@ -1357,27 +1357,39 @@ fn clear_product_authority_inner(state: &mut SessionState) -> Result<(), Credent
     if let Err(error) = state.store.set(LOGIN_COMMIT_KEY, LOGIN_COMMIT_REVOKED) {
         return Err(store_failure(state, error));
     }
+    // Wiping must never be blocked by a torn or unreadable index. One lenient enumeration drives
+    // both key collection and index deletion; never trust the collected values for authority.
+    let cleanup = enumerate_index_for_cleanup(state);
+    let mut failed = false;
     for key in [PRODUCT_SESSION_KEY, SESSION_BINDING_KEY, REFRESH_TOKEN_KEY, INSTALLATION_CREDENTIAL_KEY] {
-        state.store.delete(key).map_err(|_| unavailable())?;
+        delete_for_cleanup(state, key, &mut failed);
     }
     for key in LOGIN_STAGE_KEYS {
-        state.store.delete(key).map_err(|_| unavailable())?;
+        delete_for_cleanup(state, key, &mut failed);
     }
-    // Wiping must never be blocked by a torn or unreadable index. Collect every key named by
-    // any readable, well-formed chunk or legacy value leniently for deletion only; never trust
-    // those values for authority. Keys that can no longer be named stay unreachable: the commit
-    // is revoked and the product session, session binding, account label, installation id and
-    // installation credential are deleted here, so no scope read can resolve a scope digest and
-    // a fresh sign-in obtains a new installation identity.
+    // Keys that can no longer be named stay unreachable: the commit is revoked and the product
+    // session, session binding, account label, installation id and installation credential are
+    // deleted here, so no scope read can resolve a scope digest and a fresh sign-in obtains a
+    // new installation identity.
     let mut tracked = state.index.clone();
-    tracked.extend(collect_index_keys_for_cleanup(state));
+    tracked.extend(cleanup.named_keys.iter().cloned());
+    let mut credential_failed = false;
     for key in tracked {
-        state.store.delete(&key).map_err(|_| unavailable())?;
+        delete_for_cleanup(state, &key, &mut credential_failed);
     }
+    failed |= credential_failed;
     for key in [INSTALLATION_ID_KEY, ACCOUNT_KEY] {
-        state.store.delete(key).map_err(|_| unavailable())?;
+        delete_for_cleanup(state, key, &mut failed);
     }
-    delete_index_storage(state)?;
+    if !credential_failed {
+        delete_index_storage_cleanup(state, &cleanup, &mut failed);
+    } else {
+        // Keep the index storage that still names the failed credential so the next wipe can
+        // find and retry it after a restart.
+    }
+    if failed {
+        return Err(unavailable());
+    }
     state.index.clear();
     state.account = None;
     state.installation = None;
@@ -1392,9 +1404,12 @@ fn clear_authority_inner(state: &mut SessionState) -> Result<(), CredentialError
 }
 
 fn delete_login_credentials(state: &mut SessionState) -> Result<(), CredentialError> {
-    clear_product_authority_inner(state)?;
+    let mut failed = clear_product_authority_inner(state).is_err();
     for key in [PROVIDER_ACCESS_TOKEN_KEY, PROVIDER_ACCOUNT_KEY] {
-        state.store.delete(key).map_err(|_| unavailable())?;
+        delete_for_cleanup(state, key, &mut failed);
+    }
+    if failed {
+        return Err(unavailable());
     }
     state.provider_account = None;
     Ok(())
@@ -1605,7 +1620,13 @@ fn remember_key(state: &mut SessionState, key: &str) -> Result<(), CredentialErr
 fn write_index(state: &mut SessionState) -> Result<(), CredentialError> {
     let keys: Vec<String> = state.index.iter().cloned().collect();
     if keys.is_empty() {
-        return delete_index_storage(state).map_err(|error| store_failure(state, error));
+        let cleanup = enumerate_index_for_cleanup(state);
+        let mut failed = false;
+        delete_index_storage_cleanup(state, &cleanup, &mut failed);
+        if failed {
+            return Err(store_failure(state, unavailable()));
+        }
+        return Ok(());
     }
     let chunks = match split_index_chunks(&keys) {
         Ok(chunks) => chunks,
@@ -1658,54 +1679,58 @@ fn cleanup_keys_from_legacy(raw: &str) -> Vec<String> {
     raw.split('\n').filter(|line| !line.is_empty() && valid_stored_key(line)).map(str::to_owned).collect()
 }
 
-fn collect_index_keys_for_cleanup(state: &SessionState) -> BTreeSet<String> {
-    let mut keys = BTreeSet::new();
-    if let Ok(Some(raw)) = state.store.get(INDEX_KEY) {
-        keys.extend(cleanup_keys_from_legacy(&raw));
-    }
-    let committed = match state.store.get(INDEX_HEAD_KEY) {
-        Ok(Some(raw)) => parse_index_head(&raw).ok().map(|(count, _)| count),
-        _ => None,
-    };
-    let mut index = 0;
-    while index < MAX_INDEX_CHUNKS {
-        let chunk = match state.store.get(&index_chunk_key(index)) {
-            Ok(Some(chunk)) => chunk,
-            Ok(None) if committed.is_some_and(|count| index < count) => {
-                index += 1;
-                continue;
-            }
-            _ => break,
-        };
-        keys.extend(cleanup_keys_from_chunk(&chunk));
-        index += 1;
-    }
-    keys
+struct IndexCleanup {
+    present_chunks: Vec<String>,
+    named_keys: BTreeSet<String>,
 }
 
-fn delete_index_storage(state: &mut SessionState) -> Result<(), CredentialError> {
+/// The single lenient enumeration used for cleanup. It probes every possible slot number
+/// (bounded by `MAX_INDEX_CHUNKS`, the maximum chunk count the index size cap permits, so no
+/// stray chunk can exist beyond it), continues past gaps and unreadable slots, and treats a
+/// read error as a present-but-unreadable chunk that must still be deleted. Only well-formed
+/// chunks and legacy values contribute key names, filtered by `valid_stored_key`.
+fn enumerate_index_for_cleanup(state: &SessionState) -> IndexCleanup {
+    let mut named_keys = BTreeSet::new();
+    if let Ok(Some(raw)) = state.store.get(INDEX_KEY) {
+        named_keys.extend(cleanup_keys_from_legacy(&raw));
+    }
     let committed = match state.store.get(INDEX_HEAD_KEY) {
         Ok(Some(raw)) => parse_index_head(&raw).ok().map(|(count, _)| count),
         _ => None,
     };
-    let mut index = 0;
-    while index < MAX_INDEX_CHUNKS {
+    let bound = MAX_INDEX_CHUNKS.max(committed.unwrap_or(0));
+    let mut present_chunks = Vec::new();
+    for index in 0..bound {
         let key = index_chunk_key(index);
-        let committed_slot = committed.is_some_and(|count| index < count);
-        let present = match state.store.get(&key) {
-            Ok(Some(_)) => true,
-            Ok(None) => committed_slot,
-            Err(_) => committed_slot,
-        };
-        if !present {
-            break;
+        match state.store.get(&key) {
+            Ok(Some(raw)) => {
+                present_chunks.push(key);
+                named_keys.extend(cleanup_keys_from_chunk(&raw));
+            }
+            Ok(None) => {}
+            Err(_) => present_chunks.push(key),
         }
-        state.store.delete(&key).map_err(|_| unavailable())?;
-        index += 1;
     }
-    state.store.delete(INDEX_HEAD_KEY).map_err(|_| unavailable())?;
-    state.store.delete(INDEX_KEY).map_err(|_| unavailable())?;
-    Ok(())
+    IndexCleanup { present_chunks, named_keys }
+}
+
+/// Delete one entry during a wipe without stopping the pass. A delete error is a failure only
+/// when the entry still exists (or cannot be checked); missing entries are already gone.
+fn delete_for_cleanup(state: &mut SessionState, key: &str, failed: &mut bool) {
+    if state.store.delete(key).is_err() {
+        match state.store.get(key) {
+            Ok(None) => {}
+            _ => *failed = true,
+        }
+    }
+}
+
+fn delete_index_storage_cleanup(state: &mut SessionState, cleanup: &IndexCleanup, failed: &mut bool) {
+    for key in &cleanup.present_chunks {
+        delete_for_cleanup(state, key, failed);
+    }
+    delete_for_cleanup(state, INDEX_HEAD_KEY, failed);
+    delete_for_cleanup(state, INDEX_KEY, failed);
 }
 
 fn set_secret(state: &mut SessionState, key: &str, secret: &str) -> Result<(), CredentialError> {
