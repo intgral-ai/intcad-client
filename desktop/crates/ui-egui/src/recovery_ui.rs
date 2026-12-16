@@ -273,6 +273,11 @@ fn discard_all(app: &mut SolveApp) {
     }
 }
 
+#[cfg(feature = "test-support")]
+pub fn test_apply(app: &mut SolveApp, entry: Entry, recover: bool) {
+    apply(app, entry, recover);
+}
+
 /// Shared recovery action for the launch prompt and File view; dirty work is never replaced.
 pub(crate) fn apply(app: &mut SolveApp, entry: Entry, recover: bool) {
     let dir_s = app.autosave.as_ref().map(|a| a.dir.clone()).or_else(recovery::default_dir).map(|d| d.to_string_lossy().to_string());

@@ -2376,7 +2376,7 @@ fn a_stalled_choice_shows_stopped_and_continues_once() {
 }
 
 #[test]
-fn a_continuation_past_its_deadline_stops_even_while_a_turn_runs() {
+fn a_continuation_past_its_deadline_does_not_stall_a_running_or_waiting_turn() {
     let mut usable = Goal::new();
     bind_window_goal(&mut usable);
     ready_assistant(&mut usable);
@@ -2385,12 +2385,32 @@ fn a_continuation_past_its_deadline_stops_even_while_a_turn_runs() {
     ui::agent_chat::test_hold_turn(&mut usable.app);
     ui::agent_chat::test_expire_handoff(&mut usable.app);
     ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    assert_eq!(usable.state()["workItemsInbox"]["continuationStalled"], false,
+        "a continuation past its deadline does not report Stopped while the turn runs");
+    assert_eq!(ui::agent_chat::test_handoff_pending(&usable.app), Some(true),
+        "the continuation keeps waiting for the running turn");
+    // Waiting for the person (an unanswered permission card) is also not a stall.
+    let flag = ui::agent_chat::test_turn_flag(&usable.app).expect("the held turn");
+    flag.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _ = ui::agent_chat::test_permission_title(&mut usable.app, "Run this tool?");
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    assert_eq!(usable.state()["workItemsInbox"]["continuationStalled"], false,
+        "a continuation past its deadline does not report Stopped while the person must answer");
+    assert_eq!(ui::agent_chat::test_handoff_pending(&usable.app), Some(true),
+        "the continuation keeps waiting for the person");
+    // Once no turn runs or waits, the expired continuation still reports Stopped.
+    let index = usable.app.agent_chat.items.iter()
+        .rposition(|item| matches!(item, ui::agent_chat::Item::Permission { answer: None, .. }))
+        .expect("the permission card waits");
+    ui::agent_chat::answer_permission(&mut usable.app, index, None);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
     assert_eq!(usable.state()["workItemsInbox"]["continuationStalled"], true,
-        "an expired continuation reports Stopped even with an active turn");
+        "with no turn running or waiting, the expired continuation reports Stopped");
+    assert_eq!(ui::agent_chat::test_handoff_pending(&usable.app), None, "the expired continuation is cleared");
 }
 
 #[test]
-fn choices_recorded_while_a_turn_runs_share_one_continuation_that_still_stops() {
+fn choices_recorded_while_a_turn_runs_share_one_continuation_that_waits_for_it() {
     let mut usable = Goal::new();
     bind_window_goal(&mut usable);
     ready_assistant(&mut usable);
@@ -2403,8 +2423,14 @@ fn choices_recorded_while_a_turn_runs_share_one_continuation_that_still_stops() 
         Some("Keep the first shape.\nKeep the second shape."), "the one continuation names every recorded choice");
     ui::agent_chat::test_expire_handoff(&mut usable.app);
     ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    assert_eq!(usable.state()["workItemsInbox"]["continuationStalled"], false,
+        "the merged continuation waits while the turn is still running");
+    assert_eq!(ui::agent_chat::test_handoff_pending(&usable.app), Some(true));
+    let flag = ui::agent_chat::test_turn_flag(&usable.app).expect("the held turn");
+    flag.store(false, std::sync::atomic::Ordering::Relaxed);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
     assert_eq!(usable.state()["workItemsInbox"]["continuationStalled"], true,
-        "the merged continuation still stops on its deadline");
+        "the merged continuation still stops once no turn runs");
 }
 
 #[test]
@@ -12329,4 +12355,237 @@ fn a_refused_open_restores_the_open_meshing_framing_flag() {
     assert_eq!(ui::test_open_meshing_framing(&usable.app), framing_before,
         "a refused open restores the open-meshing framing flag as it was");
     usable.app.disk_prompt = false;
+}
+
+#[test]
+#[cfg(unix)]
+fn a_copy_follow_does_not_schedule_a_continuation_turn() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let binding = bind_window_goal_on_copy(&mut usable);
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let ticket = assistant_made_ticket(&mut usable, "Work in a copy");
+    ui::work_items_session::end(&mut usable.app, &binding).unwrap();
+    let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
+        (100, "work_item_start_contribution", json!({"item": ticket})),
+        (1500, "execute", json!({"command":"solid.sphere","params":{"diameter":2}})),
+    ]);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    ui::work_items_session::bind(&mut usable.app, "goal").unwrap();
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Start the copy".into());
+    let turn = plan_turn(&mut usable, &record, 0);
+    let started = settle_plan_call(&mut usable, &record, 901, &turn);
+    assert_ne!(started["result"]["isError"], true, "{started}");
+    usable.frame(vec![], false, |_| {});
+    usable.app.logic(&usable.ctx);
+    assert!(ui::agent_chat::test_turn_flag(&usable.app).is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)),
+        "the original turn follows the copy and stays live");
+    assert_eq!(ui::agent_chat::test_handoff_pending(&usable.app), None,
+        "a successful copy follow schedules no continuation turn");
+    ui::agent_chat::test_expire_handoff(&mut usable.app);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    assert_eq!(usable.state()["workItemsInbox"]["continuationStalled"], false,
+        "the live turn following the copy is never shown as stopped");
+    let next = settle_plan_call(&mut usable, &record, 902, &turn);
+    assert_ne!(next["result"]["isError"], true, "the same turn continues in the copy: {next}");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_copy_open_after_its_turn_ended_still_schedules_a_continuation_that_can_stall() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let _binding = bind_window_goal_on_copy(&mut usable);
+    ready_assistant(&mut usable);
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let ticket = assistant_made_ticket(&mut usable, "Work in a copy");
+    let scope = intcad_entitlement::AuthenticatedHostScope::new(
+        intcad_entitlement::AccountId::new("alice"), intcad_entitlement::InstallationId::new("fixture"),
+        intcad_entitlement::HostSessionBinding::new("save-session"),
+    );
+    let start = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"work_item.start_contribution",
+            "arguments":{"item":ticket}}
+    }));
+    let started = settle_bridge_tool(&mut usable.app, &usable.ctx, start, Some(true));
+    assert_eq!(started["result"]["isError"], false, "{started}");
+    assert_eq!(ui::agent_chat::test_handoff_pending(&usable.app), None,
+        "a copy open with a live turn schedules no continuation yet");
+    assert!(ui::agent_chat::test_turn_flag(&usable.app).is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)),
+        "the original turn is live after the copy opens");
+    // This backend never adopts the copy: the original turn ends without following.
+    ui::agent_chat::test_stop_turn(&mut usable.app);
+    let _ = ui::agent_chat::test_permission_title(&mut usable.app, "Run this tool?");
+    assert!(usable.app.agent_chat.waiting() > 0, "a permission card waits for the person");
+    usable.app.logic(&usable.ctx);
+    assert_eq!(ui::agent_chat::test_handoff_pending(&usable.app), Some(true),
+        "a copy open with no following turn schedules a continuation");
+    ui::agent_chat::test_expire_handoff(&mut usable.app);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    assert_eq!(usable.state()["workItemsInbox"]["continuationStalled"], false,
+        "waiting for the person is not a stalled continuation");
+    let index = usable.app.agent_chat.items.iter()
+        .rposition(|item| matches!(item, ui::agent_chat::Item::Permission { answer: None, .. }))
+        .expect("the permission card waits");
+    ui::agent_chat::answer_permission(&mut usable.app, index, None);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    assert_eq!(usable.state()["workItemsInbox"]["continuationStalled"], true,
+        "with no turn running or waiting, the continuation still stalls");
+    assert_eq!(ui::agent_chat::test_handoff_pending(&usable.app), None, "the expired continuation is cleared");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_blank_tab_replacement_is_refused_while_a_file_dialog_waits() {
+    let mut usable = Goal::new();
+    ui::documents::new_tab(&mut usable.app);
+    assert!(ui::documents::active_is_blank(&usable.app), "the active design is a blank tab");
+    let revision = usable.app.session.design_revision();
+    let uid = usable.app.session.uid;
+    let tabs = ui::documents::open_sessions(&usable.app).len();
+    usable.app.services.pick_open = Some(Box::new(|_| Box::pin(std::future::pending())));
+    ui::toolbar::FileAction::Open.run(&mut usable.app);
+    assert!(usable.app.file_picker_busy(), "the open dialog waits for the person");
+    let mut sample = Session::default();
+    sample.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    let refused = ui::documents::adopt(&mut usable.app, sample)
+        .expect_err("a waiting dialog refuses replacing the blank tab");
+    assert_eq!(refused.words(), dialog_words(), "the refusal explains the waiting dialog");
+    assert!(ui::documents::active_is_blank(&usable.app), "the blank design was not replaced");
+    assert_eq!(usable.app.session.design_revision(), revision, "the blank design was not changed");
+    assert_eq!(usable.app.session.uid, uid, "the active tab stayed as it was");
+    assert_eq!(ui::documents::open_sessions(&usable.app).len(), tabs, "no tab was added or replaced");
+}
+
+#[test]
+#[cfg(unix)]
+fn an_async_open_on_a_blank_tab_is_refused_while_a_file_dialog_waits() {
+    let mut usable = Goal::new();
+    ui::documents::new_tab(&mut usable.app);
+    assert!(ui::documents::active_is_blank(&usable.app), "the active design is a blank tab");
+    let other = usable.root.join("Other.sc");
+    let mut session = Session::default();
+    session.execute("solid.sphere", &json!({"diameter": 6})).unwrap();
+    std::fs::write(&other, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+    let revision = usable.app.session.design_revision();
+    let uid = usable.app.session.uid;
+    let path = usable.app.session.path.clone();
+    let tabs = ui::documents::open_sessions(&usable.app).len();
+    usable.app.services.pick_open = Some(Box::new(|_| Box::pin(std::future::pending())));
+    ui::toolbar::FileAction::Open.run(&mut usable.app);
+    assert!(usable.app.file_picker_busy(), "the open dialog waits for the person");
+    ui::tickets::test_open_design(&mut usable.app, &other);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !usable.app.file_load.idle() {
+        usable.app.logic(&usable.ctx);
+        assert!(Instant::now() < deadline, "the load did not finish");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    usable.app.logic(&usable.ctx);
+    assert!(ui::documents::active_is_blank(&usable.app), "the blank design was not replaced");
+    assert_eq!(usable.app.session.design_revision(), revision, "the blank design was not changed");
+    assert_eq!(usable.app.session.uid, uid, "the active tab stayed as it was");
+    assert_eq!(usable.app.session.path, path, "the active design stayed as it was");
+    assert_eq!(ui::documents::open_sessions(&usable.app).len(), tabs, "no tab was added or replaced");
+    let (text, error) = usable.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error))
+        .expect("a refusal is shown");
+    assert_eq!(text, dialog_words(), "the refusal explains the waiting dialog");
+    assert!(error, "shown as a refusal, not a success");
+}
+
+#[cfg(unix)]
+fn make_orphan_autosave(tag: &str) -> (std::path::PathBuf, solidcraft_engine::recovery::Entry, Vec<(std::path::PathBuf, Vec<u8>)>) {
+    let dir = std::env::temp_dir().join(format!("intcad-recovery-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut saver = ui::SolveApp::new(Session::default(), Default::default());
+    ui::recovery_ui::start(&mut saver, &dir, Duration::ZERO);
+    saver.session.execute("solid.box", &json!({"length": 10, "width": 10, "height": 10})).unwrap();
+    assert!(saver.autosave.as_mut().unwrap().save(&saver.session).unwrap());
+    ui::recovery_ui::close(&mut saver);
+    let entries = solidcraft_engine::recovery::orphans(&dir);
+    assert_eq!(entries.len(), 1, "one autosave is offered after the app closes");
+    let entry = entries[0].clone();
+    let mut files: Vec<(std::path::PathBuf, Vec<u8>)> = std::fs::read_dir(&dir).unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|path| path.extension().and_then(|e| e.to_str()).is_some_and(|e| e == "json" || e == "sc"))
+        .map(|path| {
+            let bytes = std::fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(files.len(), 2, "the autosave entry and design are on disk");
+    (dir, entry, files)
+}
+
+#[test]
+#[cfg(unix)]
+fn a_recovery_at_the_tab_limit_keeps_its_autosave_offered_with_localized_words() {
+    let mut usable = Goal::new();
+    let (dir, entry, before) = make_orphan_autosave("tab-limit");
+    ui::recovery_ui::start(&mut usable.app, &dir, Duration::ZERO);
+    assert!(usable.app.recoverable.iter().any(|e| e.id == entry.id));
+    for _ in 1..ui::documents::MAX_OPEN {
+        ui::documents::new_tab(&mut usable.app);
+    }
+    ui::documents::switch(&mut usable.app, 0);
+    assert_eq!(ui::documents::open_sessions(&usable.app).len(), ui::documents::MAX_OPEN);
+    assert!(!ui::documents::active_is_blank(&usable.app), "the active design is a real design");
+    ui::recovery_ui::test_apply(&mut usable.app, entry.clone(), true);
+    let words = ui::i18n::tr_reading("ui.document_tab_limit").to_owned();
+    let (text, error) = usable.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error))
+        .expect("a refusal is shown");
+    assert_eq!(text, words, "the tab-limit refusal uses the localized Refusal words");
+    assert!(error, "shown as a refusal");
+    assert!(usable.app.recoverable.iter().any(|e| e.id == entry.id),
+        "the autosave entry is still offered after the refusal");
+    for (path, bytes) in &before {
+        assert_eq!(&std::fs::read(path).unwrap(), bytes, "the autosave file stayed untouched: {}", path.display());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_recovery_refused_by_a_waiting_dialog_keeps_its_autosave_offered() {
+    let mut usable = Goal::new();
+    let (dir, entry, before) = make_orphan_autosave("waiting-dialog");
+    ui::recovery_ui::start(&mut usable.app, &dir, Duration::ZERO);
+    assert!(usable.app.recoverable.iter().any(|e| e.id == entry.id));
+    usable.app.services.pick_open = Some(Box::new(|_| Box::pin(std::future::pending())));
+    ui::toolbar::FileAction::Open.run(&mut usable.app);
+    assert!(usable.app.file_picker_busy(), "the open dialog waits for the person");
+    let path = usable.app.session.path.clone();
+    let tabs = ui::documents::open_sessions(&usable.app).len();
+    ui::recovery_ui::test_apply(&mut usable.app, entry.clone(), true);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !usable.app.file_load.idle() {
+        usable.app.logic(&usable.ctx);
+        assert!(Instant::now() < deadline, "the recovery load did not finish");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    usable.app.logic(&usable.ctx);
+    let (text, error) = usable.app.status.as_ref().map(|(text, _, error)| (text.clone(), *error))
+        .expect("a refusal is shown");
+    assert_eq!(text, dialog_words(), "the recovery refusal explains the waiting dialog");
+    assert!(error, "shown as a refusal");
+    assert!(usable.app.recoverable.iter().any(|e| e.id == entry.id),
+        "the autosave entry is offered again after the refusal");
+    assert_eq!(usable.app.session.path, path, "the active design stayed as it was");
+    assert_eq!(ui::documents::open_sessions(&usable.app).len(), tabs, "no tab was opened");
+    for (file, bytes) in &before {
+        assert_eq!(&std::fs::read(file).unwrap(), bytes, "the autosave file stayed untouched: {}", file.display());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
