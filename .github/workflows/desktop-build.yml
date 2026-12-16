@@ -2678,6 +2678,9 @@ jobs:
       package_sha256: ${{ steps.stage.outputs.sha256 }}
       package_bytes: ${{ steps.stage.outputs.bytes }}
       binding_sha256: ${{ needs.release_admission.outputs.binding_sha256 }}
+      zsync_artifact_id: ${{ steps.zsync_upload.outputs.artifact-id }}
+      zsync_archive_sha256: ${{ format('sha256:{0}', steps.zsync_upload.outputs.artifact-digest) }}
+      zsync_sha256: ${{ steps.zsync.outputs.sha256 }}
     steps:
       - *control
 
@@ -2785,6 +2788,29 @@ jobs:
         run: |
           INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
           python3 -B control/.github/release-drafts/linux_deb_workflow.py readback --format appimage
+
+      - name: Make and verify the AppImage .zsync
+        id: zsync
+        if: steps.readback.outputs.verified == 'true'
+        env:
+          INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+          APPIMAGE_PACKAGE_NAME: ${{ steps.stage.outputs.name }}
+          APPIMAGE_PACKAGE_SHA256: ${{ steps.stage.outputs.sha256 }}
+          APPIMAGE_PACKAGE_BYTES: ${{ steps.stage.outputs.bytes }}
+          APPIMAGE_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
+        run: |
+          INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
+          python3 -B control/.github/release-drafts/linux_deb_workflow.py zsync --format appimage
+
+      - name: Upload only the private AppImage .zsync
+        id: zsync_upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-linux-appimage-zsync
+          path: ${{ steps.zsync.outputs.package }}
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
 
   linux_tar:
     name: Verify the installed tarball independently
