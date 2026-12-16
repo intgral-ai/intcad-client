@@ -27,6 +27,7 @@ occurs here.
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -46,6 +47,7 @@ import flatpak_git  # noqa: E402
 import linux_appimage_producer as appimage_producer  # noqa: E402
 import linux_appimage_zsync as appimage_zsync  # noqa: E402
 import linux_build_payload as payload  # noqa: E402
+import linux_tar_smoke_host as smoke_host  # noqa: E402
 import linux_tarball_workflow as intake  # noqa: E402
 import package_inputs  # noqa: E402
 import package_inputs_workflow as inputs_flow  # noqa: E402
@@ -73,6 +75,8 @@ REPOSITORY_ENV = "INTCAD_RELEASE_STAGE_REPOSITORY"
 POLICY_ENV = "INTCAD_RELEASE_STAGE_POLICY_ENABLED"
 CONTRACT_RELATIVE = ".github/release-drafts/client_release_formats.v1.json"
 TOOL_LOCK_RELATIVE = ".github/release-drafts/package_tools.lock.json"
+SMOKE_CONTROL_RELATIVE = ".github/release-drafts/linux_tar_smoke_control.json"
+SMOKE_ARTIFACT_NAME = "intcad-linux-tar-smoke"
 
 WORK_NAME = "intcad-release-stage"
 DOWNLOAD_NAME = "downloads"
@@ -89,6 +93,8 @@ ROLES = ("package", "alias", "zsync", "source")
 MAX_NOTES_BYTES = 64 * 1024
 MAX_MANIFEST_BYTES = 256 * 1024
 MAX_SUMS_BYTES = 64 * 1024
+MAX_SMOKE_EVIDENCE_BYTES = 64 * 1024
+MAX_SMOKE_ARCHIVE_BYTES = MAX_SMOKE_EVIDENCE_BYTES + 1024 * 1024
 MAX_TAR_HANDOFF_BYTES = 16 * 1024
 MAX_PACKAGE_BYTES = payload.MAX_ARCHIVE_BYTES
 MAX_OVERHEAD = 64 * 1024 * 1024
@@ -273,7 +279,20 @@ def _load_control(control, workflow_sha):
             relative=TOOL_LOCK_RELATIVE)
     except control_git.ControlFileError as error:
         raise Refused(str(error)) from None
-    return contract, tools_lock
+    try:
+        smoke_control_raw = control_git.control_blob(
+            control, workflow_sha, SMOKE_CONTROL_RELATIVE,
+            MAX_CONTRACT_BYTES)
+    except control_git.ControlFileError as error:
+        raise Refused(str(error)) from None
+    smoke_control = intake._smoke_control_document(smoke_control_raw)
+    smoke_expectation = {
+        "digest": sha256_bytes(smoke_control_raw),
+        "protocol": smoke_control["runnerProtocol"],
+        "path": smoke_control["runner"]["path"],
+        "sha256": smoke_control["runner"]["sha256"],
+    }
+    return contract, tools_lock, smoke_expectation
 
 
 def _collect_admission(environ, context):
@@ -423,6 +442,16 @@ def _collect_lanes(environ, admission, contract):
     return lanes
 
 
+def _collect_smoke_locator(environ):
+    _require(environ.get("LINUX_TAR_SMOKE_VERIFIED") == "true",
+             "linux_tar smoke is not verified")
+    return {
+        "artifact_id": _env_number(environ, "LINUX_TAR_SMOKE_ARTIFACT_ID"),
+        "archive_sha256": _env_text(
+            environ, "LINUX_TAR_SMOKE_ARCHIVE_SHA256", SHA),
+    }
+
+
 def _verify_candidate_repository(repository, revision, tree):
     _require(isinstance(repository, Path) and repository.is_absolute()
              and repository.is_dir() and not repository.is_symlink(),
@@ -508,6 +537,255 @@ def _measure_single_unknown_size(archive_path, member, digest, limit, label):
     size = entries[0].file_size
     _require(0 < size <= limit, f"{label} member size is out of bounds")
     return size
+
+
+def _discard_download(path):
+    """Remove one downloaded outer archive as soon as its bytes are used."""
+    path = Path(path)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        raise Refused("release download is missing") from None
+    except OSError:
+        raise Refused("release download cannot be removed") from None
+    _require(not os.path.lexists(path),
+             "release download was not removed")
+
+
+def _read_single_zip_member(archive_path, member, limit, label):
+    """Stream and return the one bounded member of an outer upload."""
+    _require(type(member) is str and bool(member)
+             and type(limit) is int and limit > 0,
+             "invalid ZIP member request")
+    measured = intake._measure_zip_entries(
+        archive_path, {member: limit}, label=label)
+    _require(set(measured) == {member},
+             f"{label} member set mismatch")
+    try:
+        with ZipFile(archive_path) as archive:
+            entries = archive.infolist()
+    except (OSError, BadZipFile, RuntimeError, ValueError):
+        raise Refused(f"{label} is invalid") from None
+    _require(len(entries) == 1 and entries[0].filename == member,
+             f"{label} member set mismatch")
+    size = entries[0].file_size
+    _require(0 < size <= limit,
+             f"{label} member size is out of bounds")
+    raw = intake._read_zip_member(archive_path, member, limit)
+    _require(len(raw) == size and sha256_bytes(raw) == measured[member],
+             f"{label} member changed while reading")
+    return raw
+
+
+def _exact_fields(value, fields, label):
+    _require(type(value) is dict and set(value) == set(fields),
+             f"invalid smoke evidence {label} fields")
+
+
+def _validate_smoke_evidence(raw, *, context, admission, tarball,
+                             smoke_control):
+    """Bind the self-attested tar smoke record to this run and tarball.
+
+    The record is still self-attested evidence: no candidate program is
+    re-run. Only its canonical schema, exact fields, strict types, PASS check
+    statuses and its run, admission, control and tarball bindings are checked.
+    """
+    _require(type(raw) is bytes
+             and 0 < len(raw) <= MAX_SMOKE_EVIDENCE_BYTES,
+             "smoke evidence exceeds its size limit")
+    document = intake._json(raw, "smoke evidence")
+    canonical = (json.dumps(
+        document, sort_keys=True, separators=(",", ":")) + "\n"
+    ).encode("utf-8")
+    _require(raw == canonical,
+             "smoke evidence is not canonical JSON")
+    _exact_fields(document, {
+        "schemaVersion", "kind", "consumer", "inputVerified", "qualified",
+        "lifecycle", "productAcceptance", "repositoryId", "runId",
+        "runAttempt", "workflowSha", "bindingSha256", "tarball", "target",
+        "controlSha256", "runner", "host", "install", "checks", "notRun",
+    }, "top level")
+    _require(type(document["schemaVersion"]) is int
+             and document["schemaVersion"] == 1
+             and type(document["kind"]) is str
+             and document["kind"] == intake.SMOKE_EVIDENCE_KIND,
+             "invalid smoke evidence header")
+    _require(type(document["consumer"]) is str
+             and document["consumer"] == "tar",
+             "smoke evidence names another consumer")
+    _require(document["inputVerified"] is True
+             and document["qualified"] is False
+             and type(document["lifecycle"]) is str
+             and document["lifecycle"] == "PARTIAL"
+             and type(document["productAcceptance"]) is str
+             and document["productAcceptance"] == "NOT_RUN",
+             "invalid smoke evidence result")
+    _require(type(document["repositoryId"]) is int
+             and document["repositoryId"] == payload.REPOSITORY_ID,
+             "smoke evidence repository mismatch")
+    _require(type(document["runId"]) is int
+             and document["runId"] == context["run_id"],
+             "smoke evidence run mismatch")
+    _require(type(document["runAttempt"]) is int
+             and document["runAttempt"] == context["attempt"]
+             and document["runAttempt"] == 1,
+             "smoke evidence attempt mismatch")
+    _require(type(document["workflowSha"]) is str
+             and document["workflowSha"] == context["workflow_sha"],
+             "smoke evidence workflow mismatch")
+    _require(type(document["bindingSha256"]) is str
+             and document["bindingSha256"] == admission["binding"],
+             "smoke evidence binding mismatch")
+    evidence_tarball = document["tarball"]
+    _exact_fields(evidence_tarball, {"name", "sha256", "bytes"},
+                  "tarball")
+    _require(type(evidence_tarball["name"]) is str
+             and type(evidence_tarball["sha256"]) is str
+             and type(evidence_tarball["bytes"]) is int
+             and evidence_tarball["name"] == tarball["name"]
+             and evidence_tarball["sha256"] == tarball["sha256"]
+             and evidence_tarball["bytes"] == tarball["size"],
+             "smoke evidence tarball differs from the staged tarball")
+    _require(type(document["target"]) is str
+             and document["target"] == payload.TARGET,
+             "smoke evidence target mismatch")
+    _require(type(document["controlSha256"]) is str
+             and document["controlSha256"] == smoke_control["digest"],
+             "smoke evidence control mismatch")
+    runner = document["runner"]
+    _exact_fields(runner, {"protocol", "path", "sha256"}, "runner")
+    _require(type(runner["protocol"]) is int
+             and runner["protocol"] == smoke_control["protocol"]
+             and type(runner["path"]) is str
+             and runner["path"] == smoke_control["path"]
+             and type(runner["sha256"]) is str
+             and runner["sha256"] == smoke_control["sha256"],
+             "smoke evidence runner mismatch")
+    host = document["host"]
+    _exact_fields(host, {
+        "label", "environment", "arch", "imageOs", "imageVersion", "os",
+        "kernel", "glibc", "python", "bubblewrap", "userNamespaces",
+        "libraries",
+    }, "host")
+    _require(type(host["label"]) is str
+             and host["label"] == smoke_host.LABEL
+             and type(host["environment"]) is str
+             and host["environment"] == "github-hosted"
+             and type(host["arch"]) is str
+             and host["arch"] == "x86_64"
+             and type(host["imageOs"]) is str
+             and host["imageOs"] == smoke_host.IMAGE_OS,
+             "smoke evidence host mismatch")
+    _require(type(host["imageVersion"]) is str
+             and smoke_host.IMAGE_VERSION.fullmatch(
+                 host["imageVersion"]) is not None,
+             "smoke evidence image version mismatch")
+    host_os = host["os"]
+    _exact_fields(host_os, {"id", "versionId"}, "host.os")
+    _require(type(host_os["id"]) is str and host_os["id"] == "ubuntu"
+             and type(host_os["versionId"]) is str
+             and host_os["versionId"] == "22.04",
+             "smoke evidence host OS mismatch")
+    _require(type(host["kernel"]) is str
+             and 0 < len(host["kernel"]) <= 256
+             and "\n" not in host["kernel"]
+             and "\r" not in host["kernel"],
+             "smoke evidence host kernel is invalid")
+    _require(type(host["glibc"]) is str
+             and host["glibc"] == smoke_host.GLIBC,
+             "smoke evidence glibc mismatch")
+    host_python = host["python"]
+    _exact_fields(host_python, {"path", "sha256"}, "host.python")
+    _require(type(host_python["path"]) is str
+             and host_python["path"] == smoke_host.PYTHON
+             and type(host_python["sha256"]) is str
+             and SHA.fullmatch(host_python["sha256"]) is not None,
+             "smoke evidence Python record is invalid")
+    bubblewrap = host["bubblewrap"]
+    _exact_fields(bubblewrap, {"path", "version", "sha256"},
+                  "host.bubblewrap")
+    _require(type(bubblewrap["path"]) is str
+             and bubblewrap["path"] == smoke_host.BWRAP
+             and type(bubblewrap["version"]) is str
+             and bubblewrap["version"] == smoke_host.BWRAP_VERSION
+             and type(bubblewrap["sha256"]) is str
+             and bubblewrap["sha256"] == smoke_host.BWRAP_SHA256,
+             "smoke evidence Bubblewrap record is invalid")
+    _require(type(host["userNamespaces"]) is str
+             and host["userNamespaces"] == "PASS",
+             "smoke evidence user namespaces did not pass")
+    libraries = host["libraries"]
+    _exact_fields(libraries, smoke_host.RUNTIME_LIBRARIES,
+                  "host.libraries")
+    _require(all(type(version) is str and bool(version)
+                 and len(version) <= 128
+                 and "\n" not in version and "\r" not in version
+                 for version in libraries.values()),
+             "smoke evidence host library record is invalid")
+    install = document["install"]
+    _exact_fields(install, {
+        "verified", "root", "files", "directories", "bytes",
+        "inventorySha256",
+    }, "install")
+    expected_root = tarball["name"][:-len(".tar.gz")]
+    _require(tarball["name"].endswith(".tar.gz")
+             and install["verified"] is True
+             and type(install["root"]) is str
+             and install["root"] == expected_root
+             and type(install["files"]) is int and install["files"] > 0
+             and type(install["directories"]) is int
+             and install["directories"] > 0
+             and type(install["bytes"]) is int
+             and 0 < install["bytes"] <= MAX_PACKAGE_BYTES
+             and type(install["inventorySha256"]) is str
+             and SHA.fullmatch(install["inventorySha256"]) is not None,
+             "smoke evidence install record is invalid")
+    checks = document["checks"]
+    _require(type(checks) is list and len(checks) == 3,
+             "smoke evidence checks are incomplete")
+    desktop, cli, save_reopen = checks
+    _exact_fields(desktop, {"id", "status", "value"}, "desktop check")
+    _require(type(desktop["id"]) is str
+             and desktop["id"] == "desktop-version"
+             and type(desktop["status"]) is str
+             and desktop["status"] == "PASS"
+             and type(desktop["value"]) is str
+             and desktop["value"] == f"intcad {admission['version']}",
+             "smoke evidence desktop check did not pass")
+    _exact_fields(cli, {"id", "status", "value"}, "cli check")
+    _require(type(cli["id"]) is str and cli["id"] == "cli-version"
+             and type(cli["status"]) is str and cli["status"] == "PASS"
+             and type(cli["value"]) is str
+             and cli["value"] == f"intcad-cli {admission['version']}",
+             "smoke evidence CLI check did not pass")
+    _exact_fields(save_reopen, {
+        "id", "status", "saveVolumesMm3", "reopenVolumesMm3",
+        "savedBytes", "savedSha256",
+    }, "save/reopen check")
+    _require(type(save_reopen["id"]) is str
+             and save_reopen["id"] == "cli-save-reopen"
+             and type(save_reopen["status"]) is str
+             and save_reopen["status"] == "PASS",
+             "smoke evidence save/reopen check did not pass")
+    expected_volumes = len(
+        payload.CLI_VOLUMES["cli-native-save-reopen"])
+    for key in ("saveVolumesMm3", "reopenVolumesMm3"):
+        values = save_reopen[key]
+        _require(type(values) is list and len(values) == expected_volumes
+                 and all(type(value) in (int, float)
+                         and math.isfinite(value) and value > 0
+                         for value in values),
+                 "smoke evidence save/reopen volumes are invalid")
+    _require(type(save_reopen["savedBytes"]) is int
+             and save_reopen["savedBytes"] > 0
+             and type(save_reopen["savedSha256"]) is str
+             and SHA.fullmatch(save_reopen["savedSha256"]) is not None,
+             "smoke evidence save/reopen record is invalid")
+    not_run = document["notRun"]
+    _require(type(not_run) is list
+             and all(type(name) is str for name in not_run)
+             and not_run == list(intake.SMOKE_NOT_RUN),
+             "smoke evidence notRun differs from the fixed list")
 
 
 def _manifest_entry(*, name, size, digest, role, artifact_name,
@@ -600,9 +878,11 @@ def _contract_documents(contract, admission, lanes, measured):
                 sha256=lane["sha256"],
                 archive_name=lane["artifact_name"],
                 archive_sha256=lane["archive_sha256"],
-                # release_stage has no separate source-binary pin; the exact
-                # package digest fills the contract field so check_inventory
-                # can verify the observed rows and the exact eight identities.
+                # release_stage only uses check_inventory to validate the
+                # eight contract identities and package names/formats. It has
+                # no separate source-binary pin, so this field repeats the
+                # exact package digest only to satisfy the contract schema.
+                # It never enters manifest.json and is not acceptance evidence.
                 source_binary_sha256=lane["sha256"],
             ))
             observed_rows.append({
@@ -617,6 +897,10 @@ def _contract_documents(contract, admission, lanes, measured):
                     "name": observed["name"],
                     "sha256": observed["sha256"],
                 },
+                # These install/launch/upgrade entries are schema placeholders
+                # for check_inventory's current contract shape, not observed
+                # lifecycle evidence. They never enter manifest.json and do
+                # not assert or constitute package acceptance.
                 "evidence": [
                     {"kind": kind, "assetSha256": observed["sha256"]}
                     for kind in ("install", "launch", "upgrade")
@@ -923,11 +1207,13 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
     control = inputs_flow._path_env(env, CONTROL_ENV, "control checkout")
     repository = inputs_flow._path_env(
         env, REPOSITORY_ENV, "candidate repository")
-    contract, tools_lock = _load_control(control, context["workflow_sha"])
+    contract, tools_lock, smoke_control = _load_control(
+        control, context["workflow_sha"])
     admission = _collect_admission(env, context)
     pins, git_tool, pins_sha = _load_pins(
         env, context, tools_lock, admission)
     lanes = _collect_lanes(env, admission, contract)
+    smoke_locator = _collect_smoke_locator(env)
     _verify_candidate_repository(
         repository, admission["source_revision"], admission["source_tree"])
     notes = read_release_notes(
@@ -940,7 +1226,8 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
     records = package_inputs._artifact_listing(reader, context["run_id"])
     expected_artifact_names = {
         spec["artifact"] for spec in PACKAGE_LANES
-    } | {"intcad-linux-appimage-zsync", "intcad-git-source"}
+    } | {"intcad-linux-appimage-zsync", "intcad-git-source",
+         SMOKE_ARTIFACT_NAME}
     for record in records:
         name = record.get("name")
         if type(name) is str and name.startswith(
@@ -968,6 +1255,10 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
         records, git_upload["artifactName"], git_upload["artifactId"],
         git_upload["digest"], context)
     selected.append(git_record)
+    smoke_record = _located_artifact(
+        records, SMOKE_ARTIFACT_NAME, smoke_locator["artifact_id"],
+        smoke_locator["archive_sha256"], context)
+    selected.append(smoke_record)
     _require(len({row["id"] for row in selected}) == len(selected)
              and len({row["name"] for row in selected}) == len(selected),
              "release source artifacts must be unique")
@@ -997,6 +1288,7 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
         staged, size, digest = _extract_and_hash(
             archive_path, lane["name"], lane["sha256"], lane["bytes"],
             publish / lane["name"], f"{lane['name']} package")
+        _discard_download(archive_path)
         measured_packages[format_name] = {
             "name": lane["name"], "size": size, "sha256": digest,
         }
@@ -1005,6 +1297,19 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
             artifact_name=lane["artifact_name"],
             artifact_id=lane["artifact_id"],
             outer_digest=lane["archive_sha256"], member=lane["name"])
+
+    smoke_archive = downloads / "tar-smoke.zip"
+    _download_checked(
+        reader, smoke_record, SMOKE_ARTIFACT_NAME,
+        MAX_SMOKE_ARCHIVE_BYTES, smoke_archive, context,
+        now=now, min_lifetime=min_lifetime)
+    smoke_raw = _read_single_zip_member(
+        smoke_archive, intake.SMOKE_EVIDENCE_NAME,
+        MAX_SMOKE_EVIDENCE_BYTES, "intcad-linux-tar-smoke")
+    _discard_download(smoke_archive)
+    _validate_smoke_evidence(
+        smoke_raw, context=context, admission=admission,
+        tarball=measured_packages["tar.gz"], smoke_control=smoke_control)
 
     expected_release, observed_rows = _contract_documents(
         contract, admission, lanes, measured_packages)
@@ -1023,6 +1328,7 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
         zsync_archive, appimage_lane["zsync_name"],
         appimage_lane["zsync_sha256"], zsync_size,
         publish / appimage_lane["zsync_name"], "AppImage zsync")
+    _discard_download(zsync_archive)
     manifest_files[appimage_lane["zsync_name"]] = _manifest_entry(
         name=appimage_lane["zsync_name"], size=zsize, digest=zdigest,
         role="zsync", artifact_name="intcad-linux-appimage-zsync",
@@ -1047,6 +1353,7 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
     _git_path, git_size, git_digest = _extract_and_hash(
         git_archive, git_member, git_sha, git_bytes,
         publish / git_member, "Git source archive")
+    _discard_download(git_archive)
     manifest_files[git_member] = _manifest_entry(
         name=git_member, size=git_size, digest=git_digest, role="source",
         artifact_name=git_upload["artifactName"],

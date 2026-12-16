@@ -25,6 +25,8 @@ import client_release_contract as contract_module
 import flatpak_git
 import linux_build_payload as payload
 import linux_appimage_zsync as zsync
+import linux_tar_smoke_host as smoke_host
+import linux_tarball_workflow as intake
 import package_assemble
 import package_inputs
 import package_inputs_workflow as inputs_flow
@@ -51,6 +53,8 @@ TOKEN = "synthetic-release-stage-token"
 SAFE_NOTES = b"# Intcad 0.1.4\n\nLinux, Windows and macOS packages are here.\n"
 CONTRACT_RELATIVE = ".github/release-drafts/client_release_formats.v1.json"
 LOCK_RELATIVE = ".github/release-drafts/package_tools.lock.json"
+SMOKE_CONTROL_RELATIVE = ".github/release-drafts/linux_tar_smoke_control.json"
+SMOKE_MEMBER = "smoke-evidence.json"
 HERE = Path(__file__).resolve().parent
 PACKAGE_LANES = (
     ("LINUX_TAR_INPUT", "tar", "tar.gz",
@@ -97,6 +101,11 @@ class ReleaseStageFixture(unittest.TestCase):
         self.control.mkdir()
         contract_raw = (HERE / "client_release_formats.v1.json").read_bytes()
         self.contract = contract_module.load_contract(contract_raw)
+        smoke_control_raw = (
+            HERE / "linux_tar_smoke_control.json").read_bytes()
+        self.smoke_control_doc = json.loads(
+            smoke_control_raw.decode("utf-8"))
+        self.smoke_control_digest = sha(smoke_control_raw)
         lock = json.loads((HERE / "package_tools.lock.json").read_text(encoding="utf-8"))
         self.git_archive = b"synthetic git-2.56.1 source archive fixture\n"
         for row in lock["tools"]:
@@ -107,6 +116,7 @@ class ReleaseStageFixture(unittest.TestCase):
         for relative, raw in (
             (CONTRACT_RELATIVE, contract_raw),
             (LOCK_RELATIVE, lock_raw),
+            (SMOKE_CONTROL_RELATIVE, smoke_control_raw),
         ):
             path = self.control / relative
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -160,6 +170,96 @@ class ReleaseStageFixture(unittest.TestCase):
                 return row.asset.replace("{version}", VERSION)
         raise AssertionError(format_name)
 
+    def make_smoke_evidence(self, *, tarball=None, **changes):
+        tar_name = self.package_name("tar.gz")
+        content = (self.package_contents["tar.gz"]
+                   if tarball is None else tarball)
+        runner = self.smoke_control_doc["runner"]
+        document = {
+            "schemaVersion": 1,
+            "kind": intake.SMOKE_EVIDENCE_KIND,
+            "consumer": "tar",
+            "inputVerified": True,
+            "qualified": False,
+            "lifecycle": "PARTIAL",
+            "productAcceptance": "NOT_RUN",
+            "repositoryId": REPOSITORY_ID,
+            "runId": RUN_ID,
+            "runAttempt": 1,
+            "workflowSha": self.workflow_sha,
+            "bindingSha256": self.binding,
+            "tarball": {
+                "name": tar_name,
+                "sha256": sha(content),
+                "bytes": len(content),
+            },
+            "target": payload.TARGET,
+            "controlSha256": self.smoke_control_digest,
+            "runner": {
+                "protocol": self.smoke_control_doc["runnerProtocol"],
+                "path": runner["path"],
+                "sha256": runner["sha256"],
+            },
+            "host": {
+                "label": smoke_host.LABEL,
+                "environment": "github-hosted",
+                "arch": "x86_64",
+                "imageOs": smoke_host.IMAGE_OS,
+                "imageVersion": "20261201.1.0",
+                "os": {"id": "ubuntu", "versionId": "22.04"},
+                "kernel": "6.8.0-fixture",
+                "glibc": smoke_host.GLIBC,
+                "python": {
+                    "path": smoke_host.PYTHON,
+                    "sha256": sha(b"fixture python"),
+                },
+                "bubblewrap": {
+                    "path": smoke_host.BWRAP,
+                    "version": smoke_host.BWRAP_VERSION,
+                    "sha256": smoke_host.BWRAP_SHA256,
+                },
+                "userNamespaces": "PASS",
+                "libraries": {
+                    name: "1.0-fixture"
+                    for name in smoke_host.RUNTIME_LIBRARIES
+                },
+            },
+            "install": {
+                "verified": True,
+                "root": tar_name.removesuffix(".tar.gz"),
+                "files": 4,
+                "directories": 7,
+                "bytes": len(content),
+                "inventorySha256": sha(b"fixture inventory"),
+            },
+            "checks": [
+                {
+                    "id": "desktop-version", "status": "PASS",
+                    "value": f"intcad {VERSION}",
+                },
+                {
+                    "id": "cli-version", "status": "PASS",
+                    "value": f"intcad-cli {VERSION}",
+                },
+                {
+                    "id": "cli-save-reopen", "status": "PASS",
+                    "saveVolumesMm3": [6000],
+                    "reopenVolumesMm3": [6000],
+                    "savedBytes": 128,
+                    "savedSha256": sha(b"fixture saved model"),
+                },
+            ],
+            "notRun": list(intake.SMOKE_NOT_RUN),
+        }
+        document.update(changes)
+        return document
+
+    @staticmethod
+    def canonical_evidence(document):
+        return (json.dumps(
+            document, sort_keys=True, separators=(",", ":")) + "\n"
+        ).encode("utf-8")
+
     def build_artifacts(self):
         self.artifacts = {}
         self.artifact_archives = {}
@@ -199,6 +299,12 @@ class ReleaseStageFixture(unittest.TestCase):
             "intcad-git-source",
             zip_archive({self.git_name: self.git_archive}),
             artifact_ids_key="git")
+        self.smoke_evidence = self.make_smoke_evidence()
+        self.smoke_evidence_raw = self.canonical_evidence(self.smoke_evidence)
+        self.add_artifact(
+            "intcad-linux-tar-smoke",
+            zip_archive({SMOKE_MEMBER: self.smoke_evidence_raw}),
+            artifact_ids_key="smoke")
         self.next_artifact_id = 8201
         self.rebuild_routes()
 
@@ -414,6 +520,9 @@ class ReleaseStageFixture(unittest.TestCase):
             "LINUX_TAR_SMOKE_VERIFIED": "true",
             "INPUTS_FLATPAK_PINS": self.pins_text,
         }
+        smoke_record = self.artifacts[self.artifact_ids["smoke"]]
+        self.env["LINUX_TAR_SMOKE_ARTIFACT_ID"] = str(smoke_record["id"])
+        self.env["LINUX_TAR_SMOKE_ARCHIVE_SHA256"] = smoke_record["digest"]
         for prefix, key, format_name, artifact_name in PACKAGE_LANES:
             artifact_id = self.artifact_ids[format_name]
             record = self.artifacts[artifact_id]
@@ -617,6 +726,18 @@ class PositiveStageTests(ReleaseStageFixture):
             "?per_page=100&page=1", reader.requests)
         for value in values.values():
             self.assertNotIn(TOKEN, str(value))
+        # Smoke evidence was read by ID/digest and is not part of the 15 files.
+        self.assertIn(
+            f"repos/{REPOSITORY}/actions/artifacts/"
+            f"{self.artifact_ids['smoke']}/zip", reader.requests)
+        # Every downloaded outer archive is discarded after member validation.
+        downloads = runner / release_stage.WORK_NAME / release_stage.DOWNLOAD_NAME
+        self.assertTrue(downloads.is_dir())
+        self.assertEqual(list(downloads.iterdir()), [])
+        # Contract placeholders never enter the release manifest.
+        for marker in (b"sourceBinarySha256", b'"evidence"', b'"install"',
+                       b'"launch"', b'"upgrade"'):
+            self.assertNotIn(marker, manifest_raw)
 
     def test_stage_refuses_missing_lane_output_before_any_reader_request(self):
         env, runner, output = self.fresh_environment()
@@ -901,6 +1022,149 @@ class PositiveStageTests(ReleaseStageFixture):
                 with self.assertRaises(release_stage.Refused):
                     release_stage._verify_contract_inventory(
                         self.contract, expected, copy)
+
+
+class SmokeEvidenceTests(ReleaseStageFixture):
+    def replace_smoke(self, raw, *, extra=None):
+        members = {SMOKE_MEMBER: raw}
+        if extra:
+            members.update(extra)
+        record = self.replace_artifact(
+            self.artifact_ids["smoke"], zip_archive(members))
+        self.refresh_pins_and_env()
+        return record
+
+    def assert_stage_refused_clearly(self, pattern=None):
+        env, runner, output = self.fresh_environment()
+        reader = self.new_reader()
+        with self.assertRaisesRegex(
+                release_stage.Refused, pattern or "smoke"):
+            release_stage.stage_from_environment(
+                env, reader=reader, now=NOW)
+        self.assertEqual(output.read_text(encoding="utf-8"), "")
+        return reader
+
+    def test_refuses_missing_smoke_locator_record_and_member(self):
+        env, runner, output = self.fresh_environment()
+        for name in ("LINUX_TAR_SMOKE_ARTIFACT_ID",
+                     "LINUX_TAR_SMOKE_ARCHIVE_SHA256"):
+            with self.subTest(missing_env=name):
+                changed = dict(env)
+                changed.pop(name)
+                reader = self.new_reader()
+                with self.assertRaisesRegex(
+                        release_stage.Refused, name):
+                    release_stage.stage_from_environment(
+                        changed, reader=reader, now=NOW)
+                self.assertEqual(reader.requests, [])
+                self.assertEqual(output.read_text(encoding="utf-8"), "")
+        # Missing artifact record in the run listing.
+        smoke_id = self.artifact_ids["smoke"]
+        saved = self.artifacts.pop(smoke_id)
+        saved_archive = self.artifact_archives.pop(smoke_id)
+        self.rebuild_routes()
+        self.assert_stage_refused_clearly("missing or duplicated")
+        self.artifacts[smoke_id] = saved
+        self.artifact_archives[smoke_id] = saved_archive
+        self.rebuild_routes()
+        # Missing expected member, and an extra member.
+        self.replace_artifact(
+            self.artifact_ids["smoke"], zip_archive({"other.json": b"{}"}))
+        self.refresh_pins_and_env()
+        self.assert_stage_refused_clearly("member set")
+        self.replace_smoke(self.smoke_evidence_raw, extra={
+            "extra.json": b"{}"})
+        self.assert_stage_refused_clearly("member set")
+
+    def test_refuses_bad_smoke_run_identity_binding_and_tarball(self):
+        cases = {
+            "run id": lambda doc: doc.__setitem__("runId", RUN_ID + 1),
+            "run attempt": lambda doc: doc.__setitem__("runAttempt", 2),
+            "workflow sha": lambda doc: doc.__setitem__(
+                "workflowSha", "d" * 40),
+            "repository id": lambda doc: doc.__setitem__(
+                "repositoryId", REPOSITORY_ID + 1),
+            "binding": lambda doc: doc.__setitem__(
+                "bindingSha256", sha(b"other binding")),
+            "control sha": lambda doc: doc.__setitem__(
+                "controlSha256", sha(b"other control")),
+            "tarball name": lambda doc: doc["tarball"].__setitem__(
+                "name", "intcad-0.1.4-linux-arm64.tar.gz"),
+            "tarball digest": lambda doc: doc["tarball"].__setitem__(
+                "sha256", sha(b"other tarball")),
+            "tarball bytes": lambda doc: doc["tarball"].__setitem__(
+                "bytes", doc["tarball"]["bytes"] + 1),
+            "install root": lambda doc: doc["install"].__setitem__(
+                "root", "wrong-root"),
+            "version value": lambda doc: doc["checks"][0].__setitem__(
+                "value", "intcad 9.9.9"),
+        }
+        for label, mutate in cases.items():
+            with self.subTest(case=label):
+                document = deepcopy(self.smoke_evidence)
+                mutate(document)
+                self.replace_smoke(self.canonical_evidence(document))
+                self.assert_stage_refused_clearly()
+
+    def test_refuses_noncanonical_schema_types_and_non_pass_status(self):
+        cases = {
+            "runAttempt bool": lambda doc: doc.__setitem__(
+                "runAttempt", True),
+            "runId string": lambda doc: doc.__setitem__(
+                "runId", str(RUN_ID)),
+            "extra field": lambda doc: doc.__setitem__("extra", 1),
+            "missing field": lambda doc: doc.pop("notRun"),
+            "consumer": lambda doc: doc.__setitem__("consumer", "arch"),
+            "qualified": lambda doc: doc.__setitem__("qualified", True),
+            "inputVerified": lambda doc: doc.__setitem__(
+                "inputVerified", 1),
+            "lifecycle": lambda doc: doc.__setitem__(
+                "lifecycle", "COMPLETE"),
+            "productAcceptance": lambda doc: doc.__setitem__(
+                "productAcceptance", "PASS"),
+            "notRun": lambda doc: doc["notRun"].pop(),
+            "status fail": lambda doc: doc["checks"][0].__setitem__(
+                "status", "FAIL"),
+            "status missing": lambda doc: doc["checks"][1].pop("status"),
+            "check extra field": lambda doc: doc["checks"][2].__setitem__(
+                "extra", 1),
+            "checks reordered": lambda doc: doc["checks"].reverse(),
+            "host extra field": lambda doc: doc["host"].__setitem__(
+                "extra", 1),
+            "host library": lambda doc: doc["host"]["libraries"].__setitem__(
+                "not-a-library", "1"),
+            "host bubblewrap": lambda doc: doc["host"]["bubblewrap"].__setitem__(
+                "version", "other"),
+            "runner protocol": lambda doc: doc["runner"].__setitem__(
+                "protocol", 2),
+            "runner path": lambda doc: doc["runner"].__setitem__(
+                "path", "other-runner.py"),
+            "check volume type": lambda doc: doc["checks"][2].__setitem__(
+                "saveVolumesMm3", [True]),
+        }
+        for label, mutate in cases.items():
+            with self.subTest(case=label):
+                document = deepcopy(self.smoke_evidence)
+                mutate(document)
+                self.replace_smoke(self.canonical_evidence(document))
+                self.assert_stage_refused_clearly()
+        # Non-canonical bytes (extra whitespace) are refused.
+        self.replace_smoke(self.smoke_evidence_raw + b" \n")
+        self.assert_stage_refused_clearly("canonical|smoke")
+
+    def test_refuses_smoke_outer_digest_mismatch_size_limit_and_over_limit(self):
+        # Outer digest in the workflow output differs from the artifact record.
+        env, runner, output = self.fresh_environment(
+            LINUX_TAR_SMOKE_ARCHIVE_SHA256=sha(b"wrong outer archive"))
+        with self.assertRaisesRegex(release_stage.Refused, "digest"):
+            release_stage.stage_from_environment(
+                env, reader=self.new_reader(), now=NOW)
+        self.assertEqual(output.read_text(encoding="utf-8"), "")
+        # The evidence member exceeds the size limit.
+        document = deepcopy(self.smoke_evidence)
+        document["host"]["kernel"] = "a" * (64 * 1024)
+        self.replace_smoke(self.canonical_evidence(document))
+        self.assert_stage_refused_clearly("size|exceeds")
 
 
 class ChecksumListTests(unittest.TestCase):

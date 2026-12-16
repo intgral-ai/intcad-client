@@ -92,6 +92,10 @@ def expected_environment():
             "${{ needs.release_admission.outputs.run_attempt }}",
         "LINUX_TAR_SMOKE_VERIFIED":
             "${{ needs.linux_tar.outputs.smoke_verified }}",
+        "LINUX_TAR_SMOKE_ARTIFACT_ID":
+            "${{ needs.linux_tar.outputs.smoke_evidence_id }}",
+        "LINUX_TAR_SMOKE_ARCHIVE_SHA256":
+            "${{ needs.linux_tar.outputs.smoke_evidence_archive_sha256 }}",
         "INPUTS_FLATPAK_PINS":
             "${{ needs.inputs_flatpak.outputs.pins }}",
     }
@@ -187,7 +191,8 @@ def success_contexts():
             result="success", outputs=Outputs(**values))
     contexts["linux_tar"] = SimpleNamespace(
         result="success", outputs=Outputs(
-            smoke_verified="true", smoke_evidence_id="303"))
+            smoke_verified="true", smoke_evidence_id="303",
+            smoke_evidence_archive_sha256="sha256:" + "6" * 64))
     contexts["inputs_flatpak"] = SimpleNamespace(
         result="success", outputs=Outputs(pins='{"fixture":"flatpak-pins"}'))
     return contexts
@@ -349,6 +354,18 @@ class ReleaseStageJobTests(unittest.TestCase):
         upload_index = steps.index(uploads[0])
         self.assertLess(stage_index, upload_index)
 
+    def test_linux_tar_exports_smoke_evidence_id_and_single_prefixed_digest(self):
+        self.assertEqual(
+            self.scalar("linux_tar", "outputs", "smoke_evidence_id"),
+            "${{ steps.smoke_upload.outputs.artifact-id }}")
+        self.assertEqual(
+            self.scalar(
+                "linux_tar", "outputs", "smoke_evidence_archive_sha256"),
+            "${{ format('sha256:{0}', "
+            "steps.smoke_upload.outputs.artifact-digest) }}")
+        self.assertNotIn("sha256:sha256:", self.blocks["linux_tar"])
+        self.assertNotIn("smoke_evidence_id:", self.blocks["release_stage"])
+
     def test_gate_requires_protected_caller_first_attempt_policy_and_all_lanes(self):
         github = github_context(event_name="workflow_dispatch")
         gate = self.gate("release_stage")
@@ -402,6 +419,11 @@ class ReleaseStageJobTests(unittest.TestCase):
             "smoke failed": ({}, {"linux_tar": None}, False),
             "smoke unverified": (
                 {}, {"linux_tar": {"smoke_verified": "false"}}, False),
+            "smoke evidence id missing": (
+                {}, {"linux_tar": {"smoke_evidence_id": ""}}, False),
+            "smoke evidence digest missing": (
+                {}, {"linux_tar": {
+                    "smoke_evidence_archive_sha256": ""}}, False),
             "flatpak pins missing": (
                 {}, {"inputs_flatpak": {"pins": ""}}, False),
             "flatpak failed": ({}, {"inputs_flatpak": None}, False),

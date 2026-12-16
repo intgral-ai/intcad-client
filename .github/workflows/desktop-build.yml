@@ -2889,6 +2889,7 @@ jobs:
     outputs:
       smoke_verified: ${{ steps.smoke.outputs.smoke_verified }}
       smoke_evidence_id: ${{ steps.smoke_upload.outputs.artifact-id }}
+      smoke_evidence_archive_sha256: ${{ format('sha256:{0}', steps.smoke_upload.outputs.artifact-digest) }}
       verified: ${{ needs.linux_tar_input.outputs.verified }}
       artifact_id: ${{ needs.linux_tar_input.outputs.artifact_id }}
       archive_sha256: ${{ needs.linux_tar_input.outputs.archive_sha256 }}
@@ -3386,6 +3387,8 @@ jobs:
       needs.linux_tar_input.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
       needs.linux_tar.result == 'success' &&
       needs.linux_tar.outputs.smoke_verified == 'true' &&
+      needs.linux_tar.outputs.smoke_evidence_id != '' &&
+      needs.linux_tar.outputs.smoke_evidence_archive_sha256 != '' &&
       needs.linux_deb.result == 'success' &&
       needs.linux_deb.outputs.verified == 'true' &&
       needs.linux_deb.outputs.artifact_id != '' &&
@@ -3468,6 +3471,8 @@ jobs:
       ADMISSION_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
       ADMISSION_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
       LINUX_TAR_SMOKE_VERIFIED: ${{ needs.linux_tar.outputs.smoke_verified }}
+      LINUX_TAR_SMOKE_ARTIFACT_ID: ${{ needs.linux_tar.outputs.smoke_evidence_id }}
+      LINUX_TAR_SMOKE_ARCHIVE_SHA256: ${{ needs.linux_tar.outputs.smoke_evidence_archive_sha256 }}
       INPUTS_FLATPAK_PINS: ${{ needs.inputs_flatpak.outputs.pins }}
       LINUX_TAR_INPUT_VERIFIED: ${{ needs.linux_tar_input.outputs.verified }}
       LINUX_TAR_INPUT_ARTIFACT_ID: ${{ needs.linux_tar_input.outputs.artifact_id }}
