@@ -306,8 +306,10 @@ class AgentJobTests(unittest.TestCase):
                                        "GIT_CONFIG_VALUE_0": "false"})
 
     def test_only_the_same_run_input_jobs_consume_agent_jobs(self):
-        # T7.4b wires the control-only inputs_* jobs; no packaging lane does yet.
-        input_jobs = {"inputs_linux", "inputs_windows", "inputs_macos"}
+        # T7.4b/7.4c wire the control-only input and Flatpak runtime check
+        # jobs; no packaging lane does yet.
+        input_jobs = {"inputs_linux", "inputs_windows", "inputs_macos",
+                      "flatpak_runtime_check", "inputs_flatpak"}
         for name, block in self.blocks.items():
             if name in set(JOBS) | input_jobs:
                 continue

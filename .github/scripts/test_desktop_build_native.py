@@ -105,7 +105,8 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
                           "linux_appimage", "windows_msi", "macos_dmg", "release_readiness"} |
                          {"agent_linux", "agent_windows", "agent_macos",
                           "agent_windows_smoke", "agent_macos_smoke",
-                          "inputs_linux", "inputs_windows", "inputs_macos"})
+                          "inputs_linux", "inputs_windows", "inputs_macos",
+                          "flatpak_runtime_check", "inputs_flatpak"})
         self.assertIn("int1501-protected-desktop-build", top)
         self.assertIn("queue: max", top)
         self.assertIn("cancel-in-progress: false", top)
