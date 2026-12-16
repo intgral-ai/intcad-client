@@ -1,22 +1,30 @@
-"""Default-closed Linux tarball policy, owner runtime pin and staged producer.
+"""Default-closed Linux tarball policy, same-run pins selection and producer.
 
 The registered ``desktop-build.yml`` path uses these narrow modes:
 
 ``policy``
-    Reads the versioned ``linux_tarball_policy.json`` with no token and no
-    artifact I/O. It emits ``enabled=true|false``. The checked-in policy is
-    disabled. Only a protected owner change can enable it.
+    Reads schema version 2 of the versioned ``linux_tarball_policy.json`` with
+    no token and no artifact I/O. It emits ``enabled=true|false``. The
+    checked-in policy is disabled. Only a protected owner change can enable it.
 ``authorize``
-    Runs only in the named protected environment after the versioned policy is
-    enabled. It reads the environment-scoped owner runtime pin, validates the
-    exact current release binding and writes a private selection. It reads no
-    artifact and uses no artifact token.
+    Runs after the versioned policy is enabled and ``inputs_linux`` succeeded.
+    It parses and strictly validates ``needs.inputs_linux.outputs.pins`` through
+    ``package_inputs_workflow.parse_input_pins`` for lane ``linux``, binds it to
+    the current run, attempt, workflow SHA, control tool lock and release
+    binding, selects this format's ``formats[<kind>]`` record and the shared
+    auxiliary member, and writes a private selection carrying the policy digest.
+    It reads no artifact and uses no artifact token.
 ``acquire``
     The token-bearing read step. It revalidates the private selection, then
-    downloads only the fixed Client admission, approval, auxiliary and payload
-    artifacts by authoritative ID through the pinned bounded reader. It
-    measures and stages them privately and writes an acquisition manifest. It
-    does not run the tar producer.
+    downloads only the fixed Client admission, outer
+    ``intcad-package-inputs-linux`` upload and payload artifacts by
+    authoritative ID through the pinned bounded reader. The outer upload is
+    measured by ID with ``package_inputs_workflow.verify_input_upload`` and
+    shared member/upload limits; its exact original ``approval-<kind>.zip`` and
+    ``auxiliary.zip`` member bytes are compared with the pinned inner digests
+    and approval JSON digest before the existing readers unpack them. No
+    recompression or outer-ZIP mode is used. It writes an acquisition manifest
+    and does not run the tar producer.
 ``stage``
     Token-free. It revalidates the private selection and manifest, re-hashes the
     staged inputs, invokes the existing strict
@@ -65,15 +73,11 @@ The registered ``desktop-build.yml`` path uses these narrow modes:
     third-party build hook runs.
 
 The versioned policy never carries a run-bound digest, approval or artifact ID.
-The environment-scoped owner pin supplies those exact values after the current
-attempt binding exists. An approved environment without that pin is not
-evidence. The named environment must be provisioned by the owner with required
-reviewers, self-approval disabled, deployment restricted to protected `main`,
-and the `INTCAD_LINUX_TAR_ENVIRONMENT_PIN` secret scoped only to that
-environment. The operations policy must forbid a repository or organization
-secret of the same name; this code cannot distinguish secret provenance after
-GitHub resolves the context. The module does not create an environment, secret
-or approval and does not grant signing or publication authority.
+The same-run ``inputs_linux`` pins output supplies those exact values after the
+current attempt binding exists; no environment, environment pin secret or
+runtime-pin document is read by these consumers. The module does not create an
+environment, secret or approval and does not grant signing or publication
+authority.
 """
 
 import argparse
@@ -114,8 +118,7 @@ import verify_linux_fanout as fanout
 
 
 POLICY_KIND = "intcad-client-linux-tarball-policy"
-POLICY_ENVIRONMENT = "intcad-linux-tarball-approval"
-RUNTIME_PIN_KIND = "intcad-client-linux-tarball-runtime-pin"
+POLICY_SCHEMA_VERSION = 2
 SELECTION_KIND = "intcad-client-linux-tarball-selection"
 ACQUISITION_KIND = "intcad-client-linux-tarball-acquisition"
 INTAKE_KIND = "intcad-client-linux-tarball-intake"
@@ -140,7 +143,6 @@ REPOSITORY = payload.REPOSITORY
 REPOSITORY_ID = payload.REPOSITORY_ID
 
 MAX_POLICY_BYTES = 64 * 1024
-MAX_SECRET_BYTES = 64 * 1024
 MAX_SELECTION_BYTES = 64 * 1024
 MAX_MANIFEST_BYTES = 64 * 1024
 MAX_INTAKE_BYTES = 16 * 1024
@@ -188,16 +190,29 @@ MEMBER = re.compile(r"(?:lib|share)/[^\\\x00-\x1f\x7f]+")
 TARBALL_NAME = re.compile(
     r"intcad-[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?-linux-x86_64\.tar\.gz"
 )
-POLICY_FIELDS = {"schemaVersion", "kind", "enabled", "environment"}
-RUNTIME_PIN_FIELDS = {
-    "schemaVersion", "kind", "environment", "repositoryId", "runId",
-    "runAttempt", "workflowSha", "bindingSha256", "approval", "auxiliary",
-}
-APPROVAL_PIN_FIELDS = {"artifactId", "archiveSha256", "sha256"}
-AUXILIARY_PIN_FIELDS = {"artifactId", "archiveSha256"}
+POLICY_FIELDS = {"schemaVersion", "kind", "enabled"}
 SELECTION_FIELDS = {
-    "schemaVersion", "kind", "policySha256", "bindingSha256", "pin",
+    "schemaVersion", "kind", "policySha256", "bindingSha256",
+    "pinsSha256", "pin",
 }
+SELECTION_PIN_FIELDS = {
+    "lane", "bindingSha256", "run", "version", "source",
+    "sourceDateEpoch", "toolLockSha256", "upload", "members", "format",
+    "approval", "auxiliary",
+}
+SELECTION_APPROVAL_FIELDS = {
+    "approvalMember", "approvalArchiveSha256", "approvalSha256",
+    "approvalArtifact", "evidence", "inventory",
+}
+SELECTION_AUXILIARY_FIELDS = {"member", "sha256"}
+APPROVAL_ARTIFACT_NAMES = {
+    "tar": "intcad-client-linux-tarball-approval",
+    "deb": "intcad-linux-deb-approval",
+    "rpm": "intcad-linux-rpm-approval",
+    "appimage": "intcad-linux-appimage-approval",
+}
+INPUT_PINS_ENV = "INTCAD_LINUX_TAR_INPUT_PINS"
+TOOL_LOCK_NAME = "package_tools.lock.json"
 ACQUISITION_FIELDS = {
     "schemaVersion", "kind", "policySha256", "bindingSha256", "pin",
     "binding", "approval", "auxiliary", "payload", "facts",
@@ -239,6 +254,7 @@ REMOTE_CREDENTIALS = (
 )
 
 REFUSED = "Linux tarball staging refused."
+HELD_MESSAGE = "Linux tarball held: policy or inputs unavailable."
 POLICY_HELD = "Linux tarball policy is disabled."
 ACQUIRED = "PASS: exact approved inputs acquired and measured privately; no tar produced."
 STAGED = "PASS: private tarball produced and local readback complete; no upload verification."
@@ -387,77 +403,126 @@ def _load_policy(environ, *, require_enabled):
     document = _json(raw, "tarball policy")
     _require(type(document) is dict and set(document) == POLICY_FIELDS,
              "invalid tarball policy fields")
-    _require(type(document["schemaVersion"]) is int and document["schemaVersion"] == 1
+    _require(type(document["schemaVersion"]) is int
+             and document["schemaVersion"] == POLICY_SCHEMA_VERSION
              and document["kind"] == POLICY_KIND,
              "invalid tarball policy header")
     _require(type(document["enabled"]) is bool, "invalid tarball policy switch")
-    _require(document["environment"] == POLICY_ENVIRONMENT,
-             "tarball policy names an unexpected environment")
     if require_enabled and not document["enabled"]:
         raise Held(POLICY_HELD)
     return raw, document
 
 
-def _validate_pin(pin, *, context, binding_sha256):
-    _require(type(pin) is dict and set(pin) == RUNTIME_PIN_FIELDS,
-             "invalid tarball runtime pin fields")
-    _require(type(pin["schemaVersion"]) is int and pin["schemaVersion"] == 1
-             and pin["kind"] == RUNTIME_PIN_KIND,
-             "invalid tarball runtime pin header")
-    _require(pin["environment"] == POLICY_ENVIRONMENT,
-             "runtime pin is not scoped to the tar environment")
-    _require(pin["repositoryId"] == REPOSITORY_ID
-             and pin["runId"] == context["run_id"]
-             and pin["runAttempt"] == context["attempt"]
-             and pin["workflowSha"] == context["workflow_sha"],
-             "runtime pin does not name this protected attempt")
-    _require(_matches(SHA, pin["bindingSha256"])
+def _format_kind(format_name):
+    if format_name == TARBALL_FORMAT:
+        return "tar"
+    _require(format_name in producer.FORMAT_TOOLS, "unsupported acquisition format")
+    return format_name
+
+
+def _validate_pin(pin, *, context, binding_sha256, format_name):
+    import package_inputs_workflow as input_workflow
+
+    kind = _format_kind(format_name)
+    _require(type(pin) is dict and set(pin) == SELECTION_PIN_FIELDS,
+             "invalid tarball selection pin fields")
+    _require(pin["lane"] == "linux"
+             and _matches(SHA, pin["bindingSha256"])
              and pin["bindingSha256"] == binding_sha256,
-             "runtime pin binding does not match the admitted release")
+             "invalid tarball selection pin binding")
+    run = pin["run"]
+    _require(type(run) is dict
+             and set(run) == {"id", "attempt", "workflowSha"}
+             and type(run["id"]) is int and type(run["attempt"]) is int
+             and type(run["workflowSha"]) is str
+             and _matches(COMMIT, run["workflowSha"])
+             and run["id"] == context["run_id"]
+             and run["attempt"] == context["attempt"]
+             and run["workflowSha"] == context["workflow_sha"],
+             "tarball selection pin does not name this protected attempt")
+    _require(type(pin["version"]) is str
+             and input_workflow.STABLE.fullmatch(pin["version"]) is not None
+             and type(pin["sourceDateEpoch"]) is str
+             and input_workflow.DECIMAL.fullmatch(pin["sourceDateEpoch"])
+             is not None
+             and _matches(SHA, pin["toolLockSha256"]),
+             "invalid tarball selection pin version or date")
+    source = pin["source"]
+    _require(type(source) is dict
+             and set(source) == {"revision", "tree", "lockSha256"}
+             and _matches(COMMIT, source["revision"])
+             and _matches(COMMIT, source["tree"])
+             and _matches(SHA, source["lockSha256"]),
+             "invalid tarball selection pin source")
+    upload = pin["upload"]
+    _require(type(upload) is dict
+             and set(upload) == {"artifactName", "artifactId", "digest"}
+             and upload["artifactName"]
+             == input_workflow.ARTIFACT_NAMES["linux"]
+             and type(upload["artifactId"]) is int
+             and 0 < upload["artifactId"] < 10**20
+             and _matches(SHA, upload["digest"]),
+             "invalid tarball selection pin upload identity")
+    members = pin["members"]
+    _require(type(members) is dict
+             and set(members) == input_workflow.member_set("linux")
+             and all(type(name) is str and _matches(SHA, digest)
+                     for name, digest in members.items()),
+             "invalid tarball selection pin members")
+    _require(pin["format"] == kind, "tarball selection names another format")
     approval = pin["approval"]
-    _require(type(approval) is dict and set(approval) == APPROVAL_PIN_FIELDS
-             and _positive(approval["artifactId"])
-             and _matches(SHA, approval["archiveSha256"])
-             and _matches(SHA, approval["sha256"]),
-             "invalid tarball runtime approval pin")
+    _require(type(approval) is dict
+             and set(approval) == SELECTION_APPROVAL_FIELDS,
+             "invalid tarball selection approval record")
+    member = input_workflow.approval_member(kind)
+    _require(approval["approvalMember"] == member
+             and approval["approvalArchiveSha256"] == members.get(member)
+             and _matches(SHA, approval["approvalSha256"])
+             and approval["approvalArtifact"] == APPROVAL_ARTIFACT_NAMES[kind],
+             "invalid tarball selection approval record")
+    evidence = approval["evidence"]
+    _require(type(evidence) is dict
+             and set(evidence) == set(input_workflow.LINUX_EVIDENCE_KEYS),
+             "invalid tarball selection evidence record")
+    for key, row in evidence.items():
+        _require(type(row) is dict and set(row) == {"member", "sha256"}
+                 and row["member"]
+                 == input_workflow.evidence_member(kind, key)
+                 and row["sha256"] == members.get(row["member"]),
+                 "invalid tarball selection evidence member")
+    inventory = approval["inventory"]
+    _require(type(inventory) is dict
+             and set(inventory) == {"member", "sha256"}
+             and inventory["member"]
+             == input_workflow.inventory_member(kind)
+             and inventory["sha256"] == members.get(inventory["member"]),
+             "invalid tarball selection inventory member")
     auxiliary = pin["auxiliary"]
-    _require(type(auxiliary) is dict and set(auxiliary) == AUXILIARY_PIN_FIELDS
-             and _positive(auxiliary["artifactId"])
-             and _matches(SHA, auxiliary["archiveSha256"]),
-             "invalid tarball runtime auxiliary pin")
+    _require(type(auxiliary) is dict
+             and set(auxiliary) == SELECTION_AUXILIARY_FIELDS
+             and auxiliary["member"] == input_workflow.AUXILIARY_MEMBER
+             and auxiliary["sha256"] == members.get(auxiliary["member"]),
+             "invalid tarball selection auxiliary member")
     return pin
 
 
-def _load_runtime_pin(environ, *, context, binding_sha256):
-    secret = environ.get("INTCAD_LINUX_TAR_RUNTIME_PIN")
-    if not secret:
-        raise Held("no owner-provisioned tar environment runtime pin")
-    _require(type(secret) is str and len(secret.encode()) <= MAX_SECRET_BYTES,
-             "invalid tarball runtime pin")
-    pin = _json(secret.encode(), "tarball runtime pin")
-    return _validate_pin(pin, context=context, binding_sha256=binding_sha256)
-
-
-def _load_selection(environ, *, context, binding_sha256):
+def _load_selection(environ, *, context, binding_sha256, format_name):
     path = environ.get("INTCAD_LINUX_TAR_GUARD")
     _require(type(path) is str and os.path.isabs(path),
              "missing private authorization selection")
     raw = _read_regular(path, MAX_SELECTION_BYTES, "authorization selection")
     selection = _json(raw, "authorization selection")
     _require(type(selection) is dict and set(selection) == SELECTION_FIELDS
+             and type(selection["schemaVersion"]) is int
              and selection["schemaVersion"] == 1
              and selection["kind"] == SELECTION_KIND
              and _matches(SHA, selection["policySha256"])
+             and _matches(SHA, selection["pinsSha256"])
              and selection["bindingSha256"] == binding_sha256,
              "invalid authorization selection")
-    _validate_pin(
-        selection["pin"], context=context, binding_sha256=binding_sha256,
-    )
+    _validate_pin(selection["pin"], context=context,
+                  binding_sha256=binding_sha256, format_name=format_name)
     return selection
-
-
-def _pin_paths(pin):
-    return pin["approval"], pin["auxiliary"]
 
 
 def _payload_contract(environ):
@@ -761,6 +826,49 @@ def _measure_zip_entries(path, limits, label="ZIP archive"):
     return measured
 
 
+def _extract_outer_member(archive_path, member, digest, limit, destination):
+    """Extract one original inner upload member without recompression/modes."""
+    _require(type(member) is str and bool(member)
+             and _matches(SHA, digest) and _positive(limit),
+             "invalid outer upload member pin")
+    try:
+        with open(archive_path, "rb") as stream:
+            with zipfile.ZipFile(stream) as archive:
+                entries = [entry for entry in archive.infolist()
+                           if entry.filename == member]
+                _require(len(entries) == 1
+                         and entries[0].orig_filename == member
+                         and not entries[0].is_dir()
+                         and not (entries[0].external_attr & 0x18)
+                         and stat.S_IFMT(entries[0].external_attr >> 16)
+                         in (0, stat.S_IFREG)
+                         and entries[0].compress_type in (
+                             zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                         and not entries[0].flag_bits & 1
+                         and 0 < entries[0].file_size <= limit,
+                         "outer upload member is not a regular file")
+                measured = hashlib.sha256()
+                size = 0
+                with archive.open(entries[0]) as source, \
+                        open(destination, "xb") as target:
+                    for block in iter(lambda: source.read(1024 * 1024), b""):
+                        size += len(block)
+                        _require(size <= limit,
+                                 "outer upload member exceeds its size limit")
+                        measured.update(block)
+                        target.write(block)
+        destination.chmod(0o600)
+        _require(0 < size and "sha256:" + measured.hexdigest() == digest,
+                 "outer upload member differs from its pinned digest")
+    except Refused:
+        raise
+    except FileExistsError:
+        raise Refused("duplicate outer upload member") from None
+    except Exception:
+        raise Refused("outer upload member cannot be extracted") from None
+    return destination
+
+
 def _read_zip_member(path, name, limit):
     try:
         with open(path, "rb") as stream:
@@ -1019,8 +1127,18 @@ def policy_from_environment(environ=None):
         raise Refused(REFUSED) from None
 
 
-def authorize_from_environment(environ=None):
-    """Validate the environment-scoped owner pin without artifact I/O or token."""
+def _load_tool_lock(environ):
+    import package_tools
+
+    path = environ.get("INTCAD_LINUX_TAR_POLICY")
+    _require(type(path) is str and bool(path), "missing tarball policy path")
+    return package_tools.load_tool_lock(Path(path).parent / TOOL_LOCK_NAME)
+
+
+def authorize_from_environment(environ=None, *, format_name=TARBALL_FORMAT):
+    """Select this format's same-run inputs pins without artifact I/O or token."""
+    import package_inputs_workflow as input_workflow
+
     environ = os.environ if environ is None else environ
     try:
         context = _current_context(environ)
@@ -1030,22 +1148,47 @@ def authorize_from_environment(environ=None):
         binding_sha256 = _environment_text(environ, "RELEASE_BINDING_SHA256", SHA)
         _require(environ.get("LINUX_PAYLOAD_BINDING_SHA256") == binding_sha256,
                  "verified payload and release bindings differ")
-        pin = _load_runtime_pin(
-            environ, context=context, binding_sha256=binding_sha256,
+        kind = _format_kind(format_name)
+        tool_lock = _load_tool_lock(environ)
+        pins, pins_raw, pins_sha = input_workflow.parse_input_pins(
+            environ.get(INPUT_PINS_ENV), "linux", context, tool_lock,
         )
+        _require(pins["bindingSha256"] == binding_sha256,
+                 "Linux inputs pins binding differs from the release admission")
+        pin = {
+            "lane": "linux",
+            "bindingSha256": pins["bindingSha256"],
+            "run": pins["run"],
+            "version": pins["version"],
+            "source": pins["source"],
+            "sourceDateEpoch": pins["sourceDateEpoch"],
+            "toolLockSha256": pins["toolLockSha256"],
+            "upload": pins["upload"],
+            "members": pins["members"],
+            "format": kind,
+            "approval": pins["formats"][kind],
+            "auxiliary": {
+                "member": pins["stage"]["auxiliaryMember"],
+                "sha256": pins["stage"]["auxiliarySha256"],
+            },
+        }
+        _validate_pin(pin, context=context, binding_sha256=binding_sha256,
+                      format_name=format_name)
         work = _work(environ, create=True)
         selection = {
             "schemaVersion": 1,
             "kind": SELECTION_KIND,
             "policySha256": _sha(policy_raw),
             "bindingSha256": binding_sha256,
+            "pinsSha256": pins_sha,
             "pin": pin,
         }
+        raw = (json.dumps(selection, separators=(",", ":"),
+                          sort_keys=True) + "\n").encode()
+        _require(len(raw) <= MAX_SELECTION_BYTES,
+                 "authorization selection exceeds its size limit")
         guard = work / SELECTION_NAME
-        _write_private(
-            guard,
-            (json.dumps(selection, separators=(",", ":"), sort_keys=True) + "\n").encode(),
-        )
+        _write_private(guard, raw)
         _write_output(environ, {"authorized": "true", "guard": str(guard)})
         return guard
     except (Held, Refused):
@@ -1054,24 +1197,31 @@ def authorize_from_environment(environ=None):
         raise Refused(REFUSED) from None
 
 
-def _validate_policy_selection(environ, *, context, binding_sha256):
+def _validate_policy_selection(environ, *, context, binding_sha256,
+                               format_name=TARBALL_FORMAT):
     policy_raw, _ = _load_policy(environ, require_enabled=True)
     selection = _load_selection(
         environ, context=context, binding_sha256=binding_sha256,
+        format_name=format_name,
     )
     _require(selection["policySha256"] == _sha(policy_raw),
              "authorization selection differs from the versioned policy")
     return selection
 
 
-def acquire_from_environment(environ=None, *, format_name=TARBALL_FORMAT):
-    """Read and measure exact by-ID inputs into private staging; no producer."""
+def acquire_from_environment(environ=None, *, format_name=TARBALL_FORMAT,
+                             now=None):
+    """Measure the pinned outer upload by ID and stage original inner bytes."""
+    import package_inputs
+    import package_inputs_workflow as input_workflow
+
     environ = os.environ if environ is None else environ
     try:
         context = _current_context(environ)
         binding_sha256 = _environment_text(environ, "RELEASE_BINDING_SHA256", SHA)
         selection = _validate_policy_selection(
             environ, context=context, binding_sha256=binding_sha256,
+            format_name=format_name,
         )
         pin = selection["pin"]
 
@@ -1086,13 +1236,15 @@ def acquire_from_environment(environ=None, *, format_name=TARBALL_FORMAT):
                  and expected["workflow_sha"] == context["workflow_sha"]
                  and expected["binding_sha256"] == binding_sha256,
                  "release admission is not from this protected run")
+        _require(pin["source"]["revision"] == expected["source_revision"]
+                 and pin["source"]["tree"] == expected["source_tree"]
+                 and pin["source"]["lockSha256"] == expected["lock_sha256"],
+                 "Linux inputs pins source differs from the release admission")
 
-        approval_pin, auxiliary_pin = _pin_paths(pin)
         admission_id = _environment_number(environ, "ADMISSION_ARTIFACT_ID")
         admission_digest = _environment_text(environ, "ADMISSION_ARCHIVE_SHA256", SHA)
         identifiers = (
-            admission_id, approval_pin["artifactId"], auxiliary_pin["artifactId"],
-            pins.artifact_id,
+            admission_id, pin["upload"]["artifactId"], pins.artifact_id,
         )
         _require(len(set(identifiers)) == len(identifiers),
                  "artifact IDs must be independent")
@@ -1104,9 +1256,11 @@ def acquire_from_environment(environ=None, *, format_name=TARBALL_FORMAT):
         except FileExistsError:
             raise Refused("tarball staging directory already exists") from None
         staging.chmod(0o700)
+        upload_limit = input_workflow.upload_limit("linux")
         reader = transport.make_reader(
             gh_path=environ.get("INTCAD_LINUX_TAR_GH_PATH"),
             token=environ.get("INTCAD_LINUX_TAR_GH_TOKEN"),
+            allow_run_artifacts=True, max_zip_bytes=upload_limit,
         )
 
         admission_zip = staging / "admission.zip"
@@ -1122,26 +1276,49 @@ def acquire_from_environment(environ=None, *, format_name=TARBALL_FORMAT):
             admission_members["binding.json"], admission_members["admission.json"],
             binding_sha256=binding_sha256, context=context, expected=expected,
         )
+        _require(pin["version"] == binding["version"]
+                 and pin["source"] == {
+                     "revision": binding["sourceRevision"],
+                     "tree": binding["sourceTree"],
+                     "lockSha256": binding["lockSha256"],
+                 },
+                 "Linux inputs pins differ from the admitted release binding")
         binding_path = _write_input(staging, "binding.json", admission_members["binding.json"])
 
-        approval_zip = staging / "approval.zip"
-        _require(format_name in (TARBALL_FORMAT, *producer.FORMAT_TOOLS), "unsupported acquisition format")
+        outer_zip = staging / "intcad-package-inputs-linux.zip"
+        upload_document = {
+            "lane": "linux", "run": pin["run"], "upload": pin["upload"],
+            "members": pin["members"],
+        }
+        sampled, min_lifetime = package_inputs._sampled_time(
+            now, package_inputs.MIN_LIFETIME)
+        input_workflow.verify_input_upload(
+            reader, context, upload_document, outer_zip,
+            now=sampled, min_lifetime=min_lifetime,
+        )
+        member_limits = input_workflow.member_limits("linux")
         limits = {"nfpm": 128 * 1024 * 1024, "dpkg-deb": 16 * 1024 * 1024,
                   "rpm": 16 * 1024 * 1024, "rpm2cpio": 16 * 1024 * 1024,
                   "nfpm.yaml": 64 * 1024, "postinst.sh": 64 * 1024,
                   "appimagetool": 128 * 1024 * 1024, "runtime": 16 * 1024 * 1024,
                   "unsquashfs": 16 * 1024 * 1024, "AppRun": 64 * 1024}
         tool_limits = {name: limits[name] for name in producer.FORMAT_TOOLS.get(format_name, ())}
-        _download_artifact(
-            reader, approval_pin["artifactId"],
-            APPROVAL_ARTIFACT_NAME if not tool_limits else f"intcad-linux-{format_name}-approval",
-            approval_pin["archiveSha256"], MAX_APPROVAL_ARCHIVE_BYTES, approval_zip,
+        approval_zip = staging / "approval.zip"
+        approval_member = pin["approval"]["approvalMember"]
+        _extract_outer_member(
+            outer_zip, approval_member,
+            pin["approval"]["approvalArchiveSha256"],
+            member_limits[approval_member], approval_zip,
         )
         approval_members = _read_zip_entries(
             approval_zip, {"approval.json": MAX_APPROVAL_BYTES} | tool_limits,
         )
+        _require(_sha(approval_members["approval.json"])
+                 == pin["approval"]["approvalSha256"],
+                 "approval JSON differs from its pinned digest")
         approval = _validate_approval(
-            approval_members["approval.json"], pin=approval_pin["sha256"],
+            approval_members["approval.json"],
+            pin=pin["approval"]["approvalSha256"],
             binding=binding, facts=facts, format_name=format_name,
         )
         for name in tool_limits:
@@ -1151,11 +1328,10 @@ def acquire_from_environment(environ=None, *, format_name=TARBALL_FORMAT):
         approval_path = _write_input(staging, "approval.json", approval_members["approval.json"])
 
         auxiliary_zip = staging / "auxiliary.zip"
-        _download_artifact(
-            reader, auxiliary_pin["artifactId"],
-            AUXILIARY_ARTIFACT_NAME if not tool_limits else f"intcad-linux-{format_name}-auxiliary",
-            auxiliary_pin["archiveSha256"], MAX_AUXILIARY_ARCHIVE_BYTES,
-            auxiliary_zip,
+        auxiliary_member = pin["auxiliary"]["member"]
+        _extract_outer_member(
+            outer_zip, auxiliary_member, pin["auxiliary"]["sha256"],
+            member_limits[auxiliary_member], auxiliary_zip,
         )
         _check_auxiliary(auxiliary_zip, approval)
         auxiliary_root = _extract_auxiliary(
@@ -1204,7 +1380,9 @@ def _load_manifest(environ, *, context, binding_sha256, pin):
     raw = _read_regular(path, MAX_MANIFEST_BYTES, "acquisition manifest")
     manifest = _json(raw, "acquisition manifest")
     _require(type(manifest) is dict and set(manifest) == ACQUISITION_FIELDS
+             and type(manifest["schemaVersion"]) is int
              and manifest["schemaVersion"] == 1
+             and type(manifest["kind"]) is str
              and manifest["kind"] == ACQUISITION_KIND
              and _matches(SHA, manifest["policySha256"])
              and manifest["bindingSha256"] == binding_sha256
@@ -1220,7 +1398,7 @@ def _load_manifest(environ, *, context, binding_sha256, pin):
              "release binding file does not match the admitted binding digest")
     approval = _validate_file_record(
         manifest["approval"], root=staging, label="approval",
-        expected_sha=pin["approval"]["sha256"],
+        expected_sha=pin["approval"]["approvalSha256"],
     )
     payload = _validate_file_record(
         manifest["payload"], root=staging, label="payload",
@@ -1239,7 +1417,7 @@ def _load_manifest(environ, *, context, binding_sha256, pin):
     return manifest, staging, binding, approval, auxiliary_path, payload, facts
 
 
-def stage_from_environment(environ=None):
+def stage_from_environment(environ=None, *, format_name=TARBALL_FORMAT):
     """Token-free: revalidate private staging and run the strict producer."""
     environ = os.environ if environ is None else environ
     try:
@@ -1247,6 +1425,7 @@ def stage_from_environment(environ=None):
         binding_sha256 = _environment_text(environ, "RELEASE_BINDING_SHA256", SHA)
         selection = _validate_policy_selection(
             environ, context=context, binding_sha256=binding_sha256,
+            format_name=format_name,
         )
         pin = selection["pin"]
         _require(environ.get("RELEASE_APPROVED") == "true",
@@ -1279,8 +1458,8 @@ def stage_from_environment(environ=None):
                  == binding_sha256,
                  "release binding pin mismatch")
         raw_approval = _read_regular(approval_path, MAX_APPROVAL_BYTES, "tarball approval")
-        _require(_sha(raw_approval) == pin["approval"]["sha256"],
-                 "approval bytes do not match the owner pin")
+        _require(_sha(raw_approval) == pin["approval"]["approvalSha256"],
+                 "approval bytes do not match the pins")
         approval = _json(raw_approval, "tarball approval")
         try:
             producer._validate_approval(approval)
@@ -1295,7 +1474,7 @@ def stage_from_environment(environ=None):
             verified_facts=facts,
             expected_binding=binding_path,
             approval_path=approval_path,
-            approval_sha256=pin["approval"]["sha256"],
+            approval_sha256=pin["approval"]["approvalSha256"],
             auxiliary_snapshot=auxiliary,
             output=published,
         )
@@ -1336,7 +1515,9 @@ def _validate_upload_members(archive, *, name, expected_tar, expected_handoff, b
     handoff = _json(raw_handoff, "uploaded tar handoff")
     _require(type(handoff) is dict
              and set(handoff) == {"schemaVersion", "kind", "binding", "tarball"}
+             and type(handoff["schemaVersion"]) is int
              and handoff["schemaVersion"] == 1
+             and type(handoff["kind"]) is str
              and handoff["kind"] == "intcad-client-linux-tarball-handoff",
              "invalid uploaded tar handoff")
     _require(handoff["binding"] == binding, "uploaded tar handoff binding mismatch")
@@ -2672,8 +2853,22 @@ def readback_from_environment(environ=None):
         raise Refused(REFUSED) from None
 
 
+class _RefusingArgumentParser(argparse.ArgumentParser):
+    """Argument errors become fixed refusals without usage or argv output."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs["add_help"] = False
+        super().__init__(*args, **kwargs)
+
+    def error(self, message):
+        raise Refused("invalid command line")
+
+    def exit(self, status=0, message=None):
+        raise Refused("invalid command line")
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _RefusingArgumentParser(description=__doc__)
     parser.add_argument(
         "mode",
         choices=(
@@ -2682,16 +2877,24 @@ def main(argv=None):
         ),
     )
     parser.add_argument("consumer", nargs="?", choices=FANOUT_CONSUMERS)
-    arguments = parser.parse_args(argv)
+    parser.add_argument(
+        "--format", choices=(TARBALL_FORMAT, *producer.FORMAT_TOOLS),
+        default=TARBALL_FORMAT,
+    )
+    try:
+        arguments = parser.parse_args(argv)
+    except (Refused, SystemExit):
+        print(REFUSED, file=sys.stderr)
+        return 1
     try:
         if arguments.mode == "policy":
             policy_from_environment()
         elif arguments.mode == "authorize":
-            authorize_from_environment()
+            authorize_from_environment(format_name=arguments.format)
         elif arguments.mode == "acquire":
-            acquire_from_environment()
+            acquire_from_environment(format_name=arguments.format)
         elif arguments.mode == "stage":
-            stage_from_environment()
+            stage_from_environment(format_name=arguments.format)
         elif arguments.mode == "readback":
             readback_from_environment()
         elif arguments.mode == "intake":
@@ -2701,10 +2904,16 @@ def main(argv=None):
         else:
             smoke_from_environment(consumer_name=arguments.consumer)
     except Held as error:
-        print(f"Linux tarball held: {error}", file=sys.stderr)
+        if arguments.mode == "track":
+            print(f"Linux tarball held: {error}", file=sys.stderr)
+        else:
+            print(HELD_MESSAGE, file=sys.stderr)
         return 78
     except Refused as error:
-        print(f"Linux tarball staging refused: {error}", file=sys.stderr)
+        if arguments.mode in ("smoke", "intake", "track"):
+            print(f"Linux tarball staging refused: {error}", file=sys.stderr)
+        else:
+            print(REFUSED, file=sys.stderr)
         return 1
     except Exception:
         print(REFUSED, file=sys.stderr)
@@ -2712,7 +2921,7 @@ def main(argv=None):
     if arguments.mode == "policy":
         print("PASS: default-closed tarball policy read; no artifact or secret access.")
     elif arguments.mode == "authorize":
-        print("PASS: owner runtime pin selected; no artifact or token access.")
+        print("PASS: same-run Linux inputs pins selected; no artifact or token access.")
     elif arguments.mode == "acquire":
         print(ACQUIRED)
     elif arguments.mode == "stage":

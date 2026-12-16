@@ -728,6 +728,8 @@ class TransportRouteTests(GitHubPayloadTests):
             (PREFIX + "artifacts/1\n", bridge.MAX_METADATA_BYTES),
             (PREFIX + "artifacts/1?per_page=10", bridge.MAX_METADATA_BYTES),
             (PREFIX + "artifacts/1/zip/extra", bridge.MAX_PAYLOAD_BYTES),
+            (PREFIX + "runs/1/artifacts?per_page=100&page=1",
+             4 * 1024 * 1024),
             (PREFIX + "artifacts/1", bridge.MAX_METADATA_BYTES - 1),
             (PREFIX + "artifacts/1/zip", 0),
             (PREFIX + "artifacts/1/zip", bridge.MAX_PAYLOAD_BYTES + 1),
@@ -743,6 +745,32 @@ class TransportRouteTests(GitHubPayloadTests):
                 reader.download(PREFIX + "artifacts/1", bridge.MAX_PAYLOAD_BYTES,
                                 io.BytesIO())
             spawn.assert_not_called()
+
+    def test_optional_reader_allows_only_exact_listing_route_and_scoped_zip_limit(self):
+        reader = bridge.make_reader(
+            gh_path=self.cli, token=TOKEN, allow_run_artifacts=True,
+            max_zip_bytes=123456)
+        listing = f"{PREFIX}runs/1/artifacts?per_page=100&page=1"
+        with patch.object(bridge, "_read_cli", return_value=b"{}") as read:
+            self.assertEqual(reader.fetch(listing, 4 * 1024 * 1024), b"{}")
+            self.assertEqual(read.call_count, 1)
+            for path, limit in (
+                (f"{PREFIX}runs/1/artifacts?per_page=100&page=6",
+                 4 * 1024 * 1024),
+                (f"{PREFIX}runs/0/artifacts?per_page=100&page=1",
+                 4 * 1024 * 1024),
+                (listing, 4 * 1024 * 1024 + 1),
+                (listing, 4 * 1024 * 1024 - 1),
+            ):
+                with self.subTest(path=path, limit=limit):
+                    with self.assertRaises(RuntimeError):
+                        reader.fetch(path, limit)
+            reader.download(PREFIX + "artifacts/1/zip", 123456,
+                            io.BytesIO())
+            self.assertEqual(read.call_count, 2)
+            with self.assertRaises(RuntimeError):
+                reader.download(PREFIX + "artifacts/1/zip", 123457,
+                                io.BytesIO())
 
     def test_requires_explicit_existing_executable_and_plain_token(self):
         with patch.object(bridge.subprocess, "Popen") as spawn:

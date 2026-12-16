@@ -1,6 +1,8 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
+import io
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -16,6 +18,29 @@ from test_linux_format_readback import (
 
 
 class DebProducerTests(unittest.TestCase):
+    def test_main_refusals_print_only_fixed_category(self):
+        sentinel = "intcad-deb-sentinel-token"
+        for argv in (["bogus"], ["acquire", "--format", "x"], ["-h"],
+                     ["--help"], ["acquire", "--" + sentinel]):
+            with self.subTest(argv=argv):
+                stderr = io.StringIO()
+                with patch.object(sys, "argv", ["linux_deb_workflow.py", *argv]), \
+                        redirect_stderr(stderr):
+                    status = workflow.main()
+                self.assertEqual(status, 1)
+                self.assertEqual(stderr.getvalue().strip(),
+                                 workflow.REFUSED_MESSAGE)
+                self.assertNotIn(sentinel, stderr.getvalue())
+        stderr = io.StringIO()
+        with patch.object(sys, "argv", ["linux_deb_workflow.py", "acquire"]), \
+                patch.object(workflow.intake, "acquire_from_environment",
+                             side_effect=workflow.intake.Refused(sentinel)), \
+                redirect_stderr(stderr):
+            status = workflow.main()
+        self.assertEqual(status, 1)
+        self.assertEqual(stderr.getvalue().strip(), workflow.REFUSED_MESSAGE)
+        self.assertNotIn(sentinel, stderr.getvalue())
+
     def test_uploaded_deb_readback_binds_same_run_id_and_exact_member(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

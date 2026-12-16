@@ -120,7 +120,8 @@ LANE_JOBS = {
 }
 LANES = ("linux", "msi", "dmg")
 CALLED_WORKFLOW = f"{payload.REPOSITORY}/.github/workflows/desktop-build.yml"
-GATE_ENVIRONMENT = intake.POLICY_ENVIRONMENT
+# Legacy waiting-run gate retained until 8d removes it with the old consumers.
+GATE_ENVIRONMENT = "intcad-linux-tarball-approval"
 NATIVE_LABELS = {
     kind: lanes[0] for kind, lanes in native_workflow.LANES.items()
 }

@@ -56,9 +56,12 @@ Inputs (environment only; no arguments, headers, paths or tokens in argv):
     appends only fixed, small payload facts as ``key=value`` lines; it never
     writes archive bytes or raw provider data.
 
-Fixed routes are only the Client by-ID artifact metadata endpoint, the Client
+Fixed routes are the Client by-ID artifact metadata endpoint, the Client
 artifact ZIP endpoint and the same endpoints for the separately pinned receipt
-artifact. No run, job, log, release or other repository route is accepted.
+artifact. An explicitly opted-in reader may also read the exact same-repository
+run artifact listing route (``runs/<run>/artifacts?per_page=100&page=1..5``)
+and use the shared package-input upload bound for the artifact ZIP. No job,
+log, release or other repository route is accepted.
 
 The payload ZIP is streamed into an unnamed file in a private mode-0700
 temporary directory using the bounded size from the authenticated by-ID
@@ -120,6 +123,9 @@ _PREFIX = f"repos/{REPOSITORY}/actions/"
 _ID = r"[1-9][0-9]{0,19}"
 _METADATA_ROUTE = re.compile(re.escape(_PREFIX) + rf"artifacts/{_ID}")
 _ZIP_ROUTE = re.compile(re.escape(_PREFIX) + rf"artifacts/{_ID}/zip")
+_RUN_ARTIFACTS_ROUTE = re.compile(
+    re.escape(_PREFIX) + rf"runs/{_ID}/artifacts\?per_page=100&page=[1-5]")
+MAX_RUN_ARTIFACTS_BYTES = 4 * 1024 * 1024
 _TIMEOUT_SECONDS = 300
 _REAP_SECONDS = 5
 _TEMP_ROOT = "/tmp"
@@ -150,15 +156,19 @@ def _zip_path(artifact_id):
     return f"{_PREFIX}artifacts/{artifact_id}/zip"
 
 
-def _check_route(path, limit):
+def _check_route(path, limit, *, allow_run_artifacts=False,
+                 max_zip_bytes=MAX_PAYLOAD_BYTES):
     _require(type(path) is str and type(limit) is int)
     if _METADATA_ROUTE.fullmatch(path) is not None:
         _require(limit == MAX_METADATA_BYTES)
         return
+    if allow_run_artifacts and _RUN_ARTIFACTS_ROUTE.fullmatch(path) is not None:
+        _require(limit == MAX_RUN_ARTIFACTS_BYTES)
+        return
     _require(_ZIP_ROUTE.fullmatch(path) is not None)
     # The payload ZIP uses the authenticated metadata length; the receipt ZIP
-    # uses its own fixed bound. Both stay within the archive transport bound.
-    _require(0 < limit <= MAX_PAYLOAD_BYTES)
+    # uses its own fixed bound. Callers may only lower this bound.
+    _require(0 < limit <= max_zip_bytes)
 
 
 def _read_regular(path, limit):
@@ -434,8 +444,9 @@ def _download_receipt(reader, artifact_id, receipt_raw, directory,
         _check_receipt_zip(stream, receipt_raw)
 
 
-def make_reader(*, gh_path, token):
-    """Return a reader for the fixed Client by-ID artifact routes."""
+def make_reader(*, gh_path, token, allow_run_artifacts=False,
+                max_zip_bytes=MAX_PAYLOAD_BYTES):
+    """Return a reader for fixed Client by-ID artifact routes and limits."""
     try:
         executable = Path(gh_path)
         _require(executable.is_absolute() and executable.is_file()
@@ -444,15 +455,22 @@ def make_reader(*, gh_path, token):
         raise RuntimeError(_FAILURE) from None
     _require(type(token) is str
              and re.fullmatch(r"[!-~]+", token) is not None)
-    return _Reader(str(executable), token)
+    _require(type(allow_run_artifacts) is bool
+             and _positive_int(max_zip_bytes))
+    return _Reader(str(executable), token, allow_run_artifacts,
+                   max_zip_bytes)
 
 
 class _Reader:
-    __slots__ = ("_executable", "_token")
+    __slots__ = ("_executable", "_token", "_allow_run_artifacts",
+                 "_max_zip_bytes")
 
-    def __init__(self, executable, token):
+    def __init__(self, executable, token, allow_run_artifacts=False,
+                 max_zip_bytes=MAX_PAYLOAD_BYTES):
         self._executable = executable
         self._token = token
+        self._allow_run_artifacts = allow_run_artifacts
+        self._max_zip_bytes = max_zip_bytes
 
     def fetch(self, path, limit):
         return self._invoke(path, limit, None)
@@ -462,7 +480,9 @@ class _Reader:
         self._invoke(path, limit, sink)
 
     def _invoke(self, path, limit, sink):
-        _check_route(path, limit)
+        _check_route(path, limit,
+                     allow_run_artifacts=self._allow_run_artifacts,
+                     max_zip_bytes=self._max_zip_bytes)
         try:
             with tempfile.TemporaryDirectory(dir=_TEMP_ROOT) as home:
                 environment = {

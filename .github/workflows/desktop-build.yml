@@ -2137,11 +2137,10 @@ jobs:
   linux_tar_input:
     name: Produce and verify the private Linux tarball
     # The tarball is a release format, not part of an ordinary direct dispatch.
-    # It waits only for the verified Linux payload, protected admission and the
-    # versioned enable switch. The protected approval environment is referenced
-    # only on this job, so a disabled policy skips it without scheduling a
-    # deployment or reading its secrets.
-    needs: [linux_tar_policy, linux_build_payload, release_admission]
+    # It waits only for the verified Linux payload, protected admission, the
+    # versioned enable switch and the same-run Linux inputs pins. A disabled
+    # policy skips it before any download.
+    needs: [linux_tar_policy, linux_build_payload, release_admission, inputs_linux]
     if: >-
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
@@ -2172,23 +2171,14 @@ jobs:
       needs.linux_build_payload.outputs.intcad_cli_sha256 != '' &&
       needs.linux_build_payload.outputs.intcad_cli_bytes != '' &&
       needs.release_admission.outputs.artifact_id != '' &&
-      needs.release_admission.outputs.artifact_digest != ''
-    # Owner-provisioned protected environment. Required reviewers must not
-    # include the submitter, deployment branches must be protected main, and
-    # the environment secret must be uniquely scoped (no repo/org fallback).
-    # This workflow does not create or configure the environment.
-    environment:
-      name: intcad-linux-tarball-approval
+      needs.release_admission.outputs.artifact_digest != '' &&
+      needs.inputs_linux.result == 'success' &&
+      needs.inputs_linux.outputs.pins != ''
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     permissions:
       actions: read
       contents: read
-    # Actionlint cannot infer an environment-secret name from the repository
-    # schema. The value below is only the fixed secret name; the secret itself
-    # is resolved from this job's protected environment when the job starts.
-    env:
-      INTCAD_LINUX_TAR_ENVIRONMENT_SECRET: INTCAD_LINUX_TAR_ENVIRONMENT_PIN
     outputs:
       verified: ${{ steps.readback.outputs.verified }}
       artifact_id: ${{ steps.readback.outputs.artifact_id }}
@@ -2206,15 +2196,14 @@ jobs:
     steps:
       - *control
 
-      # The environment-scoped owner pin is the only source of the exact
-      # approval and auxiliary artifact IDs/digests for this attempt. It is
-      # validated without an artifact token or download. An approved
-      # environment without this pin is not evidence.
-      - name: Select the owner runtime pin for this protected attempt
+      # The same-run Linux inputs pins are the only source of the exact
+      # approval and auxiliary identities for this attempt. They are
+      # validated without an artifact token or download.
+      - name: Select the same-run Linux inputs pins for this protected attempt
         id: authorize
         env:
           INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
-          INTCAD_LINUX_TAR_RUNTIME_PIN: ${{ secrets[env.INTCAD_LINUX_TAR_ENVIRONMENT_SECRET] }}
+          INTCAD_LINUX_TAR_INPUT_PINS: ${{ needs.inputs_linux.outputs.pins }}
           RELEASE_APPROVED: ${{ needs.release_admission.outputs.approved }}
           RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
           LINUX_PAYLOAD_BINDING_SHA256: ${{ needs.linux_build_payload.outputs.binding_sha256 }}
@@ -2227,7 +2216,7 @@ jobs:
         run: python3 -B control/.github/scripts/desktop_build_gh.py
 
       # Token-bearing read/measure step. It downloads only fixed by-ID
-      # artifacts, validates the exact admission and owner pins, and stages
+      # artifacts, validates the exact admission and selected pins, and stages
       # private inputs. It does not run the tar producer.
       - name: Acquire and measure the exact approved inputs
         id: acquire
@@ -2327,7 +2316,7 @@ jobs:
 
   linux_deb:
     name: Package and verify DEB independently
-    needs: [linux_tar_policy, linux_build_payload, release_admission]
+    needs: [linux_tar_policy, linux_build_payload, release_admission, inputs_linux]
     if: >-
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
@@ -2358,16 +2347,14 @@ jobs:
       needs.linux_build_payload.outputs.intcad_cli_sha256 != '' &&
       needs.linux_build_payload.outputs.intcad_cli_bytes != '' &&
       needs.release_admission.outputs.artifact_id != '' &&
-      needs.release_admission.outputs.artifact_digest != ''
-    environment:
-      name: intcad-linux-tarball-approval
+      needs.release_admission.outputs.artifact_digest != '' &&
+      needs.inputs_linux.result == 'success' &&
+      needs.inputs_linux.outputs.pins != ''
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     permissions:
       actions: read
       contents: read
-    env:
-      INTCAD_LINUX_TAR_ENVIRONMENT_SECRET: INTCAD_LINUX_DEB_ENVIRONMENT_PIN
     outputs:
       verified: ${{ steps.readback.outputs.verified }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
@@ -2378,28 +2365,27 @@ jobs:
     steps:
       - *control
 
-      # The environment-scoped owner pin is the only source of the exact
-      # approval and auxiliary artifact IDs/digests for this attempt. It is
-      # validated without an artifact token or download. An approved
-      # environment without this pin is not evidence.
-      - name: Select the owner runtime pin for this protected attempt
+      # The same-run Linux inputs pins are the only source of the exact
+      # approval and auxiliary identities for this attempt. They are
+      # validated without an artifact token or download.
+      - name: Select the same-run Linux inputs pins for this protected attempt
         id: authorize
         env:
           INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
-          INTCAD_LINUX_TAR_RUNTIME_PIN: ${{ secrets[env.INTCAD_LINUX_TAR_ENVIRONMENT_SECRET] }}
+          INTCAD_LINUX_TAR_INPUT_PINS: ${{ needs.inputs_linux.outputs.pins }}
           RELEASE_APPROVED: ${{ needs.release_admission.outputs.approved }}
           RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
           LINUX_PAYLOAD_BINDING_SHA256: ${{ needs.linux_build_payload.outputs.binding_sha256 }}
         run: |
           INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
-          python3 -B control/.github/release-drafts/linux_tarball_workflow.py authorize
+          python3 -B control/.github/release-drafts/linux_tarball_workflow.py authorize --format deb
 
       - name: Provision the pinned official GitHub CLI
         id: provision_gh
         run: python3 -B control/.github/scripts/desktop_build_gh.py
 
       # Token-bearing read/measure step. It downloads only fixed by-ID
-      # artifacts, validates the exact admission and owner pins, and stages
+      # artifacts, validates the exact admission and selected pins, and stages
       # private inputs. It does not run the tar producer.
       - name: Acquire and measure the exact approved inputs
         id: acquire
@@ -2486,7 +2472,7 @@ jobs:
 
   linux_rpm:
     name: Package and verify RPM independently
-    needs: [linux_tar_policy, linux_build_payload, release_admission]
+    needs: [linux_tar_policy, linux_build_payload, release_admission, inputs_linux]
     if: >-
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
@@ -2517,16 +2503,14 @@ jobs:
       needs.linux_build_payload.outputs.intcad_cli_sha256 != '' &&
       needs.linux_build_payload.outputs.intcad_cli_bytes != '' &&
       needs.release_admission.outputs.artifact_id != '' &&
-      needs.release_admission.outputs.artifact_digest != ''
-    environment:
-      name: intcad-linux-tarball-approval
+      needs.release_admission.outputs.artifact_digest != '' &&
+      needs.inputs_linux.result == 'success' &&
+      needs.inputs_linux.outputs.pins != ''
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     permissions:
       actions: read
       contents: read
-    env:
-      INTCAD_LINUX_TAR_ENVIRONMENT_SECRET: INTCAD_LINUX_RPM_ENVIRONMENT_PIN
     outputs:
       verified: ${{ steps.readback.outputs.verified }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
@@ -2537,28 +2521,27 @@ jobs:
     steps:
       - *control
 
-      # The environment-scoped owner pin is the only source of the exact
-      # approval and auxiliary artifact IDs/digests for this attempt. It is
-      # validated without an artifact token or download. An approved
-      # environment without this pin is not evidence.
-      - name: Select the owner runtime pin for this protected attempt
+      # The same-run Linux inputs pins are the only source of the exact
+      # approval and auxiliary identities for this attempt. They are
+      # validated without an artifact token or download.
+      - name: Select the same-run Linux inputs pins for this protected attempt
         id: authorize
         env:
           INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
-          INTCAD_LINUX_TAR_RUNTIME_PIN: ${{ secrets[env.INTCAD_LINUX_TAR_ENVIRONMENT_SECRET] }}
+          INTCAD_LINUX_TAR_INPUT_PINS: ${{ needs.inputs_linux.outputs.pins }}
           RELEASE_APPROVED: ${{ needs.release_admission.outputs.approved }}
           RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
           LINUX_PAYLOAD_BINDING_SHA256: ${{ needs.linux_build_payload.outputs.binding_sha256 }}
         run: |
           INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
-          python3 -B control/.github/release-drafts/linux_tarball_workflow.py authorize
+          python3 -B control/.github/release-drafts/linux_tarball_workflow.py authorize --format rpm
 
       - name: Provision the pinned official GitHub CLI
         id: provision_gh
         run: python3 -B control/.github/scripts/desktop_build_gh.py
 
       # Token-bearing read/measure step. It downloads only fixed by-ID
-      # artifacts, validates the exact admission and owner pins, and stages
+      # artifacts, validates the exact admission and selected pins, and stages
       # private inputs. It does not run the tar producer.
       - name: Acquire and measure the exact approved inputs
         id: acquire
@@ -2645,7 +2628,7 @@ jobs:
 
   linux_appimage:
     name: Package and verify AppImage independently
-    needs: [linux_tar_policy, linux_build_payload, release_admission]
+    needs: [linux_tar_policy, linux_build_payload, release_admission, inputs_linux]
     if: >-
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
@@ -2676,16 +2659,14 @@ jobs:
       needs.linux_build_payload.outputs.intcad_cli_sha256 != '' &&
       needs.linux_build_payload.outputs.intcad_cli_bytes != '' &&
       needs.release_admission.outputs.artifact_id != '' &&
-      needs.release_admission.outputs.artifact_digest != ''
-    environment:
-      name: intcad-linux-tarball-approval
+      needs.release_admission.outputs.artifact_digest != '' &&
+      needs.inputs_linux.result == 'success' &&
+      needs.inputs_linux.outputs.pins != ''
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     permissions:
       actions: read
       contents: read
-    env:
-      INTCAD_LINUX_TAR_ENVIRONMENT_SECRET: INTCAD_LINUX_APPIMAGE_ENVIRONMENT_PIN
     outputs:
       verified: ${{ steps.readback.outputs.verified }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
@@ -2696,28 +2677,27 @@ jobs:
     steps:
       - *control
 
-      # The environment-scoped owner pin is the only source of the exact
-      # approval and auxiliary artifact IDs/digests for this attempt. It is
-      # validated without an artifact token or download. An approved
-      # environment without this pin is not evidence.
-      - name: Select the owner runtime pin for this protected attempt
+      # The same-run Linux inputs pins are the only source of the exact
+      # approval and auxiliary identities for this attempt. They are
+      # validated without an artifact token or download.
+      - name: Select the same-run Linux inputs pins for this protected attempt
         id: authorize
         env:
           INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
-          INTCAD_LINUX_TAR_RUNTIME_PIN: ${{ secrets[env.INTCAD_LINUX_TAR_ENVIRONMENT_SECRET] }}
+          INTCAD_LINUX_TAR_INPUT_PINS: ${{ needs.inputs_linux.outputs.pins }}
           RELEASE_APPROVED: ${{ needs.release_admission.outputs.approved }}
           RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
           LINUX_PAYLOAD_BINDING_SHA256: ${{ needs.linux_build_payload.outputs.binding_sha256 }}
         run: |
           INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
-          python3 -B control/.github/release-drafts/linux_tarball_workflow.py authorize
+          python3 -B control/.github/release-drafts/linux_tarball_workflow.py authorize --format appimage
 
       - name: Provision the pinned official GitHub CLI
         id: provision_gh
         run: python3 -B control/.github/scripts/desktop_build_gh.py
 
       # Token-bearing read/measure step. It downloads only fixed by-ID
-      # artifacts, validates the exact admission and owner pins, and stages
+      # artifacts, validates the exact admission and selected pins, and stages
       # private inputs. It does not run the tar producer.
       - name: Acquire and measure the exact approved inputs
         id: acquire
