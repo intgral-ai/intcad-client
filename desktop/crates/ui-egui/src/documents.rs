@@ -557,11 +557,17 @@ pub fn open_tab(app: &mut SolveApp, session: Session) -> Result<(), String> {
     }
     let at = app.docs.active + 1;
     let opened = session.path.clone();
+    let uid = session.uid;
     app.docs.slots.insert(at, Some(DocSlot::new(session)));
     if let Some(path) = &opened {
         crate::file_tree::reload_opened(app, path);
     }
     crate::agent_chat::follow_new_tab(app, |app| switch(app, at));
+    if app.session.uid != uid {
+        // The tab exists, but the window did not switch to it (a picker or save holds it): the
+        // caller is told the design was not opened as the active one.
+        return Err("the design opened in its tab, but switching to it is blocked".into());
+    }
     app.fit_view();
     Ok(())
 }

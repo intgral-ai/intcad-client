@@ -615,6 +615,7 @@ pub(crate) fn refresh_readiness(app: &mut SolveApp) {
 pub(crate) fn revoke_readiness(app: &mut SolveApp) {
     app.work_items_key = None;
     app.work_items_admitted = None;
+    crate::work_items_session::dispatch::invalidate_copy_transition(app);
     app.work_items_ready.store(0, std::sync::atomic::Ordering::Release);
 }
 

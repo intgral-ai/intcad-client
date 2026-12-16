@@ -2954,7 +2954,7 @@ pub(crate) fn start_work_save_admitted(
     let origin = app.session.path.clone().map(|design| (
         crate::tickets::WorkItemsRootKey::new(lease.copy()), design, lease.actor().account.clone(),
     ));
-    let completion = WorkSaveCompletion { req, admission, origin };
+    let completion = WorkSaveCompletion { req, admission, origin, post_save: None };
     if crate::execution_guard::check_application(app, &completion.req).is_err() {
         completion.finish(app, WorkSaveResult::Refused("ui.window_work_save_context_changed"));
     } else if let Err(error) = crate::save_job::start_for_work_with_turn_admitted(
@@ -3021,6 +3021,9 @@ pub(crate) struct WorkSaveCompletion {
     req: ControlRequest,
     admission: Admission,
     origin: Option<(crate::tickets::WorkItemsRootKey, String, String)>,
+    /// The exact design stamp the disk save produced, kept from adoption through recording: the
+    /// turn pin advances only to this stamp, never to a revision a person edited afterwards.
+    post_save: Option<solidcraft_engine::DocumentStamp>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -3069,15 +3072,16 @@ fn dedicated_project_write(req: &ControlRequest) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 /// A successful Work Items write that moved the design (a save, or opening the Assistant's own
-/// contribution copy) advances the Assistant's turn pin to the resulting design stamp, only when
-/// the write's pre-call stamp was the pin. A person's edit or a refusal never reaches here.
+/// contribution copy) advances the Assistant's turn pin to the exact stamp that write produced,
+/// only when the write's pre-call stamp was the pin. A person's edit or a refusal never reaches
+/// here, and a later person's edit leaves the pin behind instead of being adopted.
 #[cfg(not(target_arch = "wasm32"))]
-fn advance_work_pin(app: &mut SolveApp, req: &ControlRequest) {
+fn advance_work_pin_to(req: &ControlRequest, stamp: solidcraft_engine::DocumentStamp) {
     let (Some(slot), Some(pre)) = (&req.work_pin, &req.work_document) else { return };
     if let Ok(mut pin) = slot.lock()
         && pin.as_ref() == Some(pre)
     {
-        *pin = Some(app.session.document_stamp());
+        *pin = Some(stamp);
     }
 }
 
@@ -3087,9 +3091,11 @@ impl WindowWorkCompletion {
         self.req.work_started.clone()
     }
 
-    pub(crate) fn finish(self, app: &mut SolveApp, reply: Value, may_have_written: bool, moved_design: bool) {
-        if moved_design && reply["ok"] == true {
-            advance_work_pin(app, &self.req);
+    pub(crate) fn finish(self, app: &mut SolveApp, reply: Value, may_have_written: bool, pin_to: Option<solidcraft_engine::DocumentStamp>) {
+        if reply["ok"] == true
+            && let Some(stamp) = pin_to
+        {
+            advance_work_pin_to(&self.req, stamp);
         }
         let evidence = if reply["ok"] == true {
             ResultEvidence::Effect
@@ -3156,9 +3162,16 @@ fn work_save_response(app: &SolveApp, status: &str, key: &str) -> ControlRespons
 
 #[cfg(not(target_arch = "wasm32"))]
 impl WorkSaveCompletion {
+    /// The exact stamp the adopted save left, carried until its recording finishes.
+    pub(crate) fn set_post_save(&mut self, stamp: solidcraft_engine::DocumentStamp) {
+        self.post_save = Some(stamp);
+    }
+
     pub(crate) fn finish(self, app: &mut SolveApp, result: WorkSaveResult) {
-        if !matches!(result, WorkSaveResult::Refused(_) | WorkSaveResult::SaveUnverified | WorkSaveResult::RecordUnverified) {
-            advance_work_pin(app, &self.req);
+        if let Some(stamp) = self.post_save
+            && !matches!(result, WorkSaveResult::Refused(_) | WorkSaveResult::SaveUnverified | WorkSaveResult::RecordUnverified)
+        {
+            advance_work_pin_to(&self.req, stamp);
         }
         if let Some((checkout, design, account)) = self.origin {
             crate::tickets::record_design_notice(app, checkout, design, account,

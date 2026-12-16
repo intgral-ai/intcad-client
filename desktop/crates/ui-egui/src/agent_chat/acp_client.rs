@@ -183,9 +183,6 @@ struct PackagedCad {
     /// command that ran on it: a Work Items call is judged against what the agent saw, never
     /// against a person's edit UI polling picked up while the model was thinking.
     turn_pin: Arc<std::sync::Mutex<Option<DocumentStamp>>>,
-    /// The Assistant's own contribution copy was just opened: the running turn follows the new
-    /// design (one document/project change) instead of ending on it.
-    follow_copy: bool,
     next_active: Option<Arc<AtomicBool>>,
     next_check: Option<BridgeScopeCheck>,
     /// The app's live Work Items readiness, read before each bridged Work Items call.
@@ -271,6 +268,8 @@ impl Drop for PackagedCad {
 pub struct AcpBackend {
     proc: AgentProcess,
     cwd: std::path::PathBuf,
+    /// The window's one verified copy transition slot (see `dispatch::CopyTransition`).
+    copy_slot: Option<crate::work_items_session::dispatch::CopySlot>,
     bridge: Option<acp::McpBridge>,
     /// The agent's `initialize` reply: which routes the system note can take into a session.
     init: Value,
@@ -375,7 +374,6 @@ impl AcpBackend {
             wake,
             document: None,
             turn_pin: Arc::new(std::sync::Mutex::new(None)),
-            follow_copy: false,
             next_active: None,
             next_check: None,
             next_ready: None,
@@ -473,6 +471,7 @@ impl AcpBackend {
         let mut b = AcpBackend {
             proc,
             cwd,
+            copy_slot: None,
             bridge,
             init: Value::Null,
             note: acp::SYSTEM_NOTE.to_string(),
@@ -1274,27 +1273,39 @@ impl ChatBackend for AcpBackend {
     }
 
     fn set_project(&mut self, root: Option<&std::path::Path>) {
-        let follow = self.cad.as_mut().is_some_and(|cad| std::mem::take(&mut cad.follow_copy));
         if self.project.as_deref() != root {
-            // The Assistant's own contribution copy is the same project's work: the turn goes on.
-            if !follow {
+            // The Assistant's verified copy transition is the same project's work: the turn goes
+            // on there; every other project change still retires the turn.
+            let adopted_copy = self.cad.as_ref().and_then(|cad| cad.turn.as_ref().map(|turn| turn.document_id.clone())).is_some_and(|document| {
+                self.copy_slot.as_ref().and_then(|slot| slot.lock().ok().and_then(|held| held.as_ref().map(|t| t.document.document_id == document))).unwrap_or(false)
+            });
+            if !adopted_copy {
                 self.revoke_cad();
             }
             self.project = root.map(std::path::Path::to_path_buf);
         }
     }
 
-    fn follow_contribution_copy(&mut self) {
-        if let Some(cad) = &mut self.cad {
-            cad.follow_copy = true;
-        }
+    fn set_copy_slot(&mut self, slot: crate::work_items_session::dispatch::CopySlot) {
+        self.copy_slot = Some(slot);
     }
 
     fn set_document(&mut self, document_id: &str, revision: u64) {
         if let Some(cad) = &mut self.cad {
             if cad.document.as_ref().is_some_and(|previous| previous.document_id != document_id) {
-                if cad.follow_copy && cad.turn.is_some() {
-                    // The Assistant's own copy switch: the running turn adopts the copy's design.
+                // The running turn follows only the exact destination document recorded in the
+                // verified copy transition; any other document (or no transition) ends it.
+                let follows = self.copy_slot.as_ref().is_some_and(|slot| {
+                    let Ok(mut slot) = slot.lock() else { return false };
+                    match slot.as_mut() {
+                        Some(t) if t.document.document_id == document_id && t.document.revision == revision && !t.adopted => {
+                            t.adopted = true;
+                            true
+                        }
+                        _ => false,
+                    }
+                });
+                if follows && cad.turn.is_some() {
                     if let Some(turn) = cad.turn.as_mut() {
                         turn.document_id = document_id.to_owned();
                     }
@@ -1472,7 +1483,6 @@ pub(super) fn test_packaged_session_new(tickets: Option<&str>, guess: bool, prov
         wake: Arc::new(|| {}),
         document: None,
         turn_pin: Arc::new(std::sync::Mutex::new(None)),
-        follow_copy: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -1560,7 +1570,6 @@ awk -v rec="$rec" '
         wake,
         document: None,
         turn_pin: Arc::new(std::sync::Mutex::new(None)),
-        follow_copy: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -1671,7 +1680,6 @@ awk -v rec="$rec" -v first="$2" -v firstargs="$3" -v second="$4" -v secondargs="
         wake,
         document: None,
         turn_pin: Arc::new(std::sync::Mutex::new(None)),
-        follow_copy: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -1741,7 +1749,6 @@ awk -v rec="$rec" '
         wake,
         document: None,
         turn_pin: Arc::new(std::sync::Mutex::new(None)),
-        follow_copy: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -1809,7 +1816,6 @@ awk -v rec="$rec" -v first="$2" -v second="$3" '
         wake,
         document: None,
         turn_pin: Arc::new(std::sync::Mutex::new(None)),
-        follow_copy: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -1872,7 +1878,6 @@ awk -v rec="$rec" '
         wake,
         document: None,
         turn_pin: Arc::new(std::sync::Mutex::new(None)),
-        follow_copy: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -1959,7 +1964,6 @@ awk -v rec="$rec" -v argsfile="$argsfile" '
         wake,
         document: None,
         turn_pin: Arc::new(std::sync::Mutex::new(None)),
-        follow_copy: false,
         next_active: None,
         next_check: None,
         next_ready: None,
@@ -2050,7 +2054,6 @@ awk -v rec="$rec" '
         wake,
         document: None,
         turn_pin: Arc::new(std::sync::Mutex::new(None)),
-        follow_copy: false,
         next_active: None,
         next_check: None,
         next_ready: None,

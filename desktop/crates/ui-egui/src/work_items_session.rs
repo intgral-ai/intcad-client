@@ -419,12 +419,6 @@ impl WindowWork {
     /// Admit work for a binding only while the live window is exactly the bound one. Any change
     /// is a typed refusal; an already issued [`WorkLease`] is not affected.
     pub fn admit(&self, binding: &Binding, live: &WindowContext) -> Result<WorkLease, BindError> {
-        self.admit_as(binding, live, None)
-    }
-
-    /// The same, recording `agent` as the actor instead of the window's host identity: the
-    /// in-app Assistant acts as an agent for the signed-in account, never as the person.
-    pub fn admit_as(&self, binding: &Binding, live: &WindowContext, agent: Option<&str>) -> Result<WorkLease, BindError> {
         if binding.window != live.window {
             return Err(BindError::WrongWindow);
         }
@@ -443,8 +437,10 @@ impl WindowWork {
             return Err(BindError::ContextChanged);
         }
         let account = live.identity.account.as_deref().ok_or(BindError::SignedOut)?;
-        let actor = match agent.or(active.agent.as_deref()) {
-            Some(agent) => intcad_project::work_items::Actor::agent(account, agent)
+        // A binding with a pinned Assistant label records under that label only; the window's
+        // current host agent name never overrides it.
+        let actor = match active.agent.as_deref() {
+            Some(label) => intcad_project::work_items::Actor::agent(account, label)
                 .map_err(BindError::InvalidIdentity)?,
             None => actor_of(account, live.identity.agent.as_deref())?,
         };
@@ -599,6 +595,8 @@ pub fn context(app: &mut SolveApp) -> WindowContext {
 
 /// Bind this window's one conversation to a goal, after checking its live context.
 pub fn bind(app: &mut SolveApp, goal: impl Into<String>) -> Result<Binding, BindError> {
+    // Another binding ends any copy transition the previous one held.
+    crate::work_items_session::dispatch::invalidate_copy_transition(app);
     let context = context(app);
     // The in-app Assistant pins one validated actor label at binding: its own route never
     // recomputes it per call, and a later host-agent rename cannot change what it records.
@@ -624,13 +622,6 @@ pub(crate) fn release_conversation(app: &mut SolveApp) {
 pub fn admit(app: &mut SolveApp, binding: &Binding) -> Result<WorkLease, BindError> {
     let live = context(app);
     app.work_items_session.admit(binding, &live)
-}
-
-/// Admit work for the in-app Assistant: the lease's actor is `agent`, acting for the signed-in
-/// account, so the window records the Assistant's own changes as an agent's.
-pub fn admit_agent(app: &mut SolveApp, binding: &Binding, agent: &str) -> Result<WorkLease, BindError> {
-    let live = context(app);
-    app.work_items_session.admit_as(binding, &live, Some(agent))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -684,7 +675,11 @@ pub fn admit_with(
 
 /// End a conversation, freeing the one session slot in this window.
 pub fn end(app: &mut SolveApp, binding: &Binding) -> Result<(), BindError> {
-    app.work_items_session.end(binding)
+    let ended = app.work_items_session.end(binding);
+    if ended.is_ok() {
+        crate::work_items_session::dispatch::invalidate_copy_transition(app);
+    }
+    ended
 }
 
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]

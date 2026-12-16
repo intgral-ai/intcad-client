@@ -2312,12 +2312,23 @@ pub(crate) fn work_actor_name(app: &SolveApp) -> String {
     if name.is_empty() { "Intcad Assistant".to_owned() } else { name.to_owned() }
 }
 
-/// The Assistant's own contribution copy just opened in the window: the running turn follows it.
+/// The conversation turn running now, by its own id (the copy transition holds this exact turn).
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn follow_contribution_copy(app: &mut SolveApp) {
-    if let Some(backend) = app.agent_chat.backend.as_mut() {
-        backend.follow_contribution_copy();
-    }
+pub(crate) fn active_turn_id(app: &SolveApp) -> Option<u64> {
+    app.agent_chat
+        .turn
+        .as_ref()
+        .filter(|turn| turn.active.load(std::sync::atomic::Ordering::Relaxed))
+        .map(|turn| turn.id)
+}
+
+/// Whether the turn with this id is still the running conversation turn.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn turn_active(app: &SolveApp, id: u64) -> bool {
+    app.agent_chat
+        .turn
+        .as_ref()
+        .is_some_and(|turn| turn.id == id && turn.active.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Whether this window's conversation may reach Work Items: only the Assistant this package
@@ -4263,7 +4274,11 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     let bridge_scope_check = desktop_bridge_scope_check(app);
     #[cfg(not(target_arch = "wasm32"))]
     let bridge_was_authorized = std::mem::replace(&mut app.agent_chat.bridge_authorized, bridge_scope_check.is_some());
+    #[cfg(not(target_arch = "wasm32"))]
+    let copy_slot = app.work_items_session.dispatch.copy_transition.clone();
     if let Some(backend) = app.agent_chat.backend.as_mut() {
+        #[cfg(not(target_arch = "wasm32"))]
+        backend.set_copy_slot(copy_slot);
         backend.set_document(&stamp.document_id, stamp.revision);
         backend.set_language(&app.preferences.language);
         #[cfg(not(target_arch = "wasm32"))]
