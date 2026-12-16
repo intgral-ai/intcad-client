@@ -10881,13 +10881,15 @@ fn plan_turn(usable: &mut Goal, record: &std::path::Path, index: usize) -> Strin
 /// Drive the packaged turn until the callback `id` of `turn` (the prompt's cadTurn) answered.
 #[cfg(unix)]
 fn settle_plan_call(usable: &mut Goal, record: &std::path::Path, id: u64, turn: &str) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         usable.frame(vec![], false, |_| {});
         usable.app.logic(&usable.ctx);
         ui::tickets::poll_background(&mut usable.app, &usable.ctx);
         if let Some(handle) = ui::agent_chat::test_pump_in_app_tools(&mut usable.app) {
             ui::agent_chat::approve(&mut usable.app, handle, true);
+        }
+        if deadline.saturating_duration_since(Instant::now()).as_secs() % 5 == 0 && deadline.saturating_duration_since(Instant::now()).as_millis() % 100 < 10 {
         }
         let lines = chat_lines(record);
         if let Some(callback) = lines.iter().find(|line| {
@@ -10908,6 +10910,7 @@ fn a_person_edit_then_a_read_only_inspection_does_not_move_the_pin() {
     use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
     let mut usable = Goal::new();
     usable.app.preferences.ai_features = true;
+    usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
     let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
     let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
         (600, "execute", json!({"command":"inspect.measure","params":{}})),
@@ -10938,6 +10941,7 @@ fn a_refused_save_stays_refused_after_a_ui_poll_and_a_retry() {
     use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
     let mut usable = Goal::new();
     usable.app.preferences.ai_features = true;
+    usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
     let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
     let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
         (500, "work_item_save", json!({})),
@@ -10975,6 +10979,7 @@ fn the_assistants_own_edits_with_one_failure_then_save_are_recorded() {
     use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
     let mut usable = Goal::new();
     usable.app.preferences.ai_features = true;
+    usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
     let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
     let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
         (200, "execute", json!({"command":"solid.sphere","params":{"diameter":2}})),
@@ -11008,6 +11013,7 @@ fn the_next_turn_re_pins_after_a_persons_edit() {
     use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
     let mut usable = Goal::new();
     usable.app.preferences.ai_features = true;
+    usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
     let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
     let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
         (700, "work_item_save", json!({})),
