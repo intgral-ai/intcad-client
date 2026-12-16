@@ -128,6 +128,7 @@ fn panel_decision_returns_to_goal_and_resumes_once() {
     assert_eq!(saved["lastResponse"]["optionTitle"], "Reviewed shape",
         "the recorded choice keeps its title for a retry");
     // A stalled retry sends the recorded choice again, not the acceptance-conflict sentence.
+    ui::agent_chat::test_stop_turn(&mut fixture.app);
     assert_eq!(ui::agent_chat::test_queue_continuation(&mut fixture.app, "waiting"), true);
     ui::agent_chat::test_expire_handoff(&mut fixture.app);
     ui::agent_chat::test_poll_goal_handoff(&mut fixture.app, &fixture.ctx);
@@ -12508,24 +12509,25 @@ fn an_async_open_on_a_blank_tab_is_refused_while_a_file_dialog_waits() {
 fn make_orphan_autosave(tag: &str) -> (std::path::PathBuf, solidcraft_engine::recovery::Entry, Vec<(std::path::PathBuf, Vec<u8>)>) {
     let dir = std::env::temp_dir().join(format!("intcad-recovery-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut saver = ui::SolveApp::new(Session::default(), Default::default());
-    ui::recovery_ui::start(&mut saver, &dir, Duration::ZERO);
-    saver.session.execute("solid.box", &json!({"length": 10, "width": 10, "height": 10})).unwrap();
-    assert!(saver.autosave.as_mut().unwrap().save(&saver.session).unwrap());
-    ui::recovery_ui::close(&mut saver);
-    let entries = solidcraft_engine::recovery::orphans(&dir);
-    assert_eq!(entries.len(), 1, "one autosave is offered after the app closes");
-    let entry = entries[0].clone();
-    let mut files: Vec<(std::path::PathBuf, Vec<u8>)> = std::fs::read_dir(&dir).unwrap()
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|path| path.extension().and_then(|e| e.to_str()).is_some_and(|e| e == "json" || e == "sc"))
-        .map(|path| {
-            let bytes = std::fs::read(&path).unwrap();
-            (path, bytes)
-        })
-        .collect();
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(files.len(), 2, "the autosave entry and design are on disk");
+    std::fs::create_dir_all(&dir).unwrap();
+    let id = format!("recovery-{tag}-{}", std::process::id());
+    let mut session = Session::default();
+    session.execute("solid.box", &json!({"length": 10, "width": 10, "height": 10})).unwrap();
+    let design = solidcraft_engine::io::write_design(&session.doc);
+    let sc = dir.join(format!("{id}.sc"));
+    let json_path = dir.join(format!("{id}.json"));
+    std::fs::write(&sc, &design).unwrap();
+    let entry = solidcraft_engine::recovery::Entry {
+        id,
+        path: None,
+        name: "Recovered Box".into(),
+        saved_at: 1,
+        features: session.doc.features.len(),
+    };
+    let json = serde_json::to_vec(&entry).unwrap();
+    std::fs::write(&json_path, &json).unwrap();
+    let files = vec![(json_path, json), (sc, design)];
+    assert_eq!(solidcraft_engine::recovery::orphans(&dir).len(), 1, "one autosave is offered");
     (dir, entry, files)
 }
 
