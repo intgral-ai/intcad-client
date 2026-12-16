@@ -31,6 +31,34 @@ WORKFLOW_SHA = "a" * 40
 TOKEN = "synthetic-rehearsal-evidence-token"
 NOW = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
 CALLER = "Qualify the pinned Client with the protected desktop build / "
+CONTROL_JOBS = ("admit", "Admit approved Platform evidence for a release",
+                "Check the versioned packaging switch")
+LANE_JOBS = {
+    "linux": (
+        "build", "Verify the one Linux build payload",
+        "Build, check and smoke the Linux agent",
+        "Assemble the same-run Linux package inputs",
+        "Check the staged Linux tree in the pinned Flatpak runtime",
+        "Assemble the same-run Flatpak inputs and Git source",
+        "Produce and verify the private Linux tarball",
+        "Package and verify DEB independently",
+        "Package and verify RPM independently",
+        "Package and verify AppImage independently",
+        "Verify the installed tarball independently",
+        "Produce and verify private Arch", "Produce and verify private Flatpak",
+        "Stage and verify the exact release files"),
+    "msi": ("windows", "Cross-build the Windows agent",
+            "Smoke the Windows agent and probe its Visual C++ runtime",
+            "Assemble the same-run MSI package inputs",
+            "Produce and verify private MSI"),
+    "dmg": ("macos", "Cross-build the macOS agent", "Smoke the macOS agent",
+            "Assemble the same-run DMG package inputs",
+            "Produce and verify private DMG"),
+}
+SKIPPED_JOBS = ("Restore the private Linux sccache snapshot",
+                "Reuse verified payloads from a prior release run",
+                "Record the verified release payloads for reuse")
+SUMMARY_JOB = "Collect the single-lane rehearsal evidence"
 RUNTIME_SHA256 = "sha256:" + "6" * 64
 LIBSQL = "node_modules/@libsql/win32-x64-msvc/"
 AST_GREP = "node_modules/@ast-grep/napi-win32-x64-msvc/"
@@ -210,38 +238,8 @@ class EvidenceFixture(unittest.TestCase):
                              "mountedReadback": "PASS"},
             })}),
         )
-        self.jobs = {
-            "total_count": 4,
-            "jobs": [
-                {
-                    "id": 1001, "name": CALLER + "build",
-                    "status": "completed", "conclusion": "success",
-                    "started_at": "2026-12-16T10:00:00Z",
-                    "completed_at": "2026-12-16T10:30:00Z",
-                },
-                {
-                    "id": 1002, "name": CALLER + "windows",
-                    "status": "completed", "conclusion": "success",
-                    "started_at": "2026-12-16T10:00:00Z",
-                    "completed_at": "2026-12-16T10:20:00Z",
-                },
-                {
-                    "id": 1003, "name": CALLER + "windows_msi",
-                    "status": "completed", "conclusion": "success",
-                    "started_at": "2026-12-16T10:20:00Z",
-                    "completed_at": "2026-12-16T10:24:00Z",
-                },
-                {
-                    "id": 1004, "name": CALLER + "macos_dmg",
-                    "status": "completed", "conclusion": "success",
-                    "started_at": "2026-12-16T10:00:00Z",
-                    "completed_at": "2026-12-16T10:15:00Z",
-                },
-            ],
-        }
-        self.add_route(
-            package_inputs.JOBS_ROUTE.format(run_id=RUN_ID),
-            encode(self.jobs))
+        self.install_jobs(self.lane_jobs("linux"))
+        self.jobs_lane = "linux"
         self.rebuild_listing()
 
     def record(self, artifact_id, name, archive):
@@ -336,6 +334,39 @@ class EvidenceFixture(unittest.TestCase):
             encode({"total_count": len(records), "artifacts": records}))
         self.reader = FakeReader(self.routes)
 
+    def lane_jobs(self, lane):
+        """The attempt's jobs as the jobs API lists them for one lane."""
+        rows = []
+
+        def add(name, *, status="completed", conclusion="success",
+                minutes=None):
+            row = {"id": 1000 + len(rows), "name": CALLER + name,
+                   "run_id": RUN_ID, "run_attempt": 1,
+                   "status": status, "conclusion": conclusion,
+                   "started_at": None, "completed_at": None}
+            if minutes is not None:
+                row["started_at"] = "2026-12-16T10:00:00Z"
+                row["completed_at"] = f"2026-12-16T{10 + minutes // 60:02d}:{minutes % 60:02d}:00Z"
+            rows.append(row)
+            return row
+
+        for index, name in enumerate((*CONTROL_JOBS, *LANE_JOBS[lane]), 1):
+            add(name, minutes=index)
+        for other, names in LANE_JOBS.items():
+            if other != lane:
+                for name in names:
+                    add(name, conclusion="skipped")
+        for name in SKIPPED_JOBS:
+            add(name, conclusion="skipped")
+        add(SUMMARY_JOB, status="in_progress", conclusion=None)
+        return {"total_count": len(rows), "jobs": rows}
+
+    def install_jobs(self, jobs):
+        self.jobs = jobs
+        self.add_route(package_inputs.JOBS_ROUTE.format(run_id=RUN_ID),
+                       encode(jobs))
+        self.reader = FakeReader(self.routes)
+
     def release_api(self):
         class Api:
             def get_json_measured(api_self, method, route, *, allowed, limit):
@@ -367,6 +398,9 @@ class EvidenceFixture(unittest.TestCase):
         return env
 
     def collect(self, lane="linux", **changes):
+        if self.jobs is None or self.jobs_lane != lane:
+            self.install_jobs(self.lane_jobs(lane))
+            self.jobs_lane = lane
         env = self.environment(lane, **changes)
         return rehearsal_evidence.collect_from_environment(
             env, reader=self.reader, now=NOW,
@@ -420,9 +454,19 @@ class EvidenceCollectionTests(EvidenceFixture):
                          4 * 1024 * 1024)
         self.assertEqual(result["releaseListing"]["measuredResponseBytes"], 4321)
         self.assertEqual(result["releaseListing"]["truncated"], False)
-        self.assertEqual(
-            {row["durationSeconds"] for row in result["timings"]},
-            {1800, 1200, 240, 900})
+        timings = {row["name"]: row for row in result["timings"]}
+        required = [CALLER + name for name in (*CONTROL_JOBS, *LANE_JOBS["linux"])]
+        self.assertEqual(result["requiredJobs"], required)
+        self.assertEqual([timings[name]["durationSeconds"] for name in required],
+                         [60 * index for index in range(1, len(required) + 1)])
+        self.assertTrue(all(timings[name]["required"] for name in required))
+        skipped = [row for row in result["timings"] if row["conclusion"] == "skipped"]
+        self.assertTrue(skipped)
+        self.assertTrue(all(row["durationSeconds"] is None
+                            and row["required"] is False for row in skipped))
+        summary = timings[CALLER + SUMMARY_JOB]
+        self.assertEqual((summary["status"], summary["durationSeconds"],
+                          summary["required"]), ("in_progress", None, False))
         output = self.github_output.read_text().strip().split("=", 1)[1]
         self.assertTrue(Path(output).is_file())
 
@@ -469,11 +513,10 @@ class EvidenceCollectionTests(EvidenceFixture):
         self.assertNotIn("msi", result)
 
     def test_timings_are_measured_from_the_jobs_api_not_self_reported(self):
-        self.jobs["jobs"][0]["completed_at"] = "2026-12-16T11:00:00Z"
-        self.add_route(
-            package_inputs.JOBS_ROUTE.format(run_id=RUN_ID),
-            encode(self.jobs))
-        self.rebuild_listing()
+        jobs = self.lane_jobs("linux")
+        build = next(row for row in jobs["jobs"] if row["name"] == CALLER + "build")
+        build["completed_at"] = "2026-12-16T11:00:00Z"
+        self.install_jobs(jobs)
         result = self.collect("linux")
         by_name = {row["name"]: row for row in result["timings"]}
         self.assertEqual(
@@ -640,6 +683,69 @@ class EvidenceRefusalTests(EvidenceFixture):
                 with self.assertRaisesRegex(rehearsal_evidence.Refused,
                                             "MSI|Windows"):
                     self.collect("msi")
+
+    def test_refuses_incomplete_or_unclear_cold_timings(self):
+        def job(jobs, name):
+            return next(row for row in jobs["jobs"] if row["name"] == CALLER + name)
+
+        def drop(jobs, name):
+            jobs["jobs"].remove(job(jobs, name))
+
+        def duplicate(jobs, name):
+            jobs["jobs"].append(dict(job(jobs, name), id=99999))
+
+        lane_job = {"linux": "Verify the one Linux build payload",
+                    "msi": "Produce and verify private MSI",
+                    "dmg": "macos"}
+        cases = {
+            "empty job list": lambda jobs, name: jobs.update(jobs=[]),
+            "missing build job": lambda jobs, name: drop(jobs, LANE_JOBS[lane][0]),
+            "missing lane job": drop,
+            "missing control job": lambda jobs, name: drop(jobs, "admit"),
+            "duplicate display name": duplicate,
+            "failed": lambda jobs, name: job(jobs, name).update(conclusion="failure"),
+            "cancelled": lambda jobs, name: job(jobs, name).update(
+                conclusion="cancelled"),
+            "skipped required job": lambda jobs, name: job(jobs, name).update(
+                conclusion="skipped"),
+            "still running": lambda jobs, name: job(jobs, name).update(
+                status="in_progress", conclusion=None, completed_at=None),
+            "no start time": lambda jobs, name: job(jobs, name).update(
+                started_at=None),
+            "no completion time": lambda jobs, name: job(jobs, name).update(
+                completed_at=None),
+            "ends before it starts": lambda jobs, name: job(jobs, name).update(
+                started_at="2026-12-16T12:00:00Z"),
+            "another run": lambda jobs, name: job(jobs, name).update(
+                run_id=RUN_ID + 1),
+            "second attempt": lambda jobs, name: job(jobs, name).update(
+                run_attempt=2),
+            "float attempt": lambda jobs, name: job(jobs, name).update(
+                run_attempt=1.0),
+            "boolean attempt": lambda jobs, name: job(jobs, name).update(
+                run_attempt=True),
+            "string run": lambda jobs, name: job(jobs, name).update(
+                run_id=str(RUN_ID)),
+            "another lane ran": lambda jobs, name: job(
+                jobs, LANE_JOBS["msi" if lane != "msi" else "dmg"][0]).update(
+                    conclusion="success", started_at="2026-12-16T10:00:00Z",
+                    completed_at="2026-12-16T10:05:00Z"),
+            "count differs": lambda jobs, name: jobs.update(
+                total_count=jobs["total_count"] + 1),
+        }
+        for lane in ("linux", "msi", "dmg"):
+            for label, mutate in cases.items():
+                with self.subTest(lane=lane, case=label):
+                    jobs = self.lane_jobs(lane)
+                    mutate(jobs, lane_job[lane])
+                    if label != "count differs":
+                        jobs["total_count"] = len(jobs["jobs"])
+                    self.install_jobs(jobs)
+                    self.jobs_lane = lane
+                    self.fresh_runner()
+                    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+                                                "job"):
+                        self.collect(lane)
 
     def test_cli_uses_fixed_error_categories_without_echoing_input(self):
         import contextlib

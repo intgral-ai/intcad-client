@@ -67,6 +67,46 @@ MAX_RECORD_BYTES = 1024 * 1024
 MAX_EVIDENCE_BYTES = 64 * 1024 * 1024
 MAX_ZSYNC_ARCHIVE_BYTES = appimage_zsync.MAX_ZSYNC_BYTES + 64 * 1024
 MAX_SMOKE_ARCHIVE_BYTES = agent_tree.MAX_SMOKE_RECORD_BYTES + 64 * 1024
+# Display names of the jobs in .github/workflows/desktop-build.yml that each
+# rehearsal lane runs (the design's section 8 table), as the jobs API reports
+# them under the caller prefix. scripts/test_rehearsal_jobs.py checks them
+# against the workflow.
+CONTROL_JOBS = ("admit", "Admit approved Platform evidence for a release",
+                "Check the versioned packaging switch")
+LANE_JOBS = {
+    "linux": (
+        "build",
+        "Verify the one Linux build payload",
+        "Build, check and smoke the Linux agent",
+        "Assemble the same-run Linux package inputs",
+        "Check the staged Linux tree in the pinned Flatpak runtime",
+        "Assemble the same-run Flatpak inputs and Git source",
+        "Produce and verify the private Linux tarball",
+        "Package and verify DEB independently",
+        "Package and verify RPM independently",
+        "Package and verify AppImage independently",
+        "Verify the installed tarball independently",
+        "Produce and verify private Arch",
+        "Produce and verify private Flatpak",
+        "Stage and verify the exact release files",
+    ),
+    "msi": (
+        "windows",
+        "Cross-build the Windows agent",
+        "Smoke the Windows agent and probe its Visual C++ runtime",
+        "Assemble the same-run MSI package inputs",
+        "Produce and verify private MSI",
+    ),
+    "dmg": (
+        "macos",
+        "Cross-build the macOS agent",
+        "Smoke the macOS agent",
+        "Assemble the same-run DMG package inputs",
+        "Produce and verify private DMG",
+    ),
+}
+# This collector's own job: still running while it reads the jobs record.
+SUMMARY_JOB = "Collect the single-lane rehearsal evidence"
 _TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _DECIMAL = re.compile(r"[1-9][0-9]{0,19}")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -141,12 +181,35 @@ def _document(reader, path, limit, label):
     return document
 
 
-def _timings(document, *, run_id):
+def required_jobs(lane):
+    """Display names of the jobs one rehearsal lane must run, in order."""
+    _require(rehearsal.valid_lane(lane), "invalid rehearsal evidence lane")
+    return tuple(package_inputs.CALLER_PREFIX + name
+                 for name in (*CONTROL_JOBS, *LANE_JOBS[lane]))
+
+
+def _timings(document, *, run_id, lane):
+    """Cold timings of the lane's jobs, measured from the jobs API.
+
+    Every job the lane needs must appear exactly once in this run's first
+    attempt, completed with success and with both start and completion
+    times. Only a skipped job and this summary job, which is still running,
+    may have no duration; any other job of the attempt must have been
+    skipped, so another lane cannot pass for this one.
+    """
     _require(type(document) is dict and type(document.get("jobs")) is list
              and type(document.get("total_count")) is int
              and document["total_count"] == len(document["jobs"])
              and len(document["jobs"]) <= package_inputs.MAX_JOBS,
              "release jobs record is invalid")
+    required = required_jobs(lane)
+    summary = package_inputs.CALLER_PREFIX + SUMMARY_JOB
+    names = [row.get("name") if type(row) is dict else None
+             for row in document["jobs"]]
+    _require(len(names) == len(set(names)),
+             "release jobs record repeats a job display name")
+    missing = [name for name in required if name not in names]
+    _require(not missing, "a required rehearsal job is missing from the jobs record")
     rows = []
     for row in document["jobs"]:
         _require(type(row) is dict, "release job record is invalid")
@@ -159,7 +222,20 @@ def _timings(document, *, run_id):
                  and type(status) is str and bool(status)
                  and (conclusion is None or type(conclusion) is str),
                  "release job record is invalid")
+        _require(type(row.get("run_id")) is int and row["run_id"] == run_id
+                 and type(row.get("run_attempt")) is int
+                 and row["run_attempt"] == 1,
+                 "release job record names another run or attempt")
         started, completed = row.get("started_at"), row.get("completed_at")
+        is_required = name in required
+        if is_required:
+            _require(status == "completed" and conclusion == "success"
+                     and started is not None and completed is not None,
+                     "a required rehearsal job did not complete with success "
+                     "and both times")
+        else:
+            _require(conclusion == "skipped" or name == summary,
+                     "a job outside the rehearsal lane ran")
         for value in (started, completed):
             _require(value is None or (type(value) is str
                       and _TIMESTAMP.fullmatch(value) is not None),
@@ -179,9 +255,9 @@ def _timings(document, *, run_id):
             "jobId": job_id, "name": name, "status": status,
             "conclusion": conclusion, "startedAt": started,
             "completedAt": completed, "durationSeconds": duration,
-            "source": "jobs_api",
+            "required": is_required, "source": "jobs_api",
         })
-    return rows
+    return rows, list(required)
 
 
 def _artifacts(reader, run_id, *, workflow_sha):
@@ -804,10 +880,11 @@ def collect_from_environment(environ=None, *, reader=None, now=None,
                 "truncated": False,
                 "selfAttested": False,
             }
-        jobs = _timings(_document(
+        jobs, required = _timings(_document(
             reader_object,
             package_inputs.JOBS_ROUTE.format(run_id=run_id),
-            package_inputs.MAX_JOBS_BYTES, "release jobs record"), run_id=run_id)
+            package_inputs.MAX_JOBS_BYTES, "release jobs record"),
+            run_id=run_id, lane=lane)
         records = _artifacts(reader_object, run_id, workflow_sha=workflow_sha)
         root = Path(runner_temp) / WORK_NAME
         _require(not root.is_symlink(), "evidence work directory is a link")
@@ -853,6 +930,7 @@ def collect_from_environment(environ=None, *, reader=None, now=None,
             ],
             "timingSource":
                 "GitHub jobs API (control job, not self-reported)",
+            "requiredJobs": required,
             "timings": jobs,
             "releaseListing": release_listing,
             lane: lane_evidence,

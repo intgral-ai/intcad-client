@@ -566,5 +566,39 @@ def success_outputs(name, *, reuse=False):
     return {}
 
 
+class RehearsalEvidenceJobNameTests(unittest.TestCase):
+    """The evidence collector's required jobs are this workflow's lane jobs."""
+
+    def test_required_job_names_are_the_lane_jobs_display_names(self):
+        import package_inputs
+        import rehearsal_evidence
+
+        build = Document(WORKFLOW, BUILD_NAME).doc
+
+        def display(job):
+            node = build.get(("jobs", job, "name"))
+            return job if node is None else node.text
+
+        summary = "rehearsal_evidence"
+        self.assertEqual(display(summary), rehearsal_evidence.SUMMARY_JOB)
+        self.assertEqual({display(job) for job in ALWAYS},
+                         set(rehearsal_evidence.CONTROL_JOBS))
+        for lane, jobs in LANE_JOBS.items():
+            with self.subTest(lane=lane):
+                expected = {display(job) for job in jobs - {summary}}
+                self.assertEqual(set(rehearsal_evidence.LANE_JOBS[lane]), expected)
+                self.assertEqual(len(rehearsal_evidence.LANE_JOBS[lane]),
+                                 len(expected))
+                self.assertEqual(
+                    rehearsal_evidence.required_jobs(lane),
+                    tuple(package_inputs.CALLER_PREFIX + name for name in (
+                        *rehearsal_evidence.CONTROL_JOBS,
+                        *rehearsal_evidence.LANE_JOBS[lane])))
+        # The jobs API prefixes the rehearsal caller job's display name.
+        caller = Document(CALLER, CALLER_NAME).doc
+        self.assertEqual(caller.get(("jobs", "qualify", "name")).text + " / ",
+                         package_inputs.CALLER_PREFIX)
+
+
 if __name__ == "__main__":
     unittest.main()
