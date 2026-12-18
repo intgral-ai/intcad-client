@@ -9815,6 +9815,9 @@ mod tests {
             SignedOut,
             /// The saved identity now belongs to a different sign-in.
             DifferentLogin,
+            /// Another process published its sign-out marker and holds the identity barrier
+            /// while it deletes credentials, so this process can read neither.
+            SignOutInProgressElsewhere,
         }
 
         #[derive(Clone)]
@@ -9896,6 +9899,17 @@ mod tests {
                 Box::new(Shared(Arc::clone(&self.port)))
             }
 
+            fn barriers(&self, port: &DesktopAccountPort) -> Vec<std::path::PathBuf> {
+                let domains = port.runtime.identity_root.as_ref().unwrap().join("identity");
+                std::fs::read_dir(domains).unwrap().map(|domain| domain.unwrap().path().join("barrier.lock")).filter(|path| path.exists()).collect()
+            }
+
+            /// After a clean check has finished and before the window adopts it: the port's own
+            /// binding moves, so the verified result no longer proves the current login.
+            pub(crate) fn move_the_proof(&self) {
+                self.port.lock().unwrap().identity_binding.as_mut().unwrap().generation += 1;
+            }
+
             /// Run one due background check to completion under `check`. Its result waits for
             /// the window's next poll, exactly as a finished worker's does.
             pub(crate) fn background_check(&self, check: Check) {
@@ -9915,6 +9929,14 @@ mod tests {
                     Check::SignedOut => {
                         identity.sign_out().unwrap();
                     }
+                    Check::SignOutInProgressElsewhere => {
+                        self.product_store.entries.lock().unwrap().insert("auth/logout_pending".into(), "sign_out".into());
+                        // An unopenable barrier answers Busy at once, as a held one does after its wait.
+                        for barrier in self.barriers(&port) {
+                            std::fs::remove_file(&barrier).unwrap();
+                            std::fs::create_dir(&barrier).unwrap();
+                        }
+                    }
                     Check::DifferentLogin => {
                         let now = unix_seconds();
                         identity
@@ -9927,6 +9949,11 @@ mod tests {
                 assert!(port.poll_identity().is_none(), "a due check starts on its worker and publishes nothing yet");
                 wait_for_restart(&port);
                 drop(publishing);
+                if check == Check::SignOutInProgressElsewhere {
+                    for barrier in self.barriers(&port) {
+                        std::fs::remove_dir(&barrier).unwrap();
+                    }
+                }
                 self.identity_store.fail_get.store(false, Ordering::SeqCst);
                 self.product_store.fail_get.store(false, Ordering::SeqCst);
             }
@@ -10110,5 +10137,53 @@ mod tests {
         ] {
             assert_eq!(check_unsettled(&account, &result, &status), unsettled, "{case}");
         }
+    }
+
+    /// A sign-out by another process is an answer even while that process holds the identity
+    /// barrier: its marker is already in the product credential store.
+    #[test]
+    fn a_sign_out_in_progress_in_another_process_ends_the_signed_in_view_at_once() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::SignOutInProgressElsewhere);
+        assert_eq!(account.port.lock().unwrap().view().sign_in_state, SignInState::Recovering, "the pending result shows through the view");
+        let view = adopt(&account);
+        assert!(!view.signed_in, "a busy lifecycle hid another process's sign-out: {view:?}");
+        assert_eq!(view.sign_in_state, SignInState::Recovering);
+        assert!(account.port.lock().unwrap().unsettled.is_none());
+        account.port.lock().unwrap().shutdown();
+    }
+
+    /// The finished check of a port, replaced by a deferred one that could not tell.
+    fn deferred_unsettled_result(account: &LiveAccount) {
+        let port = account.port.lock().unwrap();
+        let mut shared = port.restart.as_ref().expect("the last check's job").shared.lock().unwrap();
+        shared.status = Some(IdentityStatus::Recovering);
+        shared.scope = None;
+        shared.retry_at = Some(Instant::now() + RESTORE_BUDGET);
+        shared.unsettled = true;
+        shared.done = true;
+    }
+
+    /// A deferred check spends time only, and the time budget ends without waiting for it.
+    #[test]
+    fn deferred_unsettled_checks_spend_only_time_and_the_time_budget_ends_between_checks() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::Clean);
+        assert!(signed_in_as_before(&adopt(&account)));
+        for _ in 0..=RESTORE_MAX_FAILURES {
+            deferred_unsettled_result(&account);
+            assert!(signed_in_as_before(&adopt(&account)), "a deferred check is not counted as one that ran");
+        }
+        assert_eq!(account.port.lock().unwrap().unsettled.as_ref().map(|window| window.failures), Some(0));
+        // The next check is up to the whole budget away; the view does not wait for it.
+        let earlier = Instant::now().checked_sub(RESTORE_BUDGET).expect("the monotonic clock is older than the budget");
+        account.port.lock().unwrap().unsettled.as_mut().unwrap().started = earlier;
+        let view = adopt(&account);
+        assert_eq!(view.sign_in_state, SignInState::Recovering, "{view:?}");
+        assert!(!view.signed_in);
+        assert_eq!(view.account_label.as_deref(), Some(live::ACCOUNT));
+        let mut port = account.port.lock().unwrap();
+        assert!(port.unsettled.is_none() && port.take_lifecycle_event().is_none() && port.identity_binding.is_some());
+        port.shutdown();
     }
 }

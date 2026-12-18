@@ -14060,3 +14060,31 @@ fn a_background_sign_in_check_that_finds_a_sign_out_ends_the_assistants_turn_at_
     let refused = packaged_list(&mut usable, &scope);
     assert_eq!(refused["result"]["isError"], true, "the signed-out turn's read is refused: {refused}");
 }
+
+/// Each of these is an answer about who is signed in, so the bound turn loses its tools on the
+/// tick that adopts it: another process's sign-out in progress, a different saved login, and a
+/// verified check whose proof no longer matches this window's login.
+#[test]
+fn background_sign_in_checks_that_answer_end_the_assistants_turn_at_once() {
+    use crate::account::live_account::Check;
+    for case in ["sign-out in progress elsewhere", "different login", "proof mismatch"] {
+        let mut usable = Goal::new();
+        let account = install_live_account(&mut usable);
+        adopt_account(&mut usable);
+        let (scope, generation, _bound, pinned) = live_bound_turn(&mut usable);
+        match case {
+            "sign-out in progress elsewhere" => account.background_check(Check::SignOutInProgressElsewhere),
+            "different login" => account.background_check(Check::DifferentLogin),
+            _ => {
+                account.background_check(Check::Clean);
+                account.move_the_proof();
+            }
+        }
+        adopt_account(&mut usable);
+        assert_ne!(ui::work_items_session::context(&mut usable.app).generation(), generation, "{case}: the window generation stayed");
+        assert_ne!(usable.state()["workItemsReady"], true, "{case}: the window is still ready");
+        assert_ne!(ui::tickets::test_readiness_generation(&usable.app), pinned, "{case}: the admission was kept");
+        let refused = packaged_list(&mut usable, &scope);
+        assert_eq!(refused["result"]["isError"], true, "{case}: the turn's read is refused: {refused}");
+    }
+}
