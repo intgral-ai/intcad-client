@@ -10489,4 +10489,42 @@ mod tests {
         };
         assert_eq!(reply["errorDetails"]["code"], "OperationFinalized", "{reply}");
     }
+
+    /// The time between the in-process revoke and the durable marker is the window in which a
+    /// close or crash loses the sign-out. Nothing is deleted in it: the marker is tried first.
+    #[test]
+    fn a_sign_out_tries_its_marker_before_it_deletes_anything() {
+        for full in [false, true] {
+            let account = LiveAccount::signed_in();
+            let mut port = account.port.lock().unwrap();
+            let root = port.runtime.identity_root.clone().unwrap().join("ledger");
+            let mut ledger = FileOperationStore::open(&root).unwrap();
+            for index in 0..40 {
+                let operation = finished_operation(index);
+                admit_for_test(&mut port, &operation).unwrap();
+                let row = intcad_entitlement::OperationRecord::held(operation.clone(), AccountId::new(live::ACCOUNT), Capability::Mcp, EntryCategory::GuiBridgeMcp, 1);
+                ledger.save_new(&row).unwrap();
+                ledger.mark_terminal(&operation, OperationStatus::Charged).unwrap();
+            }
+            port.runtime.ledger_root = Some(root);
+            let store = &account.product_store;
+            let held = store.entries.lock().unwrap().len();
+            if full {
+                *store.max_entries.lock().unwrap() = Some(held);
+            }
+            let (release, gate) = channel();
+            store.block_next_set("auth/logout_pending", gate);
+            let deletes = store.delete_calls.load(Ordering::SeqCst);
+            port.sign_out().unwrap();
+            store.wait_until_set_blocked();
+            assert_eq!(store.delete_calls.load(Ordering::SeqCst), deletes, "full={full}: something was deleted before the marker was tried");
+            assert_eq!(store.entries.lock().unwrap().len(), held);
+            release.send(()).unwrap();
+            wait_for_cleanup(&port);
+            assert!(port.cleanup.lock().unwrap().error.is_none(), "full={full}: the sign-out did not complete");
+            let left: Vec<String> = store.entries.lock().unwrap().keys().cloned().collect();
+            assert!(left.iter().all(|key| key == "login/commit"), "full={full}: {left:?}");
+            port.shutdown();
+        }
+    }
 }
