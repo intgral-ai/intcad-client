@@ -248,10 +248,12 @@ class AgentJobTests(unittest.TestCase):
                         f"needs.{build}.outputs.record_sha256 != ''",
                         "needs.release_admission.outputs.approved == 'true'"):
                     self.assertIn(required, gate)
-                for forbidden in ("cancelled()", "always()", "failure()"):
+                for forbidden in ("always()", "failure()"):
                     self.assertNotIn(forbidden, gate)
+                self.assertIn("!cancelled()", gate)
                 self.assertEqual(gate.count("||"), 3)
-                self.assertTrue(gate.startswith(EVENTS + " && "))
+                self.assertTrue(
+                    gate.startswith("!cancelled() && " + EVENTS + " && "))
                 steps = self.steps(job)
                 kinds = [step["uses"].text if "uses" in step else "run" for step in steps]
                 self.assertEqual(kinds, [CHECKOUT, CHECKOUT, "run", "run", UPLOAD])

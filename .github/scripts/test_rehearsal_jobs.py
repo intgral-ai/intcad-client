@@ -7,7 +7,9 @@ run GitHub Actions, read a secret, download an artifact or publish anything.
 from pathlib import Path
 import json
 import re
+import subprocess
 import sys
+import textwrap
 import unittest
 from types import SimpleNamespace
 
@@ -22,7 +24,8 @@ import release_rehearsal as rehearsal
 import release_workflow_rules as rules
 from test_desktop_release_caller import (
     ACTOR_ID, BUILD_REF, REPOSITORY, REPOSITORY_ID, RUN_ID, SOURCE,
-    WORKFLOW_SHA, field, gate_value, github_context, needs, split_workflow,
+    WORKFLOW_SHA, evaluate, field, gate_value, github_context, needs,
+    split_workflow,
 )
 
 CALLER = GITHUB / "workflows/desktop-rehearsal.yml"
@@ -296,7 +299,7 @@ class BuildContractTests(unittest.TestCase):
                     results[name] = "success" if allowed else "skipped"
                     if allowed:
                         outputs[name] = success_outputs(name)
-                expected = ALWAYS | LANE_JOBS[lane]
+                expected = ALWAYS | LANE_JOBS[lane] | {"evidence_gate"}
                 self.assertEqual({name for name, result in results.items()
                                   if result == "success"}, expected)
 
@@ -334,7 +337,7 @@ class BuildContractTests(unittest.TestCase):
                      "inputs_flatpak", "linux_tar_input", "linux_deb",
                      "linux_rpm", "linux_appimage", "linux_tar", "linux_arch",
                      "linux_flatpak", "windows_msi", "macos_dmg",
-                     "release_stage"):
+                     "release_stage", "evidence_gate"):
             self.assertEqual(release_results[name], "success", name)
         self.assertEqual(release_results["rehearsal_evidence"], "skipped")
 
@@ -369,7 +372,7 @@ class BuildContractTests(unittest.TestCase):
                      "linux_tar_input", "linux_deb", "linux_rpm",
                      "linux_appimage", "linux_tar", "linux_arch",
                      "linux_flatpak", "windows_msi", "macos_dmg",
-                     "release_stage", "payload_record"):
+                     "release_stage", "payload_record", "evidence_gate"):
             self.assertEqual(reuse_results[name], "success", name)
         self.assertEqual(reuse_results["rehearsal_evidence"], "skipped")
 
@@ -378,7 +381,7 @@ class BuildContractTests(unittest.TestCase):
         jobs = self.jobs
         for name in ("build", "windows", "macos", "agent_linux",
                      "inputs_linux", "windows_msi", "macos_dmg",
-                     "release_stage", "rehearsal_evidence"):
+                     "release_stage", "rehearsal_evidence", "evidence_gate"):
             gate = gate_value(jobs, name)
             contexts = {
                 needed: SimpleNamespace(result="skipped", outputs=ContextOutputs())
@@ -396,6 +399,156 @@ class BuildContractTests(unittest.TestCase):
                                "INTCAD_DESKTOP_CACHE_WINDOWS": "",
                                "INTCAD_DESKTOP_CACHE_MACOS": ""},
                     cancelled=True, needs_names=tuple(job_needs(jobs, name))))
+
+
+class EvidenceGateTests(unittest.TestCase):
+    """The final control-only gate fails runs that lack their evidence."""
+
+    RELEASE_REF = (
+        "intgral-ai/intcad-client/.github/workflows/"
+        "desktop-release.yml@refs/heads/main")
+    ENV = {
+        "INTCAD_EVIDENCE_GATE_LANE": "${{ inputs.lane }}",
+        "INTCAD_EVIDENCE_GATE_WORKFLOW_REF": "${{ github.workflow_ref }}",
+        "INTCAD_EVIDENCE_GATE_POLICY_RESULT":
+            "${{ needs.linux_tar_policy.result }}",
+        "INTCAD_EVIDENCE_GATE_POLICY_ENABLED":
+            "${{ needs.linux_tar_policy.outputs.enabled }}",
+        "INTCAD_EVIDENCE_GATE_REHEARSAL_EVIDENCE_RESULT":
+            "${{ needs.rehearsal_evidence.result }}",
+        "INTCAD_EVIDENCE_GATE_RELEASE_STAGE_RESULT":
+            "${{ needs.release_stage.result }}",
+    }
+
+    def setUp(self):
+        self.text, self.top, self.jobs = split_jobs(WORKFLOW)
+        self.doc = rules.load({BUILD_NAME: self.text})[BUILD_NAME]
+        self.job = self.jobs["evidence_gate"]
+        paths = rules.steps(self.doc, "evidence_gate")
+        self.assertEqual(len(paths), 1)
+        self.script = textwrap.dedent(
+            self.doc.get(paths[0] + ("run",)).text)
+
+    def decision(self, **values):
+        env = {"PATH": "/usr/bin:/bin"}
+        env.update({key: values.get(key, "") for key in self.ENV})
+        return subprocess.run(
+            ["/bin/sh", "-c", self.script], env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) \
+            .returncode
+
+    def test_gate_is_the_final_control_only_job_and_skips_a_cancellation(self):
+        self.assertEqual(list(self.jobs)[-1], "evidence_gate")
+        job = self.job
+        gate = gate_value(self.jobs, "evidence_gate")
+        self.assertEqual(gate, "!cancelled()")
+        self.assertNotIn("always()", gate)
+        self.assertNotIn("success()", gate)
+        self.assertEqual(needs(job), [
+            "linux_tar_policy", "release_stage", "rehearsal_evidence"])
+        self.assertIn("    runs-on: ubuntu-22.04\n", job)
+        self.assertIn("    timeout-minutes: 5\n", job)
+        self.assertIn("    permissions: {}\n", job)
+        for forbidden in ("uses:", "secrets.", "environment:", "vars.",
+                          "id-token", "github.token", "toJSON"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, job)
+        github = github_context(
+            workflow_ref=self.RELEASE_REF, event_name="workflow_dispatch",
+            event=SimpleNamespace(repository=SimpleNamespace(visibility="private")))
+        skipped = {
+            name: SimpleNamespace(result="skipped", outputs=ContextOutputs())
+            for name in needs(job)
+        }
+        self.assertFalse(evaluate(
+            gate, github, skipped, cancelled=True,
+            needs_names=tuple(needs(job))))
+        self.assertTrue(evaluate(
+            gate, github, skipped, cancelled=False,
+            needs_names=tuple(needs(job))))
+
+    def test_env_passes_only_the_caller_context_and_needed_results(self):
+        environment = {
+            key: self.doc.get(("jobs", "evidence_gate", "env", key)).text
+            for key in self.doc.children(("jobs", "evidence_gate", "env"))
+        }
+        self.assertEqual(environment, self.ENV)
+
+    def test_rehearsal_requires_the_evidence_job_to_have_succeeded(self):
+        rehearsal = {
+            "INTCAD_EVIDENCE_GATE_LANE": "linux",
+            "INTCAD_EVIDENCE_GATE_WORKFLOW_REF": REHEARSAL_REF,
+            "INTCAD_EVIDENCE_GATE_POLICY_RESULT": "success",
+            "INTCAD_EVIDENCE_GATE_POLICY_ENABLED": "true",
+            "INTCAD_EVIDENCE_GATE_RELEASE_STAGE_RESULT": "success",
+        }
+        for result in ("skipped", "failure", "cancelled", ""):
+            with self.subTest(result=result):
+                self.assertEqual(self.decision(**{
+                    **rehearsal,
+                    "INTCAD_EVIDENCE_GATE_REHEARSAL_EVIDENCE_RESULT": result,
+                }), 1)
+        self.assertEqual(self.decision(**{
+            **rehearsal,
+            "INTCAD_EVIDENCE_GATE_REHEARSAL_EVIDENCE_RESULT": "success",
+        }), 0)
+        for lane in ("msi", "dmg"):
+            with self.subTest(lane=lane):
+                self.assertEqual(self.decision(**{
+                    **rehearsal,
+                    "INTCAD_EVIDENCE_GATE_LANE": lane,
+                    "INTCAD_EVIDENCE_GATE_REHEARSAL_EVIDENCE_RESULT": "success",
+                }), 0)
+
+    def test_release_requires_staging_only_when_packaging_is_enabled(self):
+        release = {
+            "INTCAD_EVIDENCE_GATE_WORKFLOW_REF": self.RELEASE_REF,
+            "INTCAD_EVIDENCE_GATE_REHEARSAL_EVIDENCE_RESULT": "skipped",
+        }
+        enabled = {
+            **release,
+            "INTCAD_EVIDENCE_GATE_POLICY_RESULT": "success",
+            "INTCAD_EVIDENCE_GATE_POLICY_ENABLED": "true",
+        }
+        self.assertEqual(self.decision(**{
+            **enabled, "INTCAD_EVIDENCE_GATE_RELEASE_STAGE_RESULT": "success",
+        }), 0)
+        for result in ("skipped", "failure", ""):
+            with self.subTest(stage=result):
+                self.assertEqual(self.decision(**{
+                    **enabled,
+                    "INTCAD_EVIDENCE_GATE_RELEASE_STAGE_RESULT": result,
+                }), 1)
+        # Packaging disabled legitimately skips staging; a missing or failed
+        # policy job is still refused.
+        self.assertEqual(self.decision(**{
+            **release,
+            "INTCAD_EVIDENCE_GATE_POLICY_RESULT": "success",
+            "INTCAD_EVIDENCE_GATE_POLICY_ENABLED": "false",
+            "INTCAD_EVIDENCE_GATE_RELEASE_STAGE_RESULT": "skipped",
+        }), 0)
+        for result in ("skipped", "failure", ""):
+            with self.subTest(policy=result):
+                self.assertEqual(self.decision(**{
+                    **release,
+                    "INTCAD_EVIDENCE_GATE_POLICY_RESULT": result,
+                    "INTCAD_EVIDENCE_GATE_POLICY_ENABLED": "false",
+                    "INTCAD_EVIDENCE_GATE_RELEASE_STAGE_RESULT": "skipped",
+                }), 1)
+
+    def test_direct_build_with_packaging_disabled_is_not_failed(self):
+        self.assertEqual(self.decision(
+            INTCAD_EVIDENCE_GATE_WORKFLOW_REF=BUILD_REF,
+            INTCAD_EVIDENCE_GATE_POLICY_RESULT="skipped",
+            INTCAD_EVIDENCE_GATE_REHEARSAL_EVIDENCE_RESULT="skipped",
+            INTCAD_EVIDENCE_GATE_RELEASE_STAGE_RESULT="skipped"), 0)
+        # A direct build whose policy happened to succeed still has no
+        # release manifest to require.
+        self.assertEqual(self.decision(
+            INTCAD_EVIDENCE_GATE_WORKFLOW_REF=BUILD_REF,
+            INTCAD_EVIDENCE_GATE_POLICY_RESULT="success",
+            INTCAD_EVIDENCE_GATE_POLICY_ENABLED="true",
+            INTCAD_EVIDENCE_GATE_RELEASE_STAGE_RESULT="skipped"), 0)
 
 
 class ContextOutputs:
