@@ -565,6 +565,7 @@ jobs:
       github.run_attempt == '1' &&
       ( (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main' &&
       needs.release_admission.result == 'skipped') || ((github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
+      needs.linux_tar_policy.result == 'success' &&
       needs.release_admission.result == 'success' &&
       needs.release_admission.outputs.approved == 'true' &&
       needs.release_admission.outputs.run_id == github.run_id &&
@@ -683,6 +684,7 @@ jobs:
       github.run_attempt == '1' &&
       ( (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main' &&
       needs.release_admission.result == 'skipped') || ((github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
+      needs.linux_tar_policy.result == 'success' &&
       needs.release_admission.result == 'success' &&
       needs.release_admission.outputs.approved == 'true' &&
       needs.release_admission.outputs.run_id == github.run_id &&
@@ -904,6 +906,7 @@ jobs:
     # without waiting for either native job or for a reusable workflow result.
     needs: [build, release_admission]
     if: >-
+      !cancelled() &&
       inputs.reuse_run_id == '' &&
       github.run_attempt == '1' &&
       needs.build.result == 'success' &&
@@ -1336,6 +1339,7 @@ jobs:
     # every Visual C++ runtime library was loaded from the agent folder.
     needs: [admit, release_admission, agent_windows]
     if: >-
+      !cancelled() &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
       (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
@@ -1408,6 +1412,7 @@ jobs:
     # The exact cross-built tree, with its own pinned Node, on Apple silicon.
     needs: [admit, release_admission, agent_macos]
     if: >-
+      !cancelled() &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
       (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
@@ -3152,6 +3157,7 @@ jobs:
     # Flatpak add their own inputs pins gate; all existing conditions stay.
     needs: [linux_tar_input, release_admission]
     if: >-
+      !cancelled() &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
       (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
@@ -3294,6 +3300,7 @@ jobs:
     name: Produce and verify private Arch
     needs: [linux_tar_input, release_admission, inputs_linux]
     if: >-
+      !cancelled() &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
       (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
@@ -3400,6 +3407,7 @@ jobs:
     name: Produce and verify private Flatpak
     needs: [linux_tar_input, release_admission, inputs_flatpak]
     if: >-
+      !cancelled() &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
       (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
@@ -4016,3 +4024,44 @@ jobs:
           retention-days: 3
           compression-level: 0
           if-no-files-found: error
+
+  evidence_gate:
+    name: Require the caller's evidence before the run concludes
+    # The final control-only check. It runs after any dependency result,
+    # including a by-design skip, but never after a cancellation, and reads
+    # only the needed results: no token, no candidate code, no file.
+    if: >-
+      !cancelled()
+    needs: [linux_tar_policy, release_stage, rehearsal_evidence]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      INTCAD_EVIDENCE_GATE_LANE: ${{ inputs.lane }}
+      INTCAD_EVIDENCE_GATE_WORKFLOW_REF: ${{ github.workflow_ref }}
+      INTCAD_EVIDENCE_GATE_POLICY_RESULT: ${{ needs.linux_tar_policy.result }}
+      INTCAD_EVIDENCE_GATE_POLICY_ENABLED: ${{ needs.linux_tar_policy.outputs.enabled }}
+      INTCAD_EVIDENCE_GATE_REHEARSAL_EVIDENCE_RESULT: ${{ needs.rehearsal_evidence.result }}
+      INTCAD_EVIDENCE_GATE_RELEASE_STAGE_RESULT: ${{ needs.release_stage.result }}
+    steps:
+      - name: Fail unless the caller's required evidence succeeded
+        run: |
+          set -eu
+          if [ -n "${INTCAD_EVIDENCE_GATE_LANE}" ]; then
+            if [ "${INTCAD_EVIDENCE_GATE_REHEARSAL_EVIDENCE_RESULT}" != "success" ]; then
+              echo "FAIL: rehearsal evidence did not succeed." >&2
+              exit 1
+            fi
+            exit 0
+          fi
+          if [ "${INTCAD_EVIDENCE_GATE_WORKFLOW_REF}" = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main" ]; then
+            if [ "${INTCAD_EVIDENCE_GATE_POLICY_RESULT}" != "success" ]; then
+              echo "FAIL: the release packaging policy job did not succeed." >&2
+              exit 1
+            fi
+            if [ "${INTCAD_EVIDENCE_GATE_POLICY_ENABLED}" = "true" ] &&
+               [ "${INTCAD_EVIDENCE_GATE_RELEASE_STAGE_RESULT}" != "success" ]; then
+              echo "FAIL: release staging did not succeed." >&2
+              exit 1
+            fi
+          fi
