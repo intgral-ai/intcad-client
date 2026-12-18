@@ -119,6 +119,95 @@ await fixture(async function newGoalRequirementsCarryTheirLimits(page, push, lan
   console.log(`${name}: passed`);
 });
 
+await fixture(async function editedRequirementListNeverMovesALimit(page, push, language, strings) {
+  const zh = language === 'zh';
+  const name = `editedRequirementListNeverMovesALimit (${language})`;
+  const words = { type: strings.workItemsInboxCheckType, manual: strings.workItemsInboxManual, volume: strings.workItemsInboxVolume,
+    envelope: strings.workItemsInboxEnvelope, units: strings.workItemsInboxUnits, design: strings.workItemsHandoffDesign,
+    axisX: strings.workItemsInboxAxisX, axisY: strings.workItemsInboxAxisY, axisZ: strings.workItemsInboxAxisZ };
+  const designs = [{ path: 'Box.sc', name: 'Box' }];
+  await push({
+    workItems: { context: '1', items: [], detail: null, error: null, createBase: { reference: 'refs/heads/main', tip: 'private' } },
+    workItemsInbox: { loaded: true, goals: [], requests: [], designs, words },
+    workItemsDelegationDesigns: designs,
+  });
+  await page.getByRole('button', { name: zh ? '新目标' : 'New goal', exact: true }).click();
+  const handoff = page.getByRole('button', { name: strings.workItemsHandoffSubmit, exact: true });
+  await page.locator('#work-item-title').fill('Make the box fit the pocket');
+  const list = page.locator('#work-item-goal-requirements');
+  const rows = page.locator('[data-work-items-handoff-requirement]');
+  const kinds = () => rows.evaluateAll(nodes => nodes.map(node => node.querySelector('select').value));
+  const cleared = page.getByText(zh ? '已清除你改动过的要求的上限，请重新设置。'
+    : 'The limits of the requirements you changed were cleared. Set them again.', { exact: true });
+  const setVolume = async (at, value) => {
+    await rows.nth(at).getByLabel(words.type, { exact: true }).selectOption('volume');
+    await rows.nth(at).getByLabel(words.volume, { exact: true }).fill(value);
+  };
+
+  // Ordinary typing inside one line keeps that line's limit.
+  await list.fill('Volume under 20000\nKeep the corners sharp');
+  await setVolume(0, '20000');
+  await list.fill('Volume at most 20,000 cubic millimeters\nKeep the corners sharp');
+  assert.deepEqual(await kinds(), ['volume', 'manual'], `${name}: an edit inside one line keeps its limit`);
+  assert.equal(await rows.nth(0).getByLabel(words.volume, { exact: true }).inputValue(), '20000');
+  assert.equal(await cleared.count(), 0, `${name}: nothing was cleared, so nothing is said`);
+
+  // Select all and paste the two lines the other way round: the limit must not follow position.
+  await list.fill('Keep the corners sharp\nVolume at most 20,000 cubic millimeters');
+  assert.deepEqual(await kinds(), ['manual', 'manual'], `${name}: a limit never moves onto other words`);
+  assert.equal(await cleared.count(), 1, `${name}: the person is told the limits were cleared`);
+  assert.equal(await handoff.isDisabled(), false);
+  // Setting a limit again answers the notice.
+  await setVolume(1, '20000');
+  assert.equal(await cleared.count(), 0, `${name}: setting a limit removes the notice`);
+
+  // A revised list of the same length replaces every changed line's limit.
+  await rows.nth(0).getByLabel(words.type, { exact: true }).selectOption('envelope');
+  for (const [axis, value] of [[words.axisX, '1'], [words.axisY, '2'], [words.axisZ, '3']]) {
+    await rows.nth(0).getByLabel(axis, { exact: true }).fill(value);
+  }
+  await list.fill('Weighs little\nLooks good');
+  assert.deepEqual(await kinds(), ['manual', 'manual'], `${name}: a same-length replacement clears the changed lines`);
+  assert.equal(await cleared.count(), 1);
+  // Editing again without clearing anything removes the notice.
+  await list.fill('Weighs very little\nLooks good');
+  assert.equal(await cleared.count(), 0, `${name}: an edit that clears nothing removes the notice`);
+
+  // Splitting a line clears it; so does joining two.
+  await setVolume(0, '7');
+  await list.fill('Weighs very\nlittle\nLooks good');
+  assert.deepEqual(await kinds(), ['manual', 'manual', 'manual'], `${name}: a split line starts again as plain text`);
+  assert.equal(await cleared.count(), 1);
+  await setVolume(1, '9');
+  assert.equal(await cleared.count(), 0);
+  await list.fill('Weighs very little\nLooks good');
+  assert.deepEqual(await kinds(), ['manual', 'manual'], `${name}: joined lines start again as plain text`);
+  assert.equal(await cleared.count(), 1);
+  // An unchanged line keeps its limit through all of it.
+  await setVolume(1, '11');
+  await list.fill('First\nWeighs very little\nLooks good');
+  assert.deepEqual(await kinds(), ['manual', 'manual', 'volume']);
+  assert.equal(await cleared.count(), 0);
+
+  // Larger units are converted exactly: 0.57 cm is 5.7 mm, not 5.699999999999999.
+  await list.fill('Fits the pocket\nIs small');
+  await rows.nth(0).getByLabel(words.type, { exact: true }).selectOption('envelope');
+  await rows.nth(0).getByLabel(words.units, { exact: true }).selectOption('cm');
+  for (const [axis, value] of [[words.axisX, '0.57'], [words.axisY, '1.1'], [words.axisZ, '2.3']]) {
+    await rows.nth(0).getByLabel(axis, { exact: true }).fill(value);
+  }
+  await rows.nth(1).getByLabel(words.type, { exact: true }).selectOption('volume');
+  await rows.nth(1).getByLabel(words.units, { exact: true }).selectOption('cm');
+  await rows.nth(1).getByLabel(words.volume, { exact: true }).fill('4.35');
+  await handoff.click();
+  const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_delegate_goal'));
+  assert.deepEqual(sent.draft.requirements, [
+    { text: 'Fits the pocket', constraint: { kind: 'envelope', design: 'Box.sc', max_mm: [5.7, 11, 23] } },
+    { text: 'Is small', constraint: { kind: 'volume', design: 'Box.sc', max_mm3: 4350 } },
+  ], `${name}: converted limits are stored as the person meant them`);
+  console.log(`${name}: passed`);
+});
+
 await fixture(async function stoppedHandoffKeepsItsLimits(page, push, language, strings) {
   const words = { type: strings.workItemsInboxCheckType, manual: strings.workItemsInboxManual, volume: strings.workItemsInboxVolume,
     envelope: strings.workItemsInboxEnvelope, units: strings.workItemsInboxUnits, design: strings.workItemsHandoffDesign,

@@ -1175,7 +1175,17 @@ impl Goal {
         Self::build_box(branches, with_requirement, signed_in, [2, 3, 4])
     }
 
+    /// A project whose design is these boxes, one feature each: more than one is a design the
+    /// app's own measurement does not cover.
+    fn bare_boxes(boxes: &[[u32; 3]]) -> Self {
+        Self::build_boxes(&[], false, true, boxes)
+    }
+
     fn build_box(branches: &[&str], with_requirement: bool, signed_in: bool, size: [u32; 3]) -> Self {
+        Self::build_boxes(branches, with_requirement, signed_in, &[size])
+    }
+
+    fn build_boxes(branches: &[&str], with_requirement: bool, signed_in: bool, boxes: &[[u32; 3]]) -> Self {
         let root_owner = Temp::new("goal-host");
         let root = root_owner.to_path_buf();
         let output = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
@@ -1187,7 +1197,9 @@ impl Goal {
         git.text(&["config", "maintenance.auto", "false"]).unwrap();
         let path = root.join("Box.sc");
         let mut session = Session::default();
-        session.execute("solid.box", &json!({"length": size[0], "width": size[1], "height": size[2]})).unwrap();
+        for size in boxes {
+            session.execute("solid.box", &json!({"length": size[0], "width": size[1], "height": size[2]})).unwrap();
+        }
         std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
         intcad_project::project::attach(&path).unwrap();
         git.text(&["add", "-A"]).unwrap();
@@ -13901,14 +13913,87 @@ fn the_model_only_chain_does_not_promise_measured_values() {
 #[cfg(unix)]
 fn the_model_only_chain_says_what_an_uncovered_requirement_means() {
     let (text, _) = bound_goal_packaged_turn();
-    assert!(text.contains("A verdict of `uncovered` means the requirement has no measurable limit the app can check"), "{text}");
-    assert!(text.contains("no tool call changes that"), "{text}");
+    assert!(text.contains("A verdict of `uncovered` comes with a `reason`"), "{text}");
+    assert!(text.contains("no tool call changes it"), "{text}");
     assert!(text.contains("do not call `intcad-app_work_item_check`"), "{text}");
     assert!(text.contains("edit links or repeat the chain"), "{text}");
-    assert!(text.contains("every requirement is either `pass` or `uncovered`"), "{text}");
+    // The two kinds of uncovered are told apart: only one of them is the person's to check.
+    assert!(text.contains("If the reason says the requirement has no measurable limit, the person checks it themselves."), "{text}");
+    assert!(text.contains("Any other reason means the app could not measure this design for that limit: stop and tell the person which requirement the app could not measure and that they need to change it or decide about it, and do not say the goal is ready for review."), "{text}");
+    // Ready for review is said only when the gate would really let the person open the review.
+    assert!(text.contains("only when every requirement is `pass` or is `uncovered` for having no measurable limit, no verdict is `miss`, and `openDecisions` and `unintegratedTickets` are both empty"), "{text}");
     assert!(text.contains("naming the requirements they must check themselves"), "{text}");
+    assert!(!text.contains("every requirement is either `pass` or `uncovered`"), "{text}");
     // The stop rule replaces "repeat until the gate passes", which an uncovered row never does.
     assert!(!text.contains("Repeat until the gate passes."), "{text}");
+}
+
+#[test]
+#[cfg(unix)]
+fn the_gate_reply_names_its_open_decisions_and_unintegrated_tickets_as_the_guidance_does() {
+    let (reply, _, _, _, _usable) = a01_form_typed_gate(None);
+    assert!(reply["openDecisions"].is_array() && reply["unintegratedTickets"].is_array(), "{reply}");
+}
+
+#[test]
+#[cfg(unix)]
+fn the_gate_reply_tells_a_limit_the_app_cannot_measure_apart_from_one_a_person_checks() {
+    // Two boxes: a real design the app's own measurement does not cover.
+    let (reply, _, requirements, goal, usable) = form_gate_on(Goal::bare_boxes(&[[40, 40, 40], [10, 10, 10]]), a01_draft(), None);
+    let rows = reply["requirements"].as_array().expect("the gate names each requirement");
+    let row = |id: &str| rows.iter().find(|row| row["id"] == id).unwrap_or_else(|| panic!("no row for {id}: {reply}")).clone();
+    let cannot = "The app measures only a design that is a single box, so it cannot measure this limit on this design. The goal cannot go to review until the person changes this requirement or decides about it.";
+    for id in &requirements[..2] {
+        assert_eq!(row(id)["verdict"], "uncovered", "{reply}");
+        assert_eq!(row(id)["reason"], cannot, "the measurer's own reason selects the single-box sentence: {reply}");
+    }
+    assert_eq!(row(&requirements[2])["reason"],
+        "This requirement has no measurable limit, so the app cannot check it. A person checks it.", "{reply}");
+    for id in &requirements {
+        let text = row(id)["reason"].as_str().unwrap().to_owned();
+        assert!(!text.contains('/') && !text.contains(".sc") && !text.contains(id.as_str()), "no id and no path: {text}");
+    }
+    // And the promise is true: the gate would not let a person open the review for this goal.
+    use intcad_project::work_items::{Git, WorkItems, gate};
+    let git = Git::open(&usable.root).unwrap();
+    let tip = git.ref_target(&WorkItems::task_ref_for(&goal)).unwrap().unwrap();
+    assert!(!gate::evaluate(&git, &goal, &tip).unwrap().ready_for_human_acceptance());
+}
+
+#[test]
+#[cfg(unix)]
+fn only_measured_requirements_from_the_form_make_the_goal_satisfied_and_ready_for_review() {
+    use intcad_project::work_items::{Git, WorkItems, gate};
+    let mut draft = a01_draft();
+    draft["requirements"].as_array_mut().unwrap().truncate(2);
+    let (reply, _, requirements, goal, mut usable) = form_gate(draft, Some(["20", "30", "32"]));
+    assert_eq!(requirements.len(), 2);
+    let rows = reply["requirements"].as_array().expect("the gate names each requirement");
+    assert!(rows.len() == 2 && rows.iter().all(|row| row["verdict"] == "pass"), "{reply}");
+    assert_eq!(reply["satisfied"], true, "{reply}");
+    assert_eq!(reply["current"], true, "{reply}");
+    assert_eq!(reply["openDecisions"], json!([]), "{reply}");
+    assert_eq!(reply["unintegratedTickets"], json!([]), "{reply}");
+    let git = Git::open(&usable.root).unwrap();
+    let tip = git.ref_target(&WorkItems::task_ref_for(&goal)).unwrap().unwrap();
+    let report = gate::evaluate(&git, &goal, &tip).unwrap();
+    assert!(report.satisfied && report.ready_for_human_acceptance(), "the gate lets a person open the review");
+    // The Assistant's turn ends after the gate. With it at rest, Tickets shows the goal as
+    // ready for the person's review.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while usable.app.agent_chat.state() != ui::agent_chat::State::Ready {
+        assert!(Instant::now() < deadline, "the Assistant's turn never ended");
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let inbox = usable.inbox(|inbox| inbox["assistantTurn"] == "idle" && inbox["goals"].as_array().unwrap().iter()
+        .any(|row| row["goal"] == goal.as_str() && row["acceptanceReady"] == true));
+    let row = inbox["goals"].as_array().unwrap().iter().find(|row| row["goal"] == goal.as_str()).unwrap();
+    assert_eq!(row["satisfied"], true, "{row}");
+    assert_eq!(row["acceptanceReady"], true, "{row}");
+    assert_eq!(row["unknown"], false, "{row}");
 }
 
 /// A01 through the product's own form and the packaged lane: the goal and its requirements are
@@ -13922,9 +14007,14 @@ fn a01_form_typed_gate(sizes: Option<[&str; 3]>) -> (Value, Vec<Value>, Vec<Stri
 /// The same journey for any hand-off the form can send.
 #[cfg(unix)]
 fn form_gate(draft: Value, sizes: Option<[&str; 3]>) -> (Value, Vec<Value>, Vec<String>, String, Goal) {
+    form_gate_on(Goal::bare_box([40, 40, 40]), draft, sizes)
+}
+
+/// The same journey on a given project.
+#[cfg(unix)]
+fn form_gate_on(mut usable: Goal, draft: Value, sizes: Option<[&str; 3]>) -> (Value, Vec<Value>, Vec<String>, String, Goal) {
     use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
     use intcad_project::work_items::WorkItems;
-    let mut usable = Goal::bare_box([40, 40, 40]);
     usable.app.preferences.ai_features = true;
     usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
     let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
@@ -13960,7 +14050,7 @@ fn form_gate(draft: Value, sizes: Option<[&str; 3]>) -> (Value, Vec<Value>, Vec<
         .filter(|name| !name.is_empty())
         .cloned()
         .collect();
-    assert_eq!(params.len(), 3, "the box has a length, a width and a height: {params:?}");
+    assert!(sizes.is_none() || params.len() == 3, "the box has a length, a width and a height: {params:?}");
     let mut plan: Vec<(u64, &str, Value)> = requirements.iter()
         .map(|id| (100, "work_item_inspect", json!({"id": id})))
         .collect();
