@@ -826,6 +826,106 @@ fn panel_delegate_retry_does_not_duplicate_goal() {
     assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
 }
 
+const A01_VOLUME: &str = "Volume at most 20,000 cubic millimeters";
+const A01_ENVELOPE: &str = "Fits in 20 x 30 x 35 mm";
+
+/// Acceptance case A01's hand-off as the New goal form sends it: each requirement keeps the
+/// person's words and carries the limit they chose for it.
+fn a01_draft() -> Value {
+    json!({"description":"Make the box fit the pocket","design":"Box.sc","extract":false,"requirements":[
+        {"text":A01_VOLUME,"constraint":{"kind":"volume","design":"Box.sc","max_mm3":20000.0}},
+        {"text":A01_ENVELOPE,"constraint":{"kind":"envelope","design":"Box.sc","max_mm":[20.0,30.0,35.0]}},
+        "Keep the corners sharp",
+    ]})
+}
+
+fn delegate_a01(fixture: &mut Goal) -> Value {
+    delegate_draft(fixture, a01_draft())
+}
+
+/// Hand a goal over with the panel's own message, as the New goal form sends it.
+fn delegate_draft(fixture: &mut Goal, draft: Value) -> Value {
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":context,"request":"delegate","draft":draft}))
+        .expect("the native hand-off admits requirements typed in the form");
+    settle_delegation(fixture)
+}
+
+#[test]
+fn panel_delegate_records_the_limits_typed_in_the_form_and_shows_them_as_app_measured() {
+    use intcad_project::work_items::{WorkItems, kinds};
+    let mut fixture = Goal::bare_box([40, 40, 40]);
+    let receipt = delegate_a01(&mut fixture);
+    assert_eq!(receipt["status"], "recorded", "{receipt}");
+    let id = receipt["item"].as_str().unwrap().to_owned();
+    let store = WorkItems::open(&fixture.root).unwrap();
+    let found = store.load(&id).unwrap();
+    let links: Vec<String> = found.item.unwrap().links.into_iter().map(|link| link.id).collect();
+    assert_eq!(links.len(), 3);
+    let stored = |at: usize| store.load(&links[at]).unwrap().item.unwrap();
+    assert_eq!(stored(0).title, A01_VOLUME);
+    assert_eq!(stored(0).extra["volume_limit"], json!({"path":"Box.sc","max_mm3":20000.0}));
+    assert_eq!(stored(1).title, A01_ENVELOPE);
+    assert_eq!(stored(1).extra["envelope"], json!({"path":"Box.sc","max_mm":[20.0,30.0,35.0]}));
+    assert!(stored(2).extra.get("volume_limit").is_none() && stored(2).extra.get("envelope").is_none());
+    for link in &links {
+        let carried = store.git().blob(&found.tip, &Item::path(link)).unwrap().unwrap();
+        let spec = kinds::requirement(&carried).unwrap();
+        assert_eq!(spec.state, kinds::RequirementState::Confirmed, "a form requirement is in force at once");
+    }
+    // Goal detail and the acceptance page read these rows: the two limits are the app's to
+    // measure (and it measured the 40 mm box as too big), the plain one is the person's.
+    let inbox = fixture.inbox(|inbox| inbox["goals"].as_array().unwrap().iter()
+        .any(|goal| goal["goal"] == id.as_str() && goal["requirements"].as_array().is_some_and(|rows| rows.len() == 3)));
+    let goal = inbox["goals"].as_array().unwrap().iter().find(|goal| goal["goal"] == id.as_str()).unwrap();
+    let row = |item: &str| goal["requirements"].as_array().unwrap().iter().find(|row| row["item"] == item).unwrap().clone();
+    let volume = row(&links[0]);
+    assert_eq!(volume["title"], A01_VOLUME);
+    assert_eq!(volume["constraint"], json!({"kind":"volume","design":"Box.sc","max_mm3":20000.0}), "{volume}");
+    assert_eq!(volume["verdict"], "miss", "the app measured it: {volume}");
+    assert_eq!(volume["measured"], 64000.0, "{volume}");
+    let envelope = row(&links[1]);
+    assert_eq!(envelope["constraint"], json!({"kind":"envelope","design":"Box.sc","max_mm":[20.0,30.0,35.0]}), "{envelope}");
+    assert_eq!(envelope["verdict"], "miss", "the app measured it: {envelope}");
+    assert_eq!(envelope["extents_mm"], json!([40.0, 40.0, 40.0]), "{envelope}");
+    let plain = row(&links[2]);
+    assert_eq!(plain["constraint"], json!({"kind":"manual"}), "{plain}");
+    assert_eq!(plain["verdict"], "uncovered", "{plain}");
+}
+
+#[test]
+fn panel_delegate_refuses_an_invalid_limit_natively_and_records_nothing() {
+    let mut fixture = Goal::bare_box([40, 40, 40]);
+    let before = fixture.git.text(&["show-ref"]).unwrap();
+    let context = fixture.state()["workItemsContext"].clone();
+    let limit = |constraint: Value| {
+        let mut draft = a01_draft();
+        draft["requirements"][1]["constraint"] = constraint;
+        draft
+    };
+    for (name, draft) in [
+        ("a zero extent", limit(json!({"kind":"envelope","design":"Box.sc","max_mm":[20.0,0.0,35.0]}))),
+        ("a negative volume", limit(json!({"kind":"volume","design":"Box.sc","max_mm3":-5.0}))),
+        ("a missing extent", limit(json!({"kind":"envelope","design":"Box.sc","max_mm":[20.0,30.0]}))),
+        ("a limit on a design that is not the goal's", limit(json!({"kind":"volume","design":"Other.sc","max_mm3":5.0}))),
+    ] {
+        let refused = fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":context,
+            "request":"refused","draft":draft}));
+        assert!(refused.is_err(), "{name} is refused when the form sends it");
+        fixture.app.logic(&fixture.ctx);
+        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+        let state = fixture.state();
+        assert!(state["workItemsDelegatedDefinitionPending"].is_null(), "{name}: nothing waits to be checked: {state}");
+        assert_eq!(state["workItemsHandoffNotice"],
+            "A requirement\u{2019}s limit is not valid, so the goal was not saved. Correct the limit and hand the goal over again.",
+            "{name}: the refusal says what was wrong in plain words");
+        assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), before, "{name}: nothing was recorded");
+    }
+    // The refusal leaves the form usable: the corrected hand-off is recorded.
+    let receipt = delegate_a01(&mut fixture);
+    assert_eq!(receipt["status"], "recorded", "{receipt}");
+}
+
 #[test]
 fn panel_delegate_goal_opens_from_goal_home_without_a_refresh() {
     let mut fixture = Goal::bare();
@@ -1066,7 +1166,16 @@ impl Goal {
         Self::build(branches, true, true)
     }
 
+    /// A project whose design is one box of this size, with no recorded requirement.
+    fn bare_box(size: [u32; 3]) -> Self {
+        Self::build_box(&[], false, true, size)
+    }
+
     fn build(branches: &[&str], with_requirement: bool, signed_in: bool) -> Self {
+        Self::build_box(branches, with_requirement, signed_in, [2, 3, 4])
+    }
+
+    fn build_box(branches: &[&str], with_requirement: bool, signed_in: bool, size: [u32; 3]) -> Self {
         let root_owner = Temp::new("goal-host");
         let root = root_owner.to_path_buf();
         let output = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
@@ -1078,7 +1187,7 @@ impl Goal {
         git.text(&["config", "maintenance.auto", "false"]).unwrap();
         let path = root.join("Box.sc");
         let mut session = Session::default();
-        session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
+        session.execute("solid.box", &json!({"length": size[0], "width": size[1], "height": size[2]})).unwrap();
         std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
         intcad_project::project::attach(&path).unwrap();
         git.text(&["add", "-A"]).unwrap();
@@ -13786,6 +13895,177 @@ fn the_model_only_chain_does_not_promise_measured_values() {
     }
     assert!(lower.contains("verdict") && lower.contains("pass or not yet") && lower.contains("measured by the app"), "{text}");
     assert!(lower.contains("compute") && lower.contains("parameters"), "{text}");
+}
+
+#[test]
+#[cfg(unix)]
+fn the_model_only_chain_says_what_an_uncovered_requirement_means() {
+    let (text, _) = bound_goal_packaged_turn();
+    assert!(text.contains("A verdict of `uncovered` means the requirement has no measurable limit the app can check"), "{text}");
+    assert!(text.contains("no tool call changes that"), "{text}");
+    assert!(text.contains("do not call `intcad-app_work_item_check`"), "{text}");
+    assert!(text.contains("edit links or repeat the chain"), "{text}");
+    assert!(text.contains("every requirement is either `pass` or `uncovered`"), "{text}");
+    assert!(text.contains("naming the requirements they must check themselves"), "{text}");
+    // The stop rule replaces "repeat until the gate passes", which an uncovered row never does.
+    assert!(!text.contains("Repeat until the gate passes."), "{text}");
+}
+
+/// A01 through the product's own form and the packaged lane: the goal and its requirements are
+/// recorded by the panel's hand-off message, then the Assistant's chain runs to the gate.
+/// `sizes` are the box's new length, width and height; `None` leaves the box as it is.
+#[cfg(unix)]
+fn a01_form_typed_gate(sizes: Option<[&str; 3]>) -> (Value, Vec<Value>, Vec<String>, String, Goal) {
+    form_gate(a01_draft(), sizes)
+}
+
+/// The same journey for any hand-off the form can send.
+#[cfg(unix)]
+fn form_gate(draft: Value, sizes: Option<[&str; 3]>) -> (Value, Vec<Value>, Vec<String>, String, Goal) {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    use intcad_project::work_items::WorkItems;
+    let mut usable = Goal::bare_box([40, 40, 40]);
+    usable.app.preferences.ai_features = true;
+    usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let receipt = delegate_draft(&mut usable, draft);
+    assert_eq!(receipt["status"], "recorded", "{receipt}");
+    let goal = receipt["item"].as_str().expect("the recorded goal").to_owned();
+    let requirements: Vec<String> = WorkItems::open(&usable.root).unwrap().load(&goal).unwrap().item.unwrap()
+        .links.into_iter().filter(|link| link.rel == "requires").map(|link| link.id).collect();
+    // The form's own auto-open is not what this test drives: end that attempt first.
+    ui::tickets::test_expire_handoff_attempt(&mut usable.app);
+    usable.app.logic(&usable.ctx);
+    ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+    // The Assistant works in the goal's own copy; the destination stays the delivery target.
+    usable.git.text(&["checkout", "-q", &format!("task/{goal}")]).unwrap();
+    ui::tickets::set_host_agent(&mut usable.app, Some("fixture-agent"));
+    let binding = ui::work_items_session::bind(&mut usable.app, &goal).unwrap();
+    let scope = intcad_entitlement::AuthenticatedHostScope::new(
+        intcad_entitlement::AccountId::new("alice"), intcad_entitlement::InstallationId::new("fixture"),
+        intcad_entitlement::HostSessionBinding::new("save-session"),
+    );
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let document = usable.app.session.document_stamp();
+    let created = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope, document, "work_item_create", json!({"kind":"ticket","title":"Resize the box"}),
+    );
+    let created = settle_bridge_tool(&mut usable.app, &usable.ctx, created, Some(true));
+    assert_ne!(created["result"]["isError"], true, "{created}");
+    let ticket = created["result"]["structuredContent"]["item"]["id"].as_str().expect("the ticket").to_owned();
+    ui::work_items_session::end(&mut usable.app, &binding).unwrap();
+    let params: Vec<String> = usable.app.session.doc.features.iter()
+        .flat_map(|feature| feature.param_names.iter())
+        .filter(|name| !name.is_empty())
+        .cloned()
+        .collect();
+    assert_eq!(params.len(), 3, "the box has a length, a width and a height: {params:?}");
+    let mut plan: Vec<(u64, &str, Value)> = requirements.iter()
+        .map(|id| (100, "work_item_inspect", json!({"id": id})))
+        .collect();
+    if let Some(sizes) = sizes {
+        plan.push((100, "work_item_start_contribution", json!({"item": ticket})));
+        for (at, (name, size)) in params.iter().zip(sizes).enumerate() {
+            plan.push((if at == 0 { 300 } else { 100 }, "set_parameter", json!({"name": name, "expression": size})));
+        }
+        plan.extend([
+            (4000, "work_item_save", json!({})),
+            (100, "work_item_integrate", json!({"item": ticket})),
+            (100, "work_item_integrate_publish", json!({})),
+            (100, "work_item_integrate", json!({"item": ticket})),
+            (100, "work_item_integrate_publish", json!({})),
+        ]);
+    }
+    plan.extend([(100, "work_item_integrate", json!({})), (100, "work_item_gate", json!({}))]);
+    let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &plan);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    ui::work_items_session::bind(&mut usable.app, &goal).unwrap();
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Work the goal".into());
+    let turn = plan_turn(&mut usable, &record, 0);
+    let mut inspected = Vec::new();
+    let mut gate = Value::Null;
+    for (offset, (_, name, _)) in plan.iter().enumerate() {
+        let id = 901 + offset as u64;
+        let reply = settle_plan_call(&mut usable, &record, id, &turn);
+        assert_ne!(reply["result"]["isError"], true, "{name} at {id}: {reply}");
+        match *name {
+            "work_item_inspect" => inspected.push(reply["result"]["structuredContent"].clone()),
+            "work_item_gate" => gate = reply["result"]["structuredContent"].clone(),
+            _ => {}
+        }
+    }
+    (gate, inspected, requirements, goal, usable)
+}
+
+#[test]
+#[cfg(unix)]
+fn requirements_typed_in_the_new_goal_form_reach_a_gate_pass_measured_by_the_app() {
+    use intcad_project::work_items::{Git, WorkItems, check::CheckResult, gate, gate::RequirementVerdict};
+    let (reply, inspected, requirements, goal, usable) = a01_form_typed_gate(Some(["20", "30", "32"]));
+    // What the Assistant reads back for each requirement is the stored limit, not only a title.
+    assert_eq!(inspected[0]["item"]["title"], A01_VOLUME, "{inspected:?}");
+    assert_eq!(inspected[0]["item"]["volume_limit"], json!({"path":"Box.sc","max_mm3":20000.0}), "{inspected:?}");
+    assert_eq!(inspected[1]["item"]["title"], A01_ENVELOPE, "{inspected:?}");
+    assert_eq!(inspected[1]["item"]["envelope"], json!({"path":"Box.sc","max_mm":[20.0,30.0,35.0]}), "{inspected:?}");
+    assert!(inspected[2]["item"].get("volume_limit").is_none() && inspected[2]["item"].get("envelope").is_none(), "{inspected:?}");
+    let rows = reply["requirements"].as_array().expect("the gate names each requirement");
+    let verdict = |id: &str| rows.iter().find(|row| row["id"] == id).unwrap_or_else(|| panic!("no row for {id}: {reply}"))["verdict"].clone();
+    assert_eq!(verdict(&requirements[0]), "pass", "the volume limit is met by the app's measurement: {reply}");
+    assert_eq!(verdict(&requirements[1]), "pass", "the size limit is met by the app's measurement: {reply}");
+    assert_eq!(verdict(&requirements[2]), "uncovered", "the plain requirement is the person's to check: {reply}");
+    assert_eq!(reply["current"], true, "{reply}");
+    // The app's own measurement is what passed them: 20 x 30 x 32 mm is 19,200 mm3.
+    let git = Git::open(&usable.root).unwrap();
+    let tip = git.ref_target(&WorkItems::task_ref_for(&goal)).unwrap().unwrap();
+    let report = gate::evaluate(&git, &goal, &tip).unwrap();
+    let measured = |id: &str| report.requirements.iter().find(|(row, _, _)| row == id).unwrap();
+    let (_, verdict, check) = measured(&requirements[0]);
+    assert!(matches!(verdict, RequirementVerdict::Pass), "{verdict:?}");
+    let check = check.as_ref().expect("the volume was measured");
+    assert_eq!(check.result, CheckResult::Pass);
+    assert!((check.measured.unwrap() - 19200.0).abs() < 1e-6, "{:?}", check.measured);
+    let (_, verdict, check) = measured(&requirements[1]);
+    assert!(matches!(verdict, RequirementVerdict::Pass), "{verdict:?}");
+    let check = check.as_ref().expect("the size was measured");
+    assert_eq!(check.result, CheckResult::Pass);
+    let extents = check.extents_mm.expect("three measured extents");
+    for (measured, expected) in extents.iter().zip([20.0, 30.0, 32.0]) {
+        assert!((measured - expected).abs() < 1e-6, "{extents:?}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn requirements_typed_in_the_new_goal_form_are_measured_as_not_met_on_the_unchanged_box() {
+    let (reply, _, requirements, _, _usable) = a01_form_typed_gate(None);
+    let rows = reply["requirements"].as_array().expect("the gate names each requirement");
+    let row = |id: &str| rows.iter().find(|row| row["id"] == id).unwrap_or_else(|| panic!("no row for {id}: {reply}")).clone();
+    for id in &requirements[..2] {
+        assert_eq!(row(id)["verdict"], "miss", "the 40 mm box was measured and does not meet it: {reply}");
+        assert!(row(id).get("reason").is_none_or(Value::is_null), "a measured requirement needs no reason: {reply}");
+    }
+    assert_eq!(reply["satisfied"], false, "{reply}");
+}
+
+#[test]
+#[cfg(unix)]
+fn the_gate_reply_says_why_a_requirement_is_uncovered_in_plain_words() {
+    // Plain requirements only, exactly as the form has always sent them.
+    let (reply, _, requirements, _, _usable) = form_gate(json!({"description":"Make the box fit the pocket",
+        "design":"Box.sc","extract":false,"requirements":["Keep the corners sharp"]}), None);
+    let rows = reply["requirements"].as_array().expect("the gate names each requirement");
+    let plain = rows.iter().find(|row| row["id"] == requirements[0].as_str()).expect("the plain requirement's row");
+    assert_eq!(plain["verdict"], "uncovered", "{reply}");
+    assert_eq!(plain["reason"], "This requirement has no measurable limit, so the app cannot check it. A person checks it.", "{reply}");
+    let text = plain["reason"].as_str().unwrap();
+    assert!(!text.contains('/') && !text.contains(".sc") && !requirements.iter().any(|id| text.contains(id.as_str())),
+        "the reason names no id and no path: {text}");
 }
 
 #[test]
