@@ -1872,6 +1872,9 @@ fn a_window_write_completed_after_an_account_switch_is_not_reported_to_the_new_a
     let (billing, scope) = SaveBridgeAccount::install(&mut host);
     let (entered_tx, entered) = std::sync::mpsc::channel();
     let (release, wait) = std::sync::mpsc::channel();
+    // The hook below is taken by the next window worker of any test in this process. Tests that
+    // run many such workers wait here, so this test's own worker is the one that takes it.
+    let armed = hold_window_write_hook();
     ui::work_items_session::test_after_window_write(move || {
         let _ = entered_tx.send(());
         let _ = wait.recv();
@@ -1892,6 +1895,7 @@ fn a_window_write_completed_after_an_account_switch_is_not_reported_to_the_new_a
         assert!(Instant::now() < deadline, "the window write never reached the account switch");
         std::thread::sleep(Duration::from_millis(2));
     }
+    drop(armed);
     assert!(
         WorkItems::open(&host.root).unwrap().events(&goal).unwrap().iter()
             .any(|event| event.text.as_deref() == Some("Recorded by A")),
@@ -5003,6 +5007,15 @@ fn a_bridge_without_provenance_lists_no_work_items_tools() {
     assert!(listed["result"]["tools"].as_array().unwrap().iter()
         .all(|tool| !tool["name"].as_str().unwrap_or_default().starts_with("work_item.")),
         "a lane with no host provenance gets no Work Items tools: {listed}");
+}
+
+/// Held while a test's process-wide "after window write" hook is armed and not yet taken, and by
+/// tests that start many window workers while they start one, so those workers cannot take a
+/// hook that another test armed for its own worker.
+static WINDOW_WRITE_HOOK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(super) fn hold_window_write_hook() -> std::sync::MutexGuard<'static, ()> {
+    WINDOW_WRITE_HOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub(super) fn settle_bridge_tool(

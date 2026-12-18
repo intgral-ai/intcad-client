@@ -10627,6 +10627,8 @@ fn navigate_tickets(usable: &mut Goal, kind: &str) {
 
 /// One mapped Work Items read of the running turn, under the admission the turn pinned.
 fn packaged_list(usable: &mut Goal, scope: &intcad_entitlement::AuthenticatedHostScope) -> Value {
+    // Not while another test has armed the process-wide window-write hook for its own worker.
+    let _hook = super::work_items_record_tests::hold_window_write_hook();
     let document = usable.app.session.document_stamp();
     let listed = ui::agent_chat::test_packaged_cad_tool(&mut usable.app, scope.clone(), document, "work_item_list", json!({}));
     super::work_items_record_tests::settle_bridge_tool(&mut usable.app, &usable.ctx, listed, None)
@@ -10974,6 +10976,246 @@ fn every_tickets_panel_message_is_classified() {
     // Anything the table does not name is a change.
     for unknown in ["ticket_work_items_added_later", "ticket_work_items_", "ticket_open", ""] {
         assert!(!ui::tickets::test_work_items_message_is_view(unknown), "{unknown:?} was treated as a view");
+    }
+}
+
+/// A running bound turn on a ready window, with what the Tickets page shows the person:
+/// `detail` (the goal's detail), `history` (its recorded closures) or `review` (a goal review
+/// the person could confirm).
+fn bound_turn_showing(shows: &str) -> (Goal, super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount,
+    intcad_entitlement::AuthenticatedHostScope, u64)
+{
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal_on_copy(&mut usable);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    if shows != "detail" {
+        // The page shows the goal as it is now recorded, then the person asks for the reply.
+        open_goal_page(&mut usable);
+        let request = usable.request(shows, "shown-1");
+        usable.post(request);
+        usable.settle();
+        let expected = if shows == "review" { "ready" } else { "history" };
+        assert_eq!(usable.state()["workItemsGoal"]["status"], expected, "{shows}: {}", usable.state()["workItemsGoal"]);
+        settle_ready_window(&mut usable);
+    }
+    let pinned = ui::tickets::pin_readiness_generation(&mut usable.app);
+    assert_ne!(pinned, 0, "{shows}: the turn starts on a ready window");
+    (usable, billing, scope, pinned)
+}
+
+/// Frames of the window, with the Tickets page covered by a blocking surface (a dialog) or not.
+fn window_frames(usable: &mut Goal, covered: bool) {
+    for _ in 0..4 {
+        if covered {
+            ui::ui_kit::note_surface_for_test(&usable.ctx, egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(10.0, 10.0)), true);
+        }
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+    }
+    assert_eq!(usable.web.shown, !covered, "the Tickets page is {}", if covered { "still placed" } else { "not placed" });
+}
+
+/// Press a right-rail item with the pointer, as the person does.
+fn press_rail_item(usable: &mut Goal, item: &str) {
+    usable.frame(vec![], false, |_| {});
+    let pos = ui::scenario::handle_at(&format!("rail:item:{item}")).expect("a laid-out rail button");
+    let pointer = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    usable.frame(vec![egui::Event::PointerMoved(pos), pointer(true)], false, |_| {});
+    usable.frame(vec![pointer(false)], false, |_| {});
+    for _ in 0..3 {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+    }
+}
+
+/// The running turn still has the admission it pinned, and its read is admitted.
+fn assert_turn_keeps_its_tools(usable: &mut Goal, scope: &intcad_entitlement::AuthenticatedHostScope, pinned: u64, when: &str) {
+    settle_ready_window(usable);
+    assert_eq!(usable.state()["workItemsReady"], true, "{when}: the window is still ready");
+    assert_eq!(ui::tickets::test_readiness_generation(&usable.app), pinned, "{when}: a new admission was minted");
+    let listed = packaged_list(usable, scope);
+    assert_ne!(listed["result"]["isError"], true, "{when}: the same turn's read is still admitted: {listed}");
+    assert!(listed["result"]["structuredContent"]["items"].is_array(), "{when}: {listed}");
+}
+
+#[test]
+fn hiding_and_showing_tickets_keeps_the_running_turns_work_items_tools() {
+    use intcad_project::work_items::WorkItems;
+    for shows in ["detail", "history", "review"] {
+        let (mut usable, billing, scope, pinned) = bound_turn_showing(shows);
+        let page = usable.state()["workItemsGoalPage"].clone();
+        let before = usable.git.text(&["show-ref"]).unwrap();
+        // Something covers the Tickets page (a dialog): the page is loaded, only not placed.
+        window_frames(&mut usable, true);
+        if shows != "detail" {
+            // What the person was shown is withdrawn, as it always was when the page is hidden.
+            assert!(usable.state()["workItemsGoal"].is_null(), "{shows}: the hidden page kept its reply: {}", usable.state()["workItemsGoal"]);
+            assert_ne!(usable.state()["workItemsGoalPage"], page, "{shows}: the hidden page kept its review generation");
+        }
+        assert_turn_keeps_its_tools(&mut usable, &scope, pinned, &format!("{shows}, covered"));
+        // The page comes back as it was: no reload, the same page instance.
+        window_frames(&mut usable, false);
+        assert_turn_keeps_its_tools(&mut usable, &scope, pinned, &format!("{shows}, shown again"));
+
+        // A create of the turn now waits for the person's approval.
+        let hook = super::work_items_record_tests::hold_window_write_hook();
+        let document = usable.app.session.document_stamp();
+        let request = ui::agent_chat::test_packaged_cad_tool(
+            &mut usable.app, scope.clone(), document, "work_item_create", json!({"kind":"ticket","title":"Held while Tickets was hidden"}),
+        );
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let approval = loop {
+            if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut usable.app) {
+                break id;
+            }
+            usable.app.logic(&usable.ctx);
+            assert!(Instant::now() < deadline, "{shows}: the create never asked for approval");
+            std::thread::yield_now();
+        };
+        // While it waits the page is covered and shown again, and then the person switches the
+        // rail to Files: Tickets stays loaded behind another panel.
+        window_frames(&mut usable, true);
+        window_frames(&mut usable, false);
+        press_rail_item(&mut usable, "files");
+        assert_eq!(usable.app.preferences.right_rail_open, "files", "{shows}: the rail button switched panels");
+        assert!(!usable.web.shown, "{shows}: Tickets is hidden behind Files");
+        settle_ready_window(&mut usable);
+        assert_eq!(ui::tickets::test_readiness_generation(&usable.app), pinned, "{shows}: switching the rail minted a new admission");
+        assert!(request.try_recv().is_err(), "{shows}: the held create was answered before the person decided");
+        ui::agent_chat::approve(&mut usable.app, approval, true);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let created = loop {
+            usable.app.logic(&usable.ctx);
+            if let Ok(reply) = request.try_recv() {
+                break reply;
+            }
+            assert!(Instant::now() < deadline, "{shows}: the approved create never answered");
+            std::thread::yield_now();
+        };
+        drop(hook);
+        assert_ne!(created["result"]["isError"], true, "{shows}: the approval the person gave is honoured: {created}");
+        let ticket = created["result"]["structuredContent"]["item"]["id"].as_str().expect("a created ticket").to_owned();
+        let new_refs: Vec<String> = usable.git.text(&["show-ref"]).unwrap().lines()
+            .filter(|line| !before.lines().any(|old| old == *line)).map(str::to_owned).collect();
+        assert_eq!(new_refs.len(), 1, "{shows}: exactly one ticket was written: {new_refs:?}");
+        assert!(new_refs[0].ends_with(&format!("refs/heads/task/{ticket}")), "{shows}: {new_refs:?}");
+        let recorded = WorkItems::open(&usable.root).unwrap().load(&ticket).unwrap().item.unwrap();
+        assert_eq!(recorded.links.iter().map(|link| (link.rel.as_str(), link.id.as_str())).collect::<Vec<_>>(),
+            [("parent", "goal")], "{shows}: the ticket is under the bound goal");
+        let tip = usable.git.resolve(&format!("refs/heads/task/{ticket}")).unwrap();
+        let message = usable.git.text(&["show", "-s", "--format=%B", &tip]).unwrap();
+        let actor = intcad_project::work_items::actor::actor_of_commit(&message).unwrap();
+        assert_eq!(actor.agent.as_deref(), Some("fixture-agent"), "{shows}: the ticket is recorded as the agent: {message}");
+        // Tickets is still behind Files, and the turn still reads.
+        assert_turn_keeps_its_tools(&mut usable, &scope, pinned, &format!("{shows}, behind Files"));
+        assert_eq!(billing.began(), 4, "{shows}: three reads and the one create were each billed once");
+    }
+}
+
+#[test]
+fn a_review_the_person_was_shown_does_not_survive_hiding_tickets() {
+    for hidden_by in ["cover", "files"] {
+        // The person's own review of a goal they can close, on the destination checkout.
+        let mut usable = Goal::new();
+        let request = usable.request("review", "shown-1");
+        usable.post(request);
+        usable.settle();
+        let page = usable.state()["workItemsGoalPage"].clone();
+        let review = usable.state()["workItemsGoal"]["review"].clone();
+        assert_eq!(review["canConfirm"], true, "{hidden_by}: {review}");
+        let mut confirm = usable.request("confirm", "confirm-after-hiding");
+        confirm["review"] = review["id"].clone();
+        confirm["tree"] = review["tree"].clone();
+        let goal_tip = usable.git.resolve(GOAL_REF).unwrap();
+        if hidden_by == "cover" {
+            window_frames(&mut usable, true);
+            window_frames(&mut usable, false);
+        } else {
+            press_rail_item(&mut usable, "files");
+        }
+        let state = usable.state();
+        assert!(state["workItemsGoal"].is_null(), "{hidden_by}: the review is withdrawn: {}", state["workItemsGoal"]);
+        assert_ne!(state["workItemsGoalPage"], page, "{hidden_by}: the page's review generation turned over");
+        // The confirmation the person could have pressed names the review that was shown.
+        usable.post(confirm);
+        let deadline = Instant::now() + Duration::from_millis(600);
+        while Instant::now() < deadline {
+            usable.web.logic(&mut usable.app, &usable.ctx);
+            usable.web.finish_goal_frame(&mut usable.app, &usable.ctx);
+            ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(usable.state()["workItemsGoalBusy"], false, "{hidden_by}: the stale confirmation started a worker");
+        assert!(usable.state()["workItemsGoal"].is_null(), "{hidden_by}: the stale confirmation was taken up");
+        assert_eq!(usable.git.resolve(GOAL_REF).unwrap(), goal_tip, "{hidden_by}: the stale confirmation recorded a closure");
+    }
+}
+
+#[test]
+fn what_ends_a_turns_work_items_tools_still_ends_them_after_tickets_was_hidden() {
+    for ended_by in ["reload", "collapse", "back from files", "sign-out", "account", "project"] {
+        let (mut usable, billing, scope, pinned) = bound_turn_showing("history");
+        window_frames(&mut usable, true);
+        window_frames(&mut usable, false);
+        settle_ready_window(&mut usable);
+        assert_eq!(ui::tickets::test_readiness_generation(&usable.app), pinned, "{ended_by}: hiding kept the admission");
+        let document = usable.app.session.document_stamp();
+        let _second;
+        match ended_by {
+            "reload" => {
+                ui::tickets::test_reload_page(&mut usable.app);
+                usable.app.logic(&usable.ctx);
+                ui::tickets::goal_page_reset(&mut usable.app, true);
+            }
+            // Pressing the open Tickets item closes the panel: an explicit close.
+            "collapse" => {
+                press_rail_item(&mut usable, "tickets");
+                assert!(usable.app.preferences.right_rail_open.is_empty(), "the rail button closed the panel");
+            }
+            // Pressing Tickets from another panel reactivates the page: the host reloads it.
+            "back from files" => {
+                press_rail_item(&mut usable, "files");
+                press_rail_item(&mut usable, "tickets");
+                assert_eq!(usable.app.preferences.right_rail_open, "tickets");
+                usable.report_page_ready();
+            }
+            "sign-out" => {
+                usable.app.account = ui::account::State::default();
+                ui::tickets::test_account_changed(&mut usable.app);
+            }
+            "account" => {
+                usable.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+                ui::tickets::test_account_changed(&mut usable.app);
+                ui::tickets::pass_host(&mut usable.app);
+            }
+            _ => _second = open_second_project(&mut usable.app),
+        }
+        usable.frame(vec![], false, |_| {});
+        for _ in 0..200 {
+            usable.app.logic(&usable.ctx);
+            ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_ne!(ui::tickets::test_readiness_generation(&usable.app), pinned,
+            "{ended_by}: the turn's admission is still the live one");
+        assert_eq!(ui::tickets::test_expected_readiness(&usable.app), pinned, "{ended_by}: the turn was re-pinned");
+        let before = usable.git.text(&["show-ref"]).unwrap();
+        let began = billing.began();
+        for (name, arguments) in [
+            ("work_item_list", json!({})),
+            ("work_item_create", json!({"kind":"ticket","title":"After the window changed"})),
+        ] {
+            let request = ui::agent_chat::test_packaged_cad_tool(&mut usable.app, scope.clone(), document.clone(), name, arguments);
+            let refused = super::work_items_record_tests::settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
+            assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
+                "{ended_by}: {name} is refused as it was before: {refused}");
+        }
+        assert_eq!(billing.began(), began, "{ended_by}: a refused call opened no billing operation");
+        assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "{ended_by}: a refused call wrote nothing");
     }
 }
 
