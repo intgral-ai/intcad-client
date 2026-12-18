@@ -10372,4 +10372,54 @@ mod tests {
         assert!(left.iter().all(|key| key == "login/commit"), "only the revoked commit marker may remain: {left:?}");
         account.port.lock().unwrap().shutdown();
     }
+
+    struct CountingRefresh(Arc<AtomicUsize>);
+
+    impl solidcraft_account_native::IdentityTransport for CountingRefresh {
+        fn refresh(
+            &self,
+            _: &str,
+            _: &Secret,
+        ) -> Result<solidcraft_account_native::RefreshResponse, solidcraft_account_native::RefreshTransportError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(solidcraft_account_native::RefreshResponse {
+                access_token: Secret::new("rotated_bearer"),
+                refresh_token: Secret::new("rotated_refresh"),
+                provider_account_id: "provider_account".to_owned(),
+                expires_in: Some(Duration::from_secs(600)),
+                email: None,
+            })
+        }
+    }
+
+    /// The provider rotates the refresh token when it answers. A renewal that is sent before
+    /// the replacement can be stored loses the sign-in on a store that accepts no new entry:
+    /// the old refresh token is spent and the new one was never kept.
+    #[test]
+    fn a_renewal_is_not_sent_until_its_replacement_can_be_stored() {
+        let store = TestStore::default();
+        let session = activate_session(&store);
+        let scope = session.authenticated_scope().unwrap();
+        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, status_body_for("acct_desktop_0001").to_string().into_bytes()))]);
+        let scratch = IdentityScratch::new();
+        let sent = Arc::new(AtomicUsize::new(0));
+        let identity = identity_fixture_with(&test_config(), &store, &scratch.0, product, Box::new(CountingRefresh(Arc::clone(&sent))));
+        let now = unix_seconds();
+        identity
+            .adopt_verified_login("provider_account", scope.account().as_str(), Secret::new("old_bearer"), Secret::new("fixture_refresh"),
+                now - 600, now - 1, scope.session_binding().as_str(), None)
+            .unwrap();
+        let full = store.entries.lock().unwrap().len();
+        *store.max_entries.lock().unwrap() = Some(full);
+
+        assert_eq!(identity.ensure(IdentityTrigger::Background, RESTART_STATUS_TIMEOUT).unwrap_err(), IdentityError::Storage);
+        assert_eq!(sent.load(Ordering::SeqCst), 0, "the refresh token was spent although its replacement could not be stored");
+        assert_eq!(store.entries.lock().unwrap().len(), full, "a refused reservation leaves nothing behind");
+
+        // With room, the same login renews once and keeps the replacement.
+        *store.max_entries.lock().unwrap() = None;
+        let lease = identity.ensure(IdentityTrigger::Background, RESTART_STATUS_TIMEOUT).unwrap();
+        assert_eq!(lease.access_token().expose_secret(), "rotated_bearer");
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+    }
 }
