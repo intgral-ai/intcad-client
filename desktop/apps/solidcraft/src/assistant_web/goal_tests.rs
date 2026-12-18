@@ -11387,6 +11387,181 @@ fn a_ticket_card_opened_while_tickets_is_shown_does_not_reload_the_page() {
     assert_ne!(ui::tickets::test_page_generation(&usable.app), page);
 }
 
+/// One mapped Work Items call of the running turn that needs no approval.
+fn packaged_read(usable: &mut Goal, scope: &intcad_entitlement::AuthenticatedHostScope, name: &str) -> Value {
+    let _hook = super::work_items_record_tests::hold_window_write_hook();
+    let document = usable.app.session.document_stamp();
+    let call = ui::agent_chat::test_packaged_cad_tool(&mut usable.app, scope.clone(), document, name, json!({}));
+    super::work_items_record_tests::settle_bridge_tool(&mut usable.app, &usable.ctx, call, None)
+}
+
+/// What the inbox says of its last reading: (the person is told it was incomplete, the bound
+/// goal's row is read-only).
+fn bound_goal_row_state(usable: &mut Goal) -> (Value, Value) {
+    let inbox = usable.state()["workItemsInbox"].clone();
+    let row = inbox["goals"].as_array().and_then(|rows| rows.iter().find(|row| row["goal"] == "goal")).cloned()
+        .unwrap_or_else(|| panic!("the inbox lists the goal: {inbox}"));
+    (json!(inbox["readNotice"].is_string()), row["readOnly"].clone())
+}
+
+/// How many consecutive overtaken scans the window rides out before it reports an incomplete
+/// read, as the product fixes it.
+const OVERTAKEN_SCANS_RIDDEN_OUT: u32 = 4;
+
+#[test]
+fn an_overtaken_inbox_scan_keeps_the_running_turns_work_items_tools() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal_on_copy(&mut usable);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let pinned = ui::tickets::pin_readiness_generation(&mut usable.app);
+    assert_ne!(pinned, 0, "the turn starts on a ready window");
+    let generation = usable.state()["workItemsInbox"]["generation"].clone();
+    // A write landed while a routine scan was reading: the scan describes no single state.
+    ui::tickets::work_items_inbox::test_overtaken_inbox_read(&mut usable.app, &usable.ctx);
+    // The last complete reading is kept as it was, and the scan is made again at once.
+    assert!(ui::tickets::work_items_inbox::test_inbox_read_in_flight(&usable.app),
+        "the next scan was not started at once");
+    assert_eq!(bound_goal_row_state(&mut usable), (json!(false), json!(false)), "the goal's row was marked unreadable");
+    assert_eq!(usable.state()["workItemsInbox"]["generation"], generation, "the kept reading was republished");
+    usable.app.logic(&usable.ctx);
+    assert_eq!(ui::tickets::test_readiness_generation(&usable.app), pinned, "the admission was withdrawn");
+    // The very next calls of the turn are taken, with no wait for another scan.
+    for name in ["work_item_list", "work_item_gate"] {
+        let reply = packaged_read(&mut usable, &scope, name);
+        assert_ne!(reply["result"]["isError"], true, "{name} after an overtaken scan: {reply}");
+    }
+    assert_eq!(ui::tickets::test_readiness_generation(&usable.app), pinned);
+    assert_eq!(billing.began(), 2, "the two reads were each billed once");
+}
+
+#[test]
+fn inbox_scans_overtaken_again_and_again_end_as_an_incomplete_read() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal_on_copy(&mut usable);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let pinned = ui::tickets::pin_readiness_generation(&mut usable.app);
+    let overtake = |usable: &mut Goal, times: u32| {
+        for _ in 0..times {
+            ui::tickets::work_items_inbox::test_overtaken_inbox_read(&mut usable.app, &usable.ctx);
+        }
+        usable.app.logic(&usable.ctx);
+    };
+    // A burst of writes overtakes scan after scan: the window rides it out.
+    overtake(&mut usable, OVERTAKEN_SCANS_RIDDEN_OUT);
+    assert_eq!(ui::tickets::test_readiness_generation(&usable.app), pinned, "a burst within the bound withdrew the admission");
+    // A scan that completes starts the count again.
+    settle_ready_window(&mut usable);
+    assert!(!ui::tickets::work_items_inbox::test_inbox_read_in_flight(&usable.app), "the scan after the burst completed");
+    overtake(&mut usable, OVERTAKEN_SCANS_RIDDEN_OUT);
+    assert_eq!(ui::tickets::test_readiness_generation(&usable.app), pinned, "a completed scan did not reset the count");
+    assert_eq!(bound_goal_row_state(&mut usable), (json!(false), json!(false)));
+    // One more in the same run, with no completed scan between: the records never held still,
+    // and the window says so exactly as it does for any read it could not finish.
+    overtake(&mut usable, 1);
+    assert!(!ui::tickets::work_items_inbox::test_inbox_read_in_flight(&usable.app),
+        "an incomplete read is checked again later, not at once");
+    assert_eq!(bound_goal_row_state(&mut usable), (json!(true), json!(true)), "the read is reported incomplete and the goal's row is read-only");
+    assert_ne!(usable.state()["workItemsReady"], true, "an incomplete read is not ready");
+    assert_eq!(ui::tickets::test_readiness_generation(&usable.app), 0);
+    let before = usable.git.text(&["show-ref"]).unwrap();
+    let refused = packaged_read(&mut usable, &scope, "work_item_list");
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE", "{refused}");
+    assert_eq!(billing.began(), 0, "the refused call opened no billing operation");
+    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before);
+}
+
+#[test]
+fn an_overtaken_first_inbox_scan_does_not_make_the_window_ready() {
+    let mut usable = Goal::new();
+    // Binding the goal starts a new inbox scope: nothing has been read for it yet.
+    bind_window_goal_on_copy(&mut usable);
+    ui::tickets::work_items_inbox::test_overtaken_inbox_read(&mut usable.app, &usable.ctx);
+    usable.app.logic(&usable.ctx);
+    assert_ne!(usable.state()["workItemsReady"], true, "a window with no complete reading became ready");
+    assert_eq!(ui::tickets::test_readiness_generation(&usable.app), 0);
+    assert!(!ui::tickets::work_items_inbox::test_inbox_read_in_flight(&usable.app),
+        "with nothing to keep, the read failed as before and is checked again later");
+    let inbox = usable.state()["workItemsInbox"].clone();
+    assert!(inbox["readNotice"].is_string(), "the person is told the read was incomplete: {inbox}");
+}
+
+#[test]
+fn a_timed_out_inbox_scan_is_still_an_incomplete_read_at_once() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    bind_window_goal_on_copy(&mut usable);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    // An overtaken scan just before does not soften a read that could not finish.
+    ui::tickets::work_items_inbox::test_overtaken_inbox_read(&mut usable.app, &usable.ctx);
+    ui::tickets::work_items_inbox::test_final_probe_timeout(&mut usable.app, &usable.ctx);
+    usable.app.logic(&usable.ctx);
+    assert!(!ui::tickets::work_items_inbox::test_inbox_read_in_flight(&usable.app), "a timed-out read is not retried at once");
+    assert_eq!(bound_goal_row_state(&mut usable), (json!(true), json!(true)));
+    assert_ne!(usable.state()["workItemsReady"], true);
+    let refused = packaged_read(&mut usable, &scope, "work_item_list");
+    assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE", "{refused}");
+    assert_eq!(billing.began(), 0);
+}
+
+#[test]
+fn the_assistants_write_landing_during_an_inbox_scan_does_not_cost_its_next_call() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    bind_window_goal_on_copy(&mut usable);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let pinned = ui::tickets::pin_readiness_generation(&mut usable.app);
+    assert_eq!(ui::tickets::work_items_inbox::test_overtaken_inbox_reads(&usable.app), 0);
+    // A routine scan has read the records and has not yet made its final check.
+    let (reached, release) = ui::tickets::work_items_inbox::test_hold_next_inbox_read(&mut usable.app);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while reached.try_recv().is_err() {
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        assert!(Instant::now() < deadline, "the inbox scan never reached its final check");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // The Assistant's own write lands now.
+    let hook = super::work_items_record_tests::hold_window_write_hook();
+    let document = usable.app.session.document_stamp();
+    let created = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope.clone(), document, "work_item_create", json!({"kind":"ticket","title":"Written during the scan"}),
+    );
+    let created = settle_bridge_tool(&mut usable.app, &usable.ctx, created, Some(true));
+    drop(hook);
+    assert_ne!(created["result"]["isError"], true, "the turn's write is admitted: {created}");
+    // The scan finishes: what it read is no longer what the project holds.
+    release.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while ui::tickets::work_items_inbox::test_overtaken_inbox_reads(&usable.app) == 0 {
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        assert!(Instant::now() < deadline, "the scan the write overtook never ended");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(ui::tickets::work_items_inbox::test_overtaken_inbox_reads(&usable.app), 1, "one scan was overtaken");
+    usable.app.logic(&usable.ctx);
+    assert_eq!(ui::tickets::test_readiness_generation(&usable.app), pinned, "the turn's own write withdrew its admission");
+    // The very next calls of the same turn are taken.
+    for name in ["work_item_list", "work_item_gate"] {
+        let reply = packaged_read(&mut usable, &scope, name);
+        assert_ne!(reply["result"]["isError"], true, "{name} right after the write: {reply}");
+    }
+    assert_eq!(billing.began(), 3, "the write and the two reads were each billed once");
+    // And the scan made again reads the ticket the Assistant wrote.
+    let ticket = created["result"]["structuredContent"]["item"]["id"].as_str().unwrap().to_owned();
+    settle_ready_window(&mut usable);
+    assert!(usable.git.resolve(&format!("refs/heads/task/{ticket}")).is_ok());
+    assert_eq!(bound_goal_row_state(&mut usable), (json!(false), json!(false)));
+    assert_eq!(ui::tickets::test_readiness_generation(&usable.app), pinned);
+}
+
 #[test]
 fn a_packaged_work_item_call_after_sign_out_writes_nothing() {
     use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
