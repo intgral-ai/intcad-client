@@ -232,6 +232,11 @@ pub trait ChatBackend {
     fn offered_work_tools(&self) -> Option<bool> {
         None
     }
+    /// The model-facing names of the tools the open session was offered, when the backend knows
+    /// them (the packaged lane prefixes its catalog names with `intcad-app_`).
+    fn offered_model_tools(&self) -> Option<Vec<String>> {
+        None
+    }
     /// Host tests: tool calls of the live turn that wait behind another one.
     #[cfg(feature = "test-support")]
     fn queued_calls(&self) -> usize {
