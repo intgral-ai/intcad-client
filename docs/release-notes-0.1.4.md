@@ -72,6 +72,8 @@ Work Items is a preview: its workflow and wording may change in later releases.
   notarization. If macOS won't open it, try to open Intcad once, then in
   System Settings click **Privacy & Security**, click **Open Anyway**, and
   confirm.
+- The app measures volume and size limits only for a design that is a single
+  box. For any other design, you check those requirements yourself.
 - Work Items needs Git 2.34 or later on your computer. The Flatpak includes
   its own Git; that Git's source code is attached to this release.
 
