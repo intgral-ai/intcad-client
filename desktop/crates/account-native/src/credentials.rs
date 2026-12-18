@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::http::{CredentialHandoff, Secret, WireCredentials};
 
@@ -271,15 +271,69 @@ impl CredentialStore for MemorySession {
     }
 }
 
+/// Pauses before each further try of a store request that failed.
+const STORE_RETRY_PAUSES: [Duration; 3] = [Duration::from_millis(250), Duration::from_millis(500), Duration::from_millis(1000)];
+/// After a request failed every try, later failures are not retried for this long.
+const STORE_RETRY_REST: Duration = Duration::from_secs(30);
+
+/// Tries a platform store request again when it fails.
+///
+/// The store is another process (the Secret Service daemon, the keychain service, the
+/// credential manager). One request can fail while that process restarts or is briefly busy and
+/// succeed a moment later, and the session above treats any failed write as a store it can no
+/// longer trust and closes the account credentials for the run. So a failure is tried again a
+/// few times over less than two seconds, each time through a new connection. This changes
+/// nothing about a store that really refuses: it still fails, and the session still closes.
+///
+/// A store that failed every try is then asked once per request, without pauses, until the
+/// rest is over or a request succeeds, so a store that stays down delays one request and not
+/// every one after it. A request that succeeds is never delayed.
+#[derive(Clone, Default)]
+struct StoreRetry {
+    resting_until: Arc<Mutex<Option<Instant>>>,
+}
+
+impl StoreRetry {
+    fn run<T>(&self, now: impl Fn() -> Instant, pause: impl Fn(Duration), mut request: impl FnMut() -> Result<T, CredentialError>) -> Result<T, CredentialError> {
+        let resting = |until: Option<Instant>| {
+            if let Ok(mut resting) = self.resting_until.lock() {
+                *resting = until;
+            }
+        };
+        let mut result = request();
+        if result.is_err() && !self.resting_until.lock().is_ok_and(|resting| resting.is_some_and(|until| now() < until)) {
+            for wait in STORE_RETRY_PAUSES {
+                pause(wait);
+                result = request();
+                if result.is_ok() {
+                    break;
+                }
+            }
+            if result.is_err() {
+                resting(Some(now() + STORE_RETRY_REST));
+            }
+        }
+        if result.is_ok() {
+            resting(None);
+        }
+        result
+    }
+}
+
 /// The operating-system credential store. One entry per key in [`ACCOUNT_KEYRING_SERVICE`].
 #[derive(Clone)]
 pub struct KeyringStore {
     service: String,
+    retry: StoreRetry,
 }
 
 impl KeyringStore {
     pub fn new(service: impl Into<String>) -> Self {
-        Self { service: service.into() }
+        Self { service: service.into(), retry: StoreRetry::default() }
+    }
+
+    fn retried<T>(&self, request: impl FnMut() -> Result<T, CredentialError>) -> Result<T, CredentialError> {
+        self.retry.run(Instant::now, std::thread::sleep, request)
     }
 
     pub fn account() -> Self {
@@ -298,19 +352,21 @@ impl fmt::Debug for KeyringStore {
 }
 
 impl CredentialStore for KeyringStore {
+    // A missing entry is an answer, not a failure, in all three: only a platform failure is
+    // tried again, each time through a new connection to the store.
     fn get(&self, key: &str) -> Result<Option<String>, CredentialError> {
-        get_keyring_value(&self.entry(key)?, key)
+        self.retried(|| get_keyring_value(&self.entry(key)?, key))
     }
 
     fn set(&mut self, key: &str, secret: &str) -> Result<(), CredentialError> {
-        set_keyring_value(&self.entry(key)?, key, secret)
+        self.retried(|| set_keyring_value(&self.entry(key)?, key, secret))
     }
 
     fn delete(&mut self, key: &str) -> Result<(), CredentialError> {
-        match self.entry(key)?.delete_credential() {
+        self.retried(|| match self.entry(key)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(_) => Err(unavailable()),
-        }
+        })
     }
 
     /// A non-destructive probe: a missing entry means the backend is reachable, while a storage
@@ -3762,5 +3818,108 @@ mod tests {
         store.allow_delete(&stuck);
         assert_eq!(session.prune_operation_credentials(PRUNE_BATCH, |_| Some(true)).unwrap(), PruneReport { removed: 1, more: false });
         assert!(operation_keys(&store).is_empty() && tracked_keys(&store).is_empty());
+    }
+
+    /// A store whose next `failures` requests fail, as while its daemon restarts, behind the
+    /// same retry the platform store uses, with recorded pauses and a clock the test moves.
+    #[derive(Clone)]
+    struct Restarting {
+        inner: BoundedStore,
+        failures: Arc<Mutex<usize>>,
+        retry: StoreRetry,
+        pauses: Arc<Mutex<Vec<Duration>>>,
+        clock: Arc<Mutex<Instant>>,
+    }
+
+    impl Restarting {
+        fn new(inner: BoundedStore) -> Self {
+            Self { inner, failures: Arc::default(), retry: StoreRetry::default(), pauses: Arc::default(), clock: Arc::new(Mutex::new(Instant::now())) }
+        }
+
+        fn fail_next(&self, requests: usize) {
+            *self.failures.lock().unwrap() = requests;
+        }
+
+        fn pauses(&self) -> Vec<Duration> {
+            std::mem::take(&mut *self.pauses.lock().unwrap())
+        }
+
+        fn request<T>(&self, mut request: impl FnMut() -> Result<T, CredentialError>) -> Result<T, CredentialError> {
+            self.retry.run(
+                || *self.clock.lock().unwrap(),
+                |pause| self.pauses.lock().unwrap().push(pause),
+                || {
+                    let mut failures = self.failures.lock().unwrap();
+                    if *failures > 0 {
+                        *failures -= 1;
+                        return Err(unavailable());
+                    }
+                    drop(failures);
+                    request()
+                },
+            )
+        }
+    }
+
+    impl CredentialStore for Restarting {
+        fn get(&self, key: &str) -> Result<Option<String>, CredentialError> {
+            self.request(|| self.inner.get(key))
+        }
+        fn set(&mut self, key: &str, secret: &str) -> Result<(), CredentialError> {
+            let mut inner = self.inner.clone();
+            self.request(|| inner.set(key, secret))
+        }
+        fn delete(&mut self, key: &str) -> Result<(), CredentialError> {
+            let mut inner = self.inner.clone();
+            self.request(|| inner.delete(key))
+        }
+        fn persistent(&self) -> bool {
+            true
+        }
+    }
+
+    /// The real-window failure: the keyring daemon crashed while an operation's settlement
+    /// credential was being written and was back within a second. One failed request closed the
+    /// account credentials for the rest of the run.
+    #[test]
+    fn a_store_request_that_fails_while_the_store_restarts_is_tried_again() {
+        let store = Restarting::new(BoundedStore::default());
+        let mut session = CredentialSession::new(Box::new(store.clone()));
+        let provider = ProviderSession::from_authorized("provider_account_one".to_owned(), Secret::new("provider_access_token_one"));
+        let product = ProductSession::from_trusted_exchange("account_one", Secret::new("product_session_one"), None);
+        session.persist_verified_login(&provider, &product, 1, &|| true).unwrap();
+        CredentialHandoff::installation_credential(&mut session, "installation_one", Secret::new("installation_credential_one")).unwrap();
+        assert!(store.pauses().is_empty(), "a request that succeeds is not delayed");
+
+        store.fail_next(2);
+        CredentialHandoff::settlement_credential(&mut session, &operation_id(1), Secret::new("settlement_credential_0001"))
+            .expect("the store was back before the tries ran out");
+        assert_eq!(store.pauses(), [Duration::from_millis(250), Duration::from_millis(500)]);
+        assert!(!session.storage_failed(), "a store that came back closed the credentials");
+        assert!(WireCredentials::settlement_credential(&session, &operation_id(1)).is_some());
+        assert!(session.authenticated_scope().is_some());
+    }
+
+    /// A store that stays down still fails closed, and does not make every later request wait.
+    #[test]
+    fn a_store_that_stays_down_fails_closed_and_is_not_retried_again_for_a_while() {
+        let store = Restarting::new(BoundedStore::default());
+        store.fail_next(usize::MAX);
+        assert!(store.get("account/id").is_err());
+        assert_eq!(store.pauses(), STORE_RETRY_PAUSES, "every try was used, in under two seconds");
+        assert!(STORE_RETRY_PAUSES.iter().sum::<Duration>() < Duration::from_secs(2));
+        for _ in 0..5 {
+            assert!(store.get("account/id").is_err());
+        }
+        assert!(store.pauses().is_empty(), "a store known to be down is asked once a request");
+        *store.clock.lock().unwrap() += STORE_RETRY_REST;
+        assert!(store.get("account/id").is_err());
+        assert_eq!(store.pauses(), STORE_RETRY_PAUSES, "after the rest it is tried again");
+        // Back again: the first success ends the rest, so the next failure is retried at once.
+        store.fail_next(0);
+        assert_eq!(store.get("account/id").unwrap(), None);
+        store.fail_next(1);
+        assert_eq!(store.get("account/id").unwrap(), None);
+        assert_eq!(store.pauses(), [Duration::from_millis(250)]);
     }
 }
