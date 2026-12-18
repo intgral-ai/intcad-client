@@ -27,6 +27,7 @@ from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import linux_build_payload as payload
+import linux_tarball_workflow as intake
 import native_package_readback as native
 import package_inputs
 import release_admission
@@ -2110,6 +2111,89 @@ class RehearsalLinuxPayloadTests(SameRunFixture):
         self.replace_run(release_run)
         with self.assertRaisesRegex(package_inputs.Refused, "purpose mismatch"):
             self.load_inputs("linux")
+
+
+class LinuxPayloadMemberLimitTests(SameRunFixture):
+    """The payload reader bounds uncompressed binaries by the 1 GiB pin bound."""
+
+    def payload_paths(self, archive_bytes):
+        archive_path = self.directory / "limit-linux-payload.zip"
+        archive_path.write_bytes(archive_bytes)
+        receipt = self.linux_receipt()
+        receipt["archiveSha256"] = sha(archive_bytes)
+        receipt_path = self.directory / "limit-linux-receipt.zip"
+        receipt_path.write_bytes(archive({"receipt.json": encode(receipt)}))
+        artifact = self.record(LINUX_ARTIFACT, LINUX_NAME, archive_bytes)
+        return archive_path, receipt_path, artifact
+
+    def test_binary_member_just_over_256_mib_is_accepted(self):
+        size = 256 * 1024 * 1024 + 1
+        content = b"\0" * size
+        self.inventory_document["binaries"]["intcad"].update({
+            "sha256": hashlib.sha256(content).hexdigest(), "bytes": size,
+        })
+        raw = encode(self.inventory_document)
+        archive_bytes = archive({
+            "intcad": content, "intcad-cli": self.binaries["intcad-cli"],
+            "inventory.json": raw,
+        })
+        archive_path, receipt_path, artifact = self.payload_paths(archive_bytes)
+        facts, pins, read_back = package_inputs._linux_payload_from_download(
+            archive_path, receipt_path, artifact, binding=self.binding,
+            admission=self.admission, run_id=RUN_ID,
+            workflow_sha=self.head_sha,
+        )
+        self.assertEqual(facts["binaries"]["intcad"]["bytes"], size)
+        self.assertEqual(pins.binaries[0].bytes
+                         if pins.binaries[0].name == "intcad"
+                         else pins.binaries[1].bytes, size)
+        self.assertEqual(len(read_back), len(archive_bytes))
+
+    def test_binary_member_over_the_per_binary_bound_is_refused(self):
+        raw = encode(self.inventory_document)
+        archive_bytes = archive({
+            "intcad": self.binaries["intcad"],
+            "intcad-cli": self.binaries["intcad-cli"],
+            "inventory.json": raw,
+        })
+        oversized = bytearray(archive_bytes)
+        patched = False
+        start = 0
+        while True:
+            at = bytes(oversized).find(b"PK\x01\x02", start)
+            if at < 0:
+                break
+            name_length = int.from_bytes(oversized[at + 28:at + 30], "little")
+            name = bytes(oversized[at + 46:at + 46 + name_length])
+            if name == b"intcad":
+                struct.pack_into("<I", oversized, at + 24,
+                                 payload.MAX_ARCHIVE_BYTES + 1)
+                patched = True
+                break
+            start = at + 4
+        self.assertTrue(patched)
+        archive_path, receipt_path, artifact = self.payload_paths(bytes(oversized))
+        with self.assertRaisesRegex(
+                package_inputs.Refused, "artifact member exceeds its size limit"):
+            package_inputs._linux_payload_from_download(
+                archive_path, receipt_path, artifact, binding=self.binding,
+                admission=self.admission, run_id=RUN_ID,
+                workflow_sha=self.head_sha,
+            )
+
+    def test_payload_archive_transport_bound_remains_256_mib(self):
+        transport = package_inputs.transport
+        self.assertEqual(intake.MAX_PAYLOAD_ARCHIVE_BYTES,
+                         transport.MAX_PAYLOAD_BYTES)
+        self.assertEqual(intake.MAX_PAYLOAD_ARCHIVE_BYTES, 256 * 1024 * 1024)
+        self.assertEqual(payload.MAX_ARCHIVE_BYTES, 1024 * 1024 * 1024)
+        sparse = self.directory / "oversized-payload.zip"
+        with sparse.open("wb") as stream:
+            stream.truncate(intake.MAX_PAYLOAD_ARCHIVE_BYTES + 1)
+        with self.assertRaisesRegex(package_inputs.Refused, "exceeds its size limit"):
+            intake._read_regular(
+                sparse, intake.MAX_PAYLOAD_ARCHIVE_BYTES,
+                "Linux build payload archive")
 
 
 class WorkflowOutputContractTests(unittest.TestCase):
