@@ -2763,7 +2763,8 @@ fn a_stale_page_ready_does_not_make_a_reopened_page_ready() {
     // The page the host is replacing is still alive: its own handshake waits in the inbox when
     // the reopen lands, before the old view is destroyed.
     usable.web.inbox.borrow_mut().push(r#"{"type":"ready","generation":"0"}"#.into());
-    ui::tickets::show_page(&mut usable.app);
+    // The reopen itself, as the rail does it: `show_page` leaves a page that is showing alone.
+    ui::tickets::page_reopened(&mut usable.app);
     usable.app.logic(&usable.ctx);
     usable.web.logic(&mut usable.app, &usable.ctx);
     assert!(usable.web.inbox.borrow().is_empty(), "the old page's queued ready was taken");
