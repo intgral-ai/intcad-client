@@ -1012,8 +1012,9 @@ def _metainfo(template, binding, release):
 def _kit_plan(kind, source, tools):
     """Resolve every kit member's pin or bytes before anything is fetched."""
     if kind == "tar":
-        for name, digest in producer.JAMMY_TOOLS.items():
-            intake._require(tools.tool(name).executable_sha256 == digest,
+        for name in producer.JAMMY_TOOLS:
+            intake._require(tools.tool(name).executable_sha256
+                            in producer.JAMMY_TOOL_PINS[name],
                             f"tool lock {name} differs from the lane's "
                             "measured Jammy program")
         return {}

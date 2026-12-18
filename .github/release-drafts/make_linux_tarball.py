@@ -42,8 +42,18 @@ import linux_build_payload as payload
 from verify_release_bytes import Blocked, check_zip_members
 
 JAMMY_TOOLS = {
-    "tar": "sha256:fd0d62eed19efd3e115aa1be44160f89d777cd1e6d6d8eb0ce7c8bdc879f59e2",
+    "tar": "sha256:4ae43159f582756bfee65b6aca1c57ebdce51e49a72382d5402e18186a613dbe",
     "gzip": "sha256:cc789a57a20d5d48bc5eecb914dff03ccfa1f35962112093a85fb67d29812d5b",
+}
+# Exact measured patches accepted from a trusted tool lock.  The previous
+# tar patch remains accepted so a replay bound to an earlier runner lock can
+# still verify its own tool lock; new approvals always carry JAMMY_TOOLS.
+JAMMY_TOOL_PINS = {
+    "tar": frozenset({
+        JAMMY_TOOLS["tar"],
+        "sha256:fd0d62eed19efd3e115aa1be44160f89d777cd1e6d6d8eb0ce7c8bdc879f59e2",
+    }),
+    "gzip": frozenset({JAMMY_TOOLS["gzip"]}),
 }
 ENV = {"LC_ALL": "C", "TZ": "UTC"}
 SHA = r"sha256:[0-9a-f]{64}"

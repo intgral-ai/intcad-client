@@ -228,6 +228,28 @@ class LockTests(Case):
                           if not tool.measured], [])
         self.assertRegex(lock.sha256, r"\Asha256:[0-9a-f]{64}\Z")
 
+    def test_hosted_jammy_tar_pin_and_reviewed_lock_match(self):
+        import make_linux_tarball as producer
+
+        lock = tools.load_tool_lock(HERE / "package_tools.lock.json")
+        tar = lock.tool("tar")
+        self.assertEqual(tar.version, "1.34+dfsg-1ubuntu0.1.22.04.7")
+        self.assertEqual(
+            tar.url,
+            "https://snapshot.ubuntu.com/ubuntu/20261213T000000Z/"
+            "pool/main/t/tar/tar_1.34+dfsg-1ubuntu0.1.22.04.7_amd64.deb",
+        )
+        self.assertEqual(
+            tar.sha256,
+            "sha256:9dc79782a4b0c54a87d0966fc562734c0909914fa346d8259ebb8affbc1c81dd",
+        )
+        self.assertEqual(tar.bytes, 299790)
+        self.assertEqual(
+            tar.executable_sha256,
+            "sha256:4ae43159f582756bfee65b6aca1c57ebdce51e49a72382d5402e18186a613dbe",
+        )
+        self.assertEqual(producer.JAMMY_TOOLS["tar"], tar.executable_sha256)
+
     def test_reviewed_lock_pins_the_signing_and_zsync_tools(self):
         lock = tools.load_tool_lock(HERE / "package_tools.lock.json")
         minisign = lock.tool("minisign")

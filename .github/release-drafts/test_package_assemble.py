@@ -348,6 +348,16 @@ class ReviewedPinTests(unittest.TestCase):
 
 
 class AssembleTests(Case):
+    def test_kit_plan_accepts_the_previous_jammy_tar_pin_for_replay(self):
+        current = json.loads((self.root / "lock.json").read_text(encoding="utf-8"))
+        row = next(row for row in current["tools"] if row["name"] == "tar")
+        row["executable"]["sha256"] = (
+            "sha256:fd0d62eed19efd3e115aa1be44160f89d777cd1e6d6d8eb0ce7c8bdc879f59e2")
+        previous = self.root / "previous-lock.json"
+        previous.write_text(json.dumps(current), encoding="utf-8")
+        lock = tools.load_tool_lock(previous)
+        self.assertEqual(assemble_module._kit_plan("tar", None, lock), {})
+
     def test_each_kind_is_accepted_by_its_real_validator(self):
         for kind in KINDS:
             with self.subTest(kind):
