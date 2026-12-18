@@ -1714,6 +1714,28 @@ fn recovery_failed_keeps_an_attention_entry_and_offers_only_retry_and_sign_out()
     }
 }
 
+/// The secure store refused a request earlier in this run: retrying cannot help, so the panel
+/// says to restart and still offers Sign out.
+#[test]
+fn recovery_failed_by_a_refused_store_says_to_restart_and_keeps_sign_out() {
+    for language in ["en", "zh"] {
+        let view = AccountView { sign_in_state: SignInState::RecoveryFailed, storage_refused: true, ..AccountView::unavailable() };
+        let (mut h, _, calls) = harness(view, 1100.0);
+        h.app.preferences.language = language.into();
+        tick(&mut h, 3);
+        assert!(scenario::handle_at("titlebar:account").is_some());
+        open_panel(&mut h);
+        let locale = Locale::for_language(language);
+        let message = locale.reading("account.storage_unavailable");
+        assert!(painted(&h, message), "{language}: the panel does not say to restart");
+        assert!(!painted(&h, locale.reading("account.identity_recovery_failed")), "{language}: the generic line is replaced");
+        assert!(scenario::handle_at("account:sign_out").is_some());
+        click(&mut h, "account:sign_out");
+        tick(&mut h, 2);
+        assert_eq!(calls.lock().unwrap().as_slice(), ["panel_opened", "sign_out"]);
+    }
+}
+
 #[test]
 fn version_denial_keeps_upgrade_and_sign_out_instead_of_retry() {
     for state in [SignInState::RecoveryFailed, SignInState::Idle] {

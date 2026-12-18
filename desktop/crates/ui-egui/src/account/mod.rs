@@ -204,6 +204,9 @@ pub struct AccountView {
     pub tool_blocked: Option<RefusalCode>,
     /// The own-model label, displayed separately from the product account.
     pub own_model_label: Option<String>,
+    /// The secure store refused a request and account credentials are closed until Intcad is
+    /// restarted. Retrying inside this run cannot help.
+    pub storage_refused: bool,
 }
 
 impl std::fmt::Debug for AccountView {
@@ -234,6 +237,7 @@ impl std::fmt::Debug for AccountView {
             .field("chat_available", &self.chat_available)
             .field("tool_blocked", &self.tool_blocked)
             .field("own_model_label", &self.own_model_label)
+            .field("storage_refused", &self.storage_refused)
             .finish()
     }
 }
@@ -265,6 +269,7 @@ impl AccountView {
             chat_available: false,
             tool_blocked: Some(RefusalCode::AuthRequired),
             own_model_label: None,
+            storage_refused: false,
         }
     }
 
@@ -294,6 +299,7 @@ impl AccountView {
             chat_available: false,
             tool_blocked: Some(RefusalCode::AuthUnavailable),
             own_model_label: None,
+            storage_refused: false,
         }
     }
 

@@ -545,6 +545,118 @@ impl FileOperationStore {
     }
 }
 
+/// A ledger whose terminal rows take their operation's stored credentials with them.
+///
+/// Every desktop path that settles, releases or expires an operation ends in
+/// [`OperationStore::mark_terminal`] on the installed ledger, so this is the one place the
+/// per-operation credentials are forgotten. They go only after the terminal row is durable: a row
+/// that could not be written keeps its settlement credential for the retry and for restart
+/// recovery. A row that was already terminal is forgotten again, which finishes a prune that a
+/// stop interrupted. A prune that fails is left to the next terminal row or the sweep; it never
+/// changes what the ledger answered.
+pub struct PrunedOperationStore<S> {
+    inner: S,
+    credentials: crate::CredentialSession,
+}
+
+impl<S> PrunedOperationStore<S> {
+    pub fn new(inner: S, credentials: crate::CredentialSession) -> Self {
+        Self { inner, credentials }
+    }
+}
+
+/// One bounded sweep pass: remove the tracked credentials of every operation the ledger at
+/// `ledger` holds as terminal. A ledger that cannot be read removes nothing.
+pub fn prune_terminal_operations(
+    credentials: &crate::CredentialSession,
+    ledger: &FileOperationStore,
+    limit: usize,
+) -> Result<crate::PruneReport, intcad_entitlement::CredentialError> {
+    credentials.prune_operation_credentials(limit, |operation| match ledger.load(operation) {
+        Ok(Some(row)) => Some(row.status.is_terminal()),
+        Ok(None) => None,
+        Err(_) => Some(false),
+    })
+}
+
+/// Entries a refused sign-out marker frees before it is tried again. The marker needs one.
+const SIGN_OUT_ROOM: usize = 4;
+
+/// For a sign-out whose marker the store refused: free a few entries that carry no authority
+/// (see [`crate::CredentialSession::prune_operation_credentials_for_sign_out`]) and report how
+/// many went. The caller tries its marker first and calls this only after a refusal, so a store
+/// with room sees no delete between the in-process revoke and the durable marker, and a full
+/// one sees the fewest that make room. Zero means there was nothing to free.
+pub fn make_room_for_sign_out_marker(credentials: &crate::CredentialSession, ledger: &FileOperationStore) -> usize {
+    credentials
+        .prune_operation_credentials_for_sign_out(SIGN_OUT_ROOM, |operation| match ledger.load(operation) {
+            Ok(Some(row)) => Some(row.status.is_terminal()),
+            Ok(None) => None,
+            Err(_) => Some(false),
+        })
+        .map_or(0, |report| report.removed)
+}
+
+impl<S: OperationStore> OperationStore for PrunedOperationStore<S> {
+    fn save_new(&mut self, record: &OperationRecord) -> Result<SaveOutcome, OperationStoreError> {
+        self.inner.save_new(record)
+    }
+
+    fn load(&self, operation: &OperationId) -> Result<Option<OperationRecord>, OperationStoreError> {
+        self.inner.load(operation)
+    }
+
+    fn mark_started(&mut self, operation: &OperationId, started_at_ms: u64) -> Result<(), OperationStoreError> {
+        self.inner.mark_started(operation, started_at_ms)
+    }
+
+    fn mark_terminal(&mut self, operation: &OperationId, status: OperationStatus) -> Result<(), OperationStoreError> {
+        let result = self.inner.mark_terminal(operation, status);
+        if matches!(result, Ok(()) | Err(OperationStoreError::TerminalState)) {
+            let _ = self.credentials.forget_operation(operation);
+        }
+        result
+    }
+
+    fn persist_intent(
+        &mut self,
+        scope: &AuthenticatedHostScope,
+        correlation: &TransportCorrelation,
+        capability: Capability,
+        entry: EntryCategory,
+    ) -> Result<OperationRecord, SaveOutcome> {
+        self.inner.persist_intent(scope, correlation, capability, entry)
+    }
+
+    fn persist_fresh_intent(&mut self, intent: &FreshIntent, capability: Capability, entry: EntryCategory) -> Result<OperationRecord, SaveOutcome> {
+        self.inner.persist_fresh_intent(intent, capability, entry)
+    }
+
+    fn lookup_original_retry(&self, key: &RetryScopeKey) -> RetryDecision {
+        self.inner.lookup_original_retry(key)
+    }
+
+    fn record_review(&mut self, review: &ReviewOperation) -> Result<(), OperationStoreError> {
+        self.inner.record_review(review)
+    }
+
+    fn review_operation(&self, run_id: &RunId) -> Result<Option<OperationId>, OperationStoreError> {
+        self.inner.review_operation(run_id)
+    }
+
+    fn record_settlement_intent(&mut self, operation: &OperationId, intent: SettlementIntent) -> Result<SaveOutcome, OperationStoreError> {
+        self.inner.record_settlement_intent(operation, intent)
+    }
+
+    fn settlement_intent(&self, operation: &OperationId) -> Result<Option<SettlementIntent>, OperationStoreError> {
+        self.inner.settlement_intent(operation)
+    }
+
+    fn unsettled_operations(&self, scope: Option<&AuthenticatedHostScope>) -> Result<Vec<UnsettledOperation>, OperationStoreError> {
+        self.inner.unsettled_operations(scope)
+    }
+}
+
 impl OperationStore for FileOperationStore {
     fn save_new(&mut self, record: &OperationRecord) -> Result<SaveOutcome, OperationStoreError> {
         if record.status != OperationStatus::Held || record.grant_id.is_some() || record.entry.is_free() {

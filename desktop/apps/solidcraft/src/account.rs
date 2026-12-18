@@ -23,7 +23,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use solidcraft_account_native::{
     BootstrapPlatform, CredentialSession, DeviceCodeFlow, DeviceCodeMode, DeviceCodePoll, DeviceCodeTransport, FileOperationStore, FixedCredentials,
-    HttpAccountService, IdentityDomain, IdentityError, IdentityLifecycle, IdentityStatus, IdentityTrigger, ProductExchangeError,
+    HttpAccountService, IdentityDomain, IdentityError, IdentityLifecycle, IdentityStatus, IdentityTrigger, PRUNE_BATCH, ProductExchangeError,
+    PrunedOperationStore, make_room_for_sign_out_marker, prune_terminal_operations,
     ProductSessionExchange, Secret, ServerVerifiedProductSession, StatusSessionVerifier, SystemIdentityClock, Transport, UreqDeviceCodeTransport,
     UreqTransport, WireConnection, WireCredentials, WorkOsPublicClient,
 };
@@ -974,6 +975,9 @@ pub struct AccountRuntime {
     identity_ready: Arc<AtomicBool>,
     ledger: Option<FileOperationStore>,
     ledger_root: Option<std::path::PathBuf>,
+    /// Set until a sweep pass finds no more stored credentials of terminal operations. Stores
+    /// written before credentials were pruned at settlement start with a backlog.
+    prune_pending: Arc<AtomicBool>,
     /// Measured safe-stop bounds for desktop controlled entries.
     budget: BudgetTable,
     clock: Option<Arc<dyn MonotonicClock + Send + Sync>>,
@@ -1112,6 +1116,7 @@ impl AccountRuntime {
             identity_ready: Arc::new(AtomicBool::new(false)),
             ledger,
             ledger_root,
+            prune_pending: Arc::new(AtomicBool::new(true)),
             budget: desktop_budget(),
             clock: Some(Arc::new(SystemMonotonicClock::new())),
             service: None,
@@ -1225,6 +1230,7 @@ impl AccountRuntime {
             credentials: self.credentials.clone(),
             transport: self.restart_transport.clone(),
             ledger_root: self.ledger.as_ref().map(|ledger| ledger.root().to_path_buf()),
+            prune: self.ledger_root.clone().map(|root| (root, Arc::clone(&self.prune_pending))),
             settled: self.settled.clone(),
             #[cfg(test)]
             after_verify: self.after_verify.clone(),
@@ -1390,7 +1396,10 @@ impl AccountService for HttpSessionAccountService {
 
     fn bridge_journal(&self) -> Option<intcad_entitlement::BridgeJournal> {
         let root = self.ledger_root.clone()?;
-        Some(Arc::new(move || FileOperationStore::open(&root).ok().map(|store| Box::new(store) as Box<dyn OperationStore>)))
+        let credentials = self.credentials.clone();
+        Some(Arc::new(move || {
+            FileOperationStore::open(&root).ok().map(|store| Box::new(PrunedOperationStore::new(store, credentials.clone())) as Box<dyn OperationStore>)
+        }))
     }
 
     fn bridge_scope_check(&self, scope: &AuthenticatedHostScope) -> Option<intcad_entitlement::BridgeScopeCheck> {
@@ -1469,6 +1478,19 @@ impl AccountService for HttpSessionAccountService {
         if receipt.is_ok() && self.bridge_generation_matches(scope) {
             self.settled.received(scope, self.generation, received_at);
         }
+        // An operation the ledger has a row for keeps its stored credentials until that row
+        // is terminal, because a row that could not be written is settled again from them. An
+        // operation with no row (Direct Control) has no such later step: the server's terminal
+        // answer is its end. Its renewal was retired before this settlement, and nothing looks
+        // it up again, so its proof and settlement credential go now. A ledger that cannot be
+        // read, or an answer that is not terminal, keeps them.
+        if matches!(&receipt, Ok(status) if status.is_terminal())
+            && let Some(root) = &self.ledger_root
+            && let Ok(ledger) = FileOperationStore::open(root)
+            && matches!(ledger.load(operation), Ok(None))
+        {
+            let _ = self.credentials.forget_operation(operation);
+        }
         receipt
     }
 
@@ -1508,12 +1530,37 @@ struct RestartVerifier {
     credentials: CredentialSession,
     transport: Option<ProductTransportFactory>,
     ledger_root: Option<std::path::PathBuf>,
+    /// The ledger the sweep asks, and whether a backlog may be left.
+    prune: Option<(std::path::PathBuf, Arc<AtomicBool>)>,
     settled: SettlementReporter,
     #[cfg(test)]
     after_verify: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl RestartVerifier {
+    /// One bounded sweep pass on this worker, before the check: remove the stored credentials
+    /// of operations the ledger holds as terminal. It needs no verified sign-in, only the local
+    /// ledger, and it makes room before a renewal has to store a replacement. Passes repeat on
+    /// later checks until one finds nothing more; after that, operations are pruned as they
+    /// settle.
+    fn prune_pass(&self) {
+        let Some((root, pending)) = &self.prune else { return };
+        if !pending.load(Ordering::Acquire) {
+            return;
+        }
+        let Ok(ledger) = FileOperationStore::open(root) else { return };
+        match prune_terminal_operations(&self.credentials, &ledger, PRUNE_BATCH) {
+            Ok(report) => {
+                if report.removed > 0 {
+                    solidcraft_engine::note!("account: removed {} stored credentials of finished operations", report.removed);
+                }
+                pending.store(report.more, Ordering::Release);
+            }
+            // Not now (a sign-out, or a store that cannot be read); a later check asks again.
+            Err(_) => {}
+        }
+    }
+
     fn transport(&self) -> Box<dyn Transport + Send + Sync> {
         match self.transport.as_ref() {
             Some(factory) => factory(),
@@ -1638,10 +1685,14 @@ impl RestartVerifier {
             }
             if let Ok(status) = receipt
                 && status.is_terminal()
-                && let Err(error) = ledger.mark_terminal(operation, status)
-                && error != intcad_entitlement::OperationStoreError::TerminalState
             {
-                solidcraft_engine::note!("account: startup settlement could not persist the terminal receipt");
+                match ledger.mark_terminal(operation, status) {
+                    // The recovered row is terminal; its settlement credential has no reader left.
+                    Ok(()) | Err(intcad_entitlement::OperationStoreError::TerminalState) => {
+                        let _ = self.credentials.forget_operation(operation);
+                    }
+                    Err(_) => solidcraft_engine::note!("account: startup settlement could not persist the terminal receipt"),
+                }
             }
         }
     }
@@ -1952,6 +2003,7 @@ impl DesktopAccountPort {
         let worker_shared = Arc::clone(&shared);
         let worker_cancel = cancel.clone();
         let worker = std::thread::Builder::new().name("intcad-account-restart".into()).spawn(move || {
+            verifier.prune_pass();
             let verified = verifier.verify(&binding, &worker_cancel, trigger, recheck);
             #[cfg(test)]
             if let Some(hook) = &verifier.after_verify {
@@ -1970,7 +2022,10 @@ impl DesktopAccountPort {
             let unsettled = trigger == IdentityTrigger::Background
                 && !recheck
                 && check_unsettled(binding.scope.account().as_str(), &verified, &read)
-                && !matches!(verifier.credentials.logout_pending(), Ok(true));
+                && !matches!(verifier.credentials.logout_pending(), Ok(true))
+                // A store that refused a write has closed the credentials for this run; no
+                // later check of this process can find them open again.
+                && !verifier.credentials.storage_failed();
             let status = match (&verified, read) {
                 (Err(error), IdentityStatus::Active { .. } | IdentityStatus::SignedOut) if *error != IdentityError::SignedOut => {
                     IdentityStatus::Recovering
@@ -2083,6 +2138,10 @@ impl DesktopAccountPort {
         self.view = AccountView {
             sign_in_state: SignInState::RecoveryFailed,
             account_label: self.view.account_label.clone(),
+            // Every route here carries the reason: a store that refused a request stays
+            // closed until Intcad restarts, whether the check was automatic, at startup or
+            // asked for with Retry.
+            storage_refused: self.runtime.credentials.storage_failed(),
             ..AccountView::unavailable()
         };
         solidcraft_engine::note!("account: saved sign-in could not be confirmed; automatic checks stopped");
@@ -2553,10 +2612,11 @@ impl DesktopAccountPort {
         let credentials = self.runtime.credentials.clone();
         let identity = self.runtime.identity.clone();
         let cleanup = Arc::clone(&cleanup);
+        let ledger_root = self.runtime.ledger_root.clone();
         let worker = std::thread::Builder::new().name("intcad-account-cleanup".into()).spawn(move || {
             // Publish both barriers before deleting the product credentials. If the identity
             // barrier fails, leave the original credentials intact for a cleanup retry.
-            let result = match identity {
+            let attempt = || match &identity {
                 Some(identity) => identity
                     .mark_logout_pending_with_credentials(&credentials)
                     .and_then(|(identity_fence, product_fence)| {
@@ -2565,6 +2625,13 @@ impl DesktopAccountPort {
                     .is_ok(),
                 None => credentials.sign_out_keeping_revocation().is_ok(),
             };
+            // The marker is a new entry, and a store at capacity accepts none. Only after such
+            // a refusal, and only while no marker is stored: free the few entries it needs from
+            // what carries no authority, and try once more.
+            let result = attempt()
+                || (matches!(credentials.logout_pending(), Ok(false))
+                    && ledger_root.and_then(|root| FileOperationStore::open(root).ok()).is_some_and(|ledger| make_room_for_sign_out_marker(&credentials, &ledger) > 0)
+                    && attempt());
             if let Ok(mut status) = cleanup.lock()
                 && status.pending == Some(generation)
             {
@@ -2710,6 +2777,11 @@ impl DesktopAccountPort {
                 if window.manual || window.failures >= RESTORE_MAX_FAILURES || window.started.elapsed() >= RESTORE_BUDGET {
                     self.fail_restore();
                 }
+            } else if self.view.sign_in_state.recovering() && self.runtime.credentials.storage_failed() {
+                // Recovering would never end: every check of this run meets the same closed
+                // credentials. Stop in the state that offers Retry and Sign out.
+                solidcraft_engine::note!("account: the credential store refused a request earlier; the saved sign-in cannot be confirmed until Intcad restarts");
+                self.fail_restore();
             }
             return Some(self.view.clone());
         }
@@ -2800,6 +2872,7 @@ fn signed_in_view(account: String, email: Option<String>) -> AccountView {
         chat_available: false,
         tool_blocked: None,
         own_model_label: None,
+        storage_refused: false,
     }
 }
 
@@ -3310,7 +3383,7 @@ pub fn install(app: &mut SolveApp, runtime: AccountRuntime, startup: AccountStar
     // handle on the worker; the window gets the existing handle for normal Review queries.
     let mut port = DesktopAccountPort::new(runtime, &startup);
     if let Some(ledger) = port.runtime.ledger.take() {
-        app.install_review_store(Box::new(ledger));
+        app.install_review_store(Box::new(PrunedOperationStore::new(ledger, port.runtime.credentials.clone())));
     }
     app.account = State::with_port(Box::new(port));
 }
@@ -3517,6 +3590,12 @@ mod tests {
         fail_delete: Arc<AtomicBool>,
         fail_product_delete: Arc<AtomicBool>,
         fail_get: Arc<AtomicBool>,
+        /// A store at capacity: once it holds this many entries a key it does not hold is
+        /// refused, while a key it holds is still rewritten.
+        max_entries: Arc<Mutex<Option<usize>>>,
+        /// A store at capacity by size: a write that would take the stored values past this
+        /// many bytes in total is refused, whether or not its entry exists.
+        max_bytes: Arc<Mutex<Option<usize>>>,
         fail_logout_metadata_read: Arc<AtomicBool>,
         block_delete: Arc<Mutex<VecDeque<Receiver<()>>>>,
         block_get: Arc<Mutex<Option<Receiver<()>>>>,
@@ -3541,6 +3620,8 @@ mod tests {
                 fail_delete: Arc::new(AtomicBool::new(false)),
                 fail_product_delete: Arc::new(AtomicBool::new(false)),
                 fail_get: Arc::new(AtomicBool::new(false)),
+                max_entries: Arc::default(),
+                max_bytes: Arc::default(),
                 fail_logout_metadata_read: Arc::new(AtomicBool::new(false)),
                 block_delete: Arc::new(Mutex::new(VecDeque::new())),
                 block_get: Arc::new(Mutex::new(None)),
@@ -3644,7 +3725,16 @@ mod tests {
                 let _ = gate.recv();
                 self.set_waiting.fetch_sub(1, Ordering::SeqCst);
             }
-            self.entries.lock().unwrap().insert(key.to_owned(), secret.to_owned());
+            let mut entries = self.entries.lock().unwrap();
+            if !entries.contains_key(key) && self.max_entries.lock().unwrap().is_some_and(|max| entries.len() >= max) {
+                return Err(store_error());
+            }
+            let held: usize = entries.values().map(String::len).sum();
+            let after = held - entries.get(key).map_or(0, String::len) + secret.len();
+            if self.max_bytes.lock().unwrap().is_some_and(|max| after > max) {
+                return Err(store_error());
+            }
+            entries.insert(key.to_owned(), secret.to_owned());
             Ok(())
         }
 
@@ -9841,7 +9931,7 @@ mod tests {
         pub(crate) struct LiveAccount {
             pub(super) port: Arc<Mutex<DesktopAccountPort>>,
             identity_store: TestStore,
-            product_store: TestStore,
+            pub(super) product_store: TestStore,
             /// Set while the next check's status read is to be raced; released after the check.
             race: Arc<Mutex<Option<Receiver<()>>>>,
         }
@@ -9914,6 +10004,16 @@ mod tests {
             /// The port for a window; this handle keeps driving its checks.
             pub(crate) fn port(&self) -> Box<dyn AccountPort> {
                 Box::new(Shared(Arc::clone(&self.port)))
+            }
+
+            /// The `scope/<digest>` segment this sign-in's per-operation keys are stored under.
+            pub(super) fn scope_digest(&self, port: &mut DesktopAccountPort) -> String {
+                let probe = OperationId::parse("op_digest_probe").unwrap();
+                CredentialHandoff::settlement_credential(&mut port.runtime.credentials, &probe, Secret::new("probe")).unwrap();
+                let mut entries = self.product_store.entries.lock().unwrap();
+                let key = entries.keys().find(|key| key.contains("/operation/op_digest_probe/")).cloned().unwrap();
+                entries.remove(&key);
+                key.split('/').nth(1).unwrap().to_owned()
             }
 
             fn barriers(&self, port: &DesktopAccountPort) -> Vec<std::path::PathBuf> {
@@ -10202,5 +10302,430 @@ mod tests {
         let mut port = account.port.lock().unwrap();
         assert!(port.unsettled.is_none() && port.take_lifecycle_event().is_none() && port.identity_binding.is_some());
         port.shutdown();
+    }
+
+    fn finished_operation(index: usize) -> OperationId {
+        OperationId::parse(&format!("op_finished_{index:04}")).unwrap()
+    }
+
+    /// Store the credentials an admission hands over, as the product service's reply does.
+    fn admit_for_test(port: &mut DesktopAccountPort, operation: &OperationId) -> Result<(), Refusal> {
+        let credentials = &mut port.runtime.credentials;
+        CredentialHandoff::execution_session_proof(credentials, Capability::Mcp, operation, Secret::new("fixture_proof"))?;
+        CredentialHandoff::settlement_credential(credentials, operation, Secret::new("fixture_settlement"))
+    }
+
+    /// A store that filled up before credentials were pruned: the check's worker removes what
+    /// belongs to finished operations and leaves an operation that can still be settled alone.
+    #[test]
+    fn a_background_check_sweeps_the_stored_credentials_of_finished_operations() {
+        let account = LiveAccount::signed_in();
+        let (finished, held) = (finished_operation(0), finished_operation(1));
+        {
+            let mut port = account.port.lock().unwrap();
+            let root = port.runtime.identity_root.clone().unwrap().join("ledger");
+            let mut ledger = FileOperationStore::open(&root).unwrap();
+            for operation in [&finished, &held] {
+                admit_for_test(&mut port, operation).unwrap();
+                let row = intcad_entitlement::OperationRecord::held(operation.clone(), AccountId::new(live::ACCOUNT), Capability::Mcp, EntryCategory::GuiBridgeMcp, 1);
+                assert_eq!(ledger.save_new(&row).unwrap(), intcad_entitlement::SaveOutcome::Saved);
+            }
+            ledger.mark_terminal(&finished, OperationStatus::Charged).unwrap();
+            port.runtime.ledger_root = Some(root);
+            assert!(WireCredentials::settlement_credential(&port.runtime.credentials, &finished).is_some());
+        }
+        account.background_check(Check::Clean);
+        assert!(signed_in_as_before(&adopt(&account)));
+        let mut port = account.port.lock().unwrap();
+        let credentials = &port.runtime.credentials;
+        assert!(WireCredentials::settlement_credential(credentials, &finished).is_none(), "the finished operation's credential stayed");
+        assert!(WireCredentials::execution_session_proof(credentials, &finished).is_none());
+        assert!(WireCredentials::settlement_credential(credentials, &held).is_some(), "an operation that can still settle lost its credential");
+        assert!(WireCredentials::execution_session_proof(credentials, &held).is_some());
+        assert!(!port.runtime.prune_pending.load(Ordering::Acquire), "a pass that found nothing more ends the sweep");
+        port.shutdown();
+    }
+
+    /// The Windows symptom: a refused write closed the credentials for the run and the account
+    /// button said "Checking..." for ever. It now ends in the state that offers Retry and Sign out.
+    #[test]
+    fn a_credential_store_that_refused_a_write_ends_in_recovery_failed_not_endless_checking() {
+        let account = LiveAccount::signed_in();
+        {
+            let mut port = account.port.lock().unwrap();
+            assert!(!port.runtime.credentials.storage_failed());
+            let operation = finished_operation(2);
+            let key = account.product_store.entries.lock().unwrap().keys().find(|key| key.starts_with("install/")).cloned();
+            assert!(key.is_some(), "the fixture's sign-in is stored");
+            let digest = account.scope_digest(&mut port);
+            account.product_store.fail_next_value(&format!("scope/{digest}/operation/{}/proof", operation.as_str()), "fixture_proof");
+            assert!(admit_for_test(&mut port, &operation).is_err());
+            assert!(port.runtime.credentials.storage_failed(), "the refused write closed the credentials");
+        }
+        account.background_check(Check::Clean);
+        let view = adopt(&account);
+        assert_eq!(view.sign_in_state, SignInState::RecoveryFailed, "{view:?}");
+        assert!(view.storage_refused, "the view says why retrying cannot help: {view:?}");
+        assert!(!view.signed_in && !view.sign_in_state.recovering());
+        assert_eq!(view.account_label.as_deref(), Some(live::ACCOUNT));
+        assert!(poll_repaint_after(&view).is_none(), "nothing keeps polling");
+        let mut port = account.port.lock().unwrap();
+        assert!(port.take_lifecycle_event().is_none(), "a closed store is not a sign-out");
+        // Retry cannot help in this run, and the panel must keep saying so after it is pressed.
+        let retrying = port.refresh_status().unwrap();
+        assert!(retrying.sign_in_state.recovering(), "{retrying:?}");
+        wait_for_restart(&port);
+        let view = port.poll().expect("the retry's result is adopted");
+        assert_eq!(view.sign_in_state, SignInState::RecoveryFailed, "{view:?}");
+        assert!(view.storage_refused, "the restart guidance was dropped by Retry: {view:?}");
+        port.sign_out().unwrap();
+        port.shutdown();
+    }
+
+    /// The stuck-machine case: the store refuses a write while the saved sign-in is being
+    /// checked at startup. That check ends in the same state and must give the same guidance.
+    #[test]
+    fn a_store_that_refuses_a_write_during_the_startup_check_shows_the_restart_guidance() {
+        let store = TestStore::default();
+        let runtime = restart_runtime(
+            activate_session(&store),
+            ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, status_body_for("acct_desktop_0001").to_string().into_bytes()))]),
+            &RecordingOpener::default(),
+        );
+        let startup = runtime.startup();
+        assert!(startup.restart.is_some(), "the saved sign-in is a candidate");
+        // The store is at capacity: the next tracked write is refused and closes the credentials.
+        let full = store.entries.lock().unwrap().len();
+        *store.max_entries.lock().unwrap() = Some(full);
+        let mut refused = runtime.credentials.clone();
+        assert!(CredentialHandoff::settlement_credential(&mut refused, &finished_operation(30), Secret::new("fixture_settlement")).is_err());
+        assert!(runtime.credentials.storage_failed());
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_until("the startup check to give up", || {
+            wait_for_restart(&port);
+            port.next_identity_poll = Instant::now();
+            let _ = port.poll();
+            port.view().sign_in_state == SignInState::RecoveryFailed
+        });
+        let view = port.view();
+        assert!(view.storage_refused, "the startup route to recovery-failed lost the restart guidance: {view:?}");
+        port.shutdown();
+    }
+
+    /// Sign-out on a store that accepts no new entry: the marker is one, so what finished
+    /// operations left behind goes first, and then everything goes.
+    #[test]
+    fn sign_out_succeeds_on_a_store_that_accepts_no_new_entry() {
+        let account = LiveAccount::signed_in();
+        {
+            let mut port = account.port.lock().unwrap();
+            let root = port.runtime.identity_root.clone().unwrap().join("ledger");
+            let mut ledger = FileOperationStore::open(&root).unwrap();
+            for index in 0..3 {
+                let operation = finished_operation(index);
+                admit_for_test(&mut port, &operation).unwrap();
+                let row = intcad_entitlement::OperationRecord::held(operation.clone(), AccountId::new(live::ACCOUNT), Capability::Mcp, EntryCategory::GuiBridgeMcp, 1);
+                ledger.save_new(&row).unwrap();
+                ledger.mark_terminal(&operation, OperationStatus::Charged).unwrap();
+            }
+            port.runtime.ledger_root = Some(root);
+            let full = account.product_store.entries.lock().unwrap().len();
+            *account.product_store.max_entries.lock().unwrap() = Some(full);
+            port.sign_out().unwrap();
+            wait_for_cleanup(&port);
+            assert!(port.cleanup.lock().unwrap().error.is_none(), "the sign-out could not publish its marker on a full store");
+        }
+        let left: Vec<String> = account.product_store.entries.lock().unwrap().keys().cloned().collect();
+        assert!(left.iter().all(|key| key == "login/commit"), "only the revoked commit marker may remain: {left:?}");
+        account.port.lock().unwrap().shutdown();
+    }
+
+    struct CountingRefresh(Arc<AtomicUsize>);
+
+    /// Answers with tokens of the largest size the identity store accepts.
+    struct LargestRefresh(Arc<AtomicUsize>);
+
+    impl solidcraft_account_native::IdentityTransport for LargestRefresh {
+        fn refresh(
+            &self,
+            _: &str,
+            _: &Secret,
+        ) -> Result<solidcraft_account_native::RefreshResponse, solidcraft_account_native::RefreshTransportError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(solidcraft_account_native::RefreshResponse {
+                access_token: Secret::new("a".repeat(2400)),
+                refresh_token: Secret::new("r".repeat(2400)),
+                provider_account_id: "provider_account".to_owned(),
+                expires_in: Some(Duration::from_secs(600)),
+                email: None,
+            })
+        }
+    }
+
+    fn stored_bytes(store: &TestStore) -> usize {
+        store.entries.lock().unwrap().values().map(String::len).sum()
+    }
+
+    /// A store that is full by size, not by count: the reservation has to prove room for the
+    /// largest pair the provider may return, or the answer could be refused after the refresh
+    /// token is spent.
+    #[test]
+    fn a_renewal_at_byte_capacity_is_sent_only_when_the_largest_answer_fits() {
+        let store = TestStore::default();
+        let session = activate_session(&store);
+        let scope = session.authenticated_scope().unwrap();
+        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, status_body_for("acct_desktop_0001").to_string().into_bytes()))]);
+        let scratch = IdentityScratch::new();
+        let sent = Arc::new(AtomicUsize::new(0));
+        let identity = identity_fixture_with(&test_config(), &store, &scratch.0, product, Box::new(LargestRefresh(Arc::clone(&sent))));
+        let now = unix_seconds();
+        identity
+            .adopt_verified_login("provider_account", scope.account().as_str(), Secret::new("old_bearer"), Secret::new("fixture_refresh"),
+                now - 600, now - 1, scope.session_binding().as_str(), None)
+            .unwrap();
+        let before = store.entries.lock().unwrap().clone();
+        let held = stored_bytes(&store);
+
+        // Room for a small pair, not for the largest.
+        *store.max_bytes.lock().unwrap() = Some(held + 3000);
+        assert_eq!(identity.ensure(IdentityTrigger::Background, RESTART_STATUS_TIMEOUT).unwrap_err(), IdentityError::Storage);
+        assert_eq!(sent.load(Ordering::SeqCst), 0, "the refresh token was spent although the largest answer would not fit");
+        assert_eq!(*store.entries.lock().unwrap(), before, "a refused reservation leaves the login as it was");
+        assert!(matches!(identity.status(), IdentityStatus::Recovering | IdentityStatus::Active { .. }), "the login is not signed out");
+
+        // Room for the reservation: whatever the provider answers then fits.
+        *store.max_bytes.lock().unwrap() = Some(held + 3 * 2400 + 64);
+        let lease = identity.ensure(IdentityTrigger::Background, RESTART_STATUS_TIMEOUT).unwrap();
+        assert_eq!(lease.access_token().expose_secret().len(), 2400);
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+        assert!(stored_bytes(&store) <= held + 3 * 2400 + 64);
+    }
+
+    impl solidcraft_account_native::IdentityTransport for CountingRefresh {
+        fn refresh(
+            &self,
+            _: &str,
+            _: &Secret,
+        ) -> Result<solidcraft_account_native::RefreshResponse, solidcraft_account_native::RefreshTransportError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(solidcraft_account_native::RefreshResponse {
+                access_token: Secret::new("rotated_bearer"),
+                refresh_token: Secret::new("rotated_refresh"),
+                provider_account_id: "provider_account".to_owned(),
+                expires_in: Some(Duration::from_secs(600)),
+                email: None,
+            })
+        }
+    }
+
+    /// The provider rotates the refresh token when it answers. A renewal that is sent before
+    /// the replacement can be stored loses the sign-in on a store that accepts no new entry:
+    /// the old refresh token is spent and the new one was never kept.
+    #[test]
+    fn a_renewal_is_not_sent_until_its_replacement_can_be_stored() {
+        let store = TestStore::default();
+        let session = activate_session(&store);
+        let scope = session.authenticated_scope().unwrap();
+        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, status_body_for("acct_desktop_0001").to_string().into_bytes()))]);
+        let scratch = IdentityScratch::new();
+        let sent = Arc::new(AtomicUsize::new(0));
+        let identity = identity_fixture_with(&test_config(), &store, &scratch.0, product, Box::new(CountingRefresh(Arc::clone(&sent))));
+        let now = unix_seconds();
+        identity
+            .adopt_verified_login("provider_account", scope.account().as_str(), Secret::new("old_bearer"), Secret::new("fixture_refresh"),
+                now - 600, now - 1, scope.session_binding().as_str(), None)
+            .unwrap();
+        let full = store.entries.lock().unwrap().len();
+        *store.max_entries.lock().unwrap() = Some(full);
+
+        assert_eq!(identity.ensure(IdentityTrigger::Background, RESTART_STATUS_TIMEOUT).unwrap_err(), IdentityError::Storage);
+        assert_eq!(sent.load(Ordering::SeqCst), 0, "the refresh token was spent although its replacement could not be stored");
+        assert_eq!(store.entries.lock().unwrap().len(), full, "a refused reservation leaves nothing behind");
+
+        // With room, the same login renews once and keeps the replacement.
+        *store.max_entries.lock().unwrap() = None;
+        let lease = identity.ensure(IdentityTrigger::Background, RESTART_STATUS_TIMEOUT).unwrap();
+        assert_eq!(lease.access_token().expose_secret(), "rotated_bearer");
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+    }
+
+    /// A replayed Direct Control id whose journal row is terminal is finalized, whatever the
+    /// server lookup would say: after the prune the lookup has no credential to send.
+    #[test]
+    fn a_replayed_direct_control_id_with_a_terminal_row_is_finalized_without_a_server_lookup() {
+        struct Billing;
+        impl intcad_entitlement::BillingPort for Billing {
+            fn admit(&mut self, _: &OperationId, _: Capability, _: EntryCategory) -> Result<Grant, Refusal> {
+                panic!("a finalized operation is not admitted")
+            }
+            fn commit(&mut self, _: &OperationId, result: BillingResult) -> Result<BillingResult, Refusal> {
+                Ok(result)
+            }
+            fn release(&mut self, _: &OperationId, _: RefusalCode) -> Result<(), Refusal> {
+                Ok(())
+            }
+        }
+        struct Clock;
+        impl MonotonicClock for Clock {
+            fn now(&self) -> MonotonicInstant {
+                MonotonicInstant::from_millis(20_000)
+            }
+            fn wall_now(&self) -> SystemTime {
+                UNIX_EPOCH
+            }
+        }
+        /// Available, but its operation lookup refuses, as the product client does once the
+        /// operation's stored credential is gone.
+        struct NoLookup;
+        impl AccountService for NoLookup {
+            fn status(&self) -> Result<Availability, Refusal> {
+                Ok(Availability { online: true, version_supported: true, model_available: true, balance: 10, held: 0, reasons: Vec::new() })
+            }
+            fn authorize(&mut self, _: &AuthenticatedHostScope, _: Capability) -> Result<Grant, Refusal> {
+                Err(account_unavailable("not reached"))
+            }
+            fn begin(&mut self, _: &AuthenticatedHostScope, _: &OperationId, _: Capability, _: EntryCategory) -> Result<Admission, Refusal> {
+                Err(account_unavailable("not reached"))
+            }
+            fn finalize(&mut self, _: &AuthenticatedHostScope, _: &OperationId, _: BillingResult) -> Result<OperationStatus, Refusal> {
+                Err(account_unavailable("not reached"))
+            }
+            fn operation(&self, _: &AuthenticatedHostScope, _: &OperationId) -> Result<OperationStatus, Refusal> {
+                Err(account_unavailable("no stored credential for this operation"))
+            }
+        }
+        let scratch = IdentityScratch::new();
+        let session = active_session();
+        let scope = session.authenticated_scope().unwrap();
+        let (mut request, _) = solidcraft_ui_egui::ControlRequest::trusted_control("document.inspect", json!({}));
+        let operation = request.operation().unwrap().clone();
+        let mut ledger = FileOperationStore::open(&scratch.0).unwrap();
+        let row = intcad_entitlement::OperationRecord::held(operation.clone(), scope.account().clone(), Capability::Control, EntryCategory::DirectControl, 1);
+        ledger.save_new(&row).unwrap();
+        ledger.mark_terminal(&operation, OperationStatus::Charged).unwrap();
+
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        let mut budget = BudgetTable::unverified_default();
+        budget.set_verified(Capability::Control, EntryCategory::DirectControl, Duration::from_secs(1));
+        app.install_billing(Box::new(Billing), budget);
+        app.install_commit_authority(scope, Box::new(NoLookup), Box::new(Clock));
+        app.install_review_store(Box::new(PrunedOperationStore::new(ledger, session)));
+        let control::Outcome::Done(reply) = control::handle(&mut app, &egui::Context::default(), &mut request) else {
+            panic!("a replayed id is answered at once");
+        };
+        assert_eq!(reply["errorDetails"]["code"], "OperationFinalized", "{reply}");
+    }
+
+    /// The time between the in-process revoke and the durable marker is the window in which a
+    /// close or crash loses the sign-out. Nothing is deleted in it: the marker is tried first.
+    #[test]
+    fn a_sign_out_tries_its_marker_before_it_deletes_anything() {
+        for full in [false, true] {
+            let account = LiveAccount::signed_in();
+            let mut port = account.port.lock().unwrap();
+            let root = port.runtime.identity_root.clone().unwrap().join("ledger");
+            let mut ledger = FileOperationStore::open(&root).unwrap();
+            for index in 0..40 {
+                let operation = finished_operation(index);
+                admit_for_test(&mut port, &operation).unwrap();
+                let row = intcad_entitlement::OperationRecord::held(operation.clone(), AccountId::new(live::ACCOUNT), Capability::Mcp, EntryCategory::GuiBridgeMcp, 1);
+                ledger.save_new(&row).unwrap();
+                ledger.mark_terminal(&operation, OperationStatus::Charged).unwrap();
+            }
+            port.runtime.ledger_root = Some(root);
+            let store = &account.product_store;
+            let held = store.entries.lock().unwrap().len();
+            if full {
+                *store.max_entries.lock().unwrap() = Some(held);
+            }
+            let (release, gate) = channel();
+            store.block_next_set("auth/logout_pending", gate);
+            let deletes = store.delete_calls.load(Ordering::SeqCst);
+            port.sign_out().unwrap();
+            store.wait_until_set_blocked();
+            assert_eq!(store.delete_calls.load(Ordering::SeqCst), deletes, "full={full}: something was deleted before the marker was tried");
+            assert_eq!(store.entries.lock().unwrap().len(), held);
+            release.send(()).unwrap();
+            wait_for_cleanup(&port);
+            assert!(port.cleanup.lock().unwrap().error.is_none(), "full={full}: the sign-out did not complete");
+            let left: Vec<String> = store.entries.lock().unwrap().keys().cloned().collect();
+            assert!(left.iter().all(|key| key == "login/commit"), "full={full}: {left:?}");
+            port.shutdown();
+        }
+    }
+
+    /// The journal the bridge worker opens in production forgets an operation's stored
+    /// credentials at its terminal row.
+    #[test]
+    fn the_production_bridge_journal_prunes_at_the_terminal_row() {
+        let scratch = IdentityScratch::new();
+        let mut runtime = verified_restart_runtime(active_session());
+        runtime.ledger_root = Some(scratch.0.join("ledger"));
+        let scope = runtime.authenticated_scope().unwrap();
+        let generation = runtime.credentials.authority_generation();
+        assert!(runtime.install_proved_service(&scope, generation), "the fixture installs the production service");
+        let journal = runtime.service.as_ref().unwrap().bridge_journal().expect("the production service has a bridge journal");
+        let mut store = journal().expect("the journal opens");
+        let operation = finished_operation(9);
+        let mut credentials = runtime.credentials.clone();
+        CredentialHandoff::execution_session_proof(&mut credentials, Capability::Mcp, &operation, Secret::new("fixture_proof")).unwrap();
+        CredentialHandoff::settlement_credential(&mut credentials, &operation, Secret::new("fixture_settlement")).unwrap();
+        let row = intcad_entitlement::OperationRecord::held(operation.clone(), scope.account().clone(), Capability::Mcp, EntryCategory::GuiBridgeMcp, 1);
+        store.save_new(&row).unwrap();
+        store.record_settlement_intent(&operation, SettlementIntent::Commit(BillingResult::Unknown)).unwrap();
+        assert!(WireCredentials::settlement_credential(&credentials, &operation).is_some(), "an unsettled operation keeps its credential");
+        store.mark_terminal(&operation, OperationStatus::Charged).unwrap();
+        assert!(WireCredentials::settlement_credential(&credentials, &operation).is_none());
+        assert!(WireCredentials::execution_session_proof(&credentials, &operation).is_none());
+    }
+
+    /// Direct Control keeps no ledger row, so no terminal row ever takes its two stored
+    /// credentials. The settlement that ends it does: once the server's answer is terminal and
+    /// no row exists, nothing can settle or look the operation up again. An operation with a
+    /// row is left to its row, and an answer that is not terminal keeps what a retry needs.
+    #[test]
+    fn a_terminal_settlement_of_an_operation_without_a_ledger_row_takes_its_credentials() {
+        let reply = |operation: &OperationId, state: &str, terminal: bool, result: &str| {
+            Ok(WireResponse::new(200, json!({
+                "operation_id": operation.as_str(), "state": state, "terminal": terminal, "result": result,
+                "finalized_at": if terminal { json!("2026-01-01T00:00:00.000Z") } else { Value::Null },
+                "settlement_deadline": "2026-01-01T00:10:00.000Z"
+            }).to_string().into_bytes()))
+        };
+        let (direct, journaled, unknown, released) = (finished_operation(20), finished_operation(21), finished_operation(22), finished_operation(23));
+        let product = ScriptedProduct::scripted(vec![
+            reply(&direct, "CHARGED", true, "SUCCEEDED"),
+            reply(&journaled, "CHARGED", true, "SUCCEEDED"),
+            reply(&unknown, "PENDING", false, "UNKNOWN"),
+            reply(&released, "RELEASED", true, "FAILED_NO_EFFECT"),
+        ]);
+        let scratch = IdentityScratch::new();
+        let mut runtime = restart_runtime(active_session(), product, &RecordingOpener::default());
+        let root = scratch.0.join("ledger");
+        let mut ledger = FileOperationStore::open(&root).unwrap();
+        runtime.ledger_root = Some(root);
+        let scope = runtime.authenticated_scope().unwrap();
+        let generation = runtime.credentials.authority_generation();
+        assert!(runtime.install_proved_service(&scope, generation));
+        let mut credentials = runtime.credentials.clone();
+        for operation in [&direct, &journaled, &unknown, &released] {
+            CredentialHandoff::execution_session_proof(&mut credentials, Capability::Control, operation, Secret::new("fixture_proof")).unwrap();
+            CredentialHandoff::settlement_credential(&mut credentials, operation, Secret::new("fixture_settlement")).unwrap();
+        }
+        let row = intcad_entitlement::OperationRecord::held(journaled.clone(), scope.account().clone(), Capability::Mcp, EntryCategory::GuiBridgeMcp, 1);
+        ledger.save_new(&row).unwrap();
+        let stored = |operation: &OperationId| {
+            (WireCredentials::execution_session_proof(&credentials, operation).is_some(), WireCredentials::settlement_credential(&credentials, operation).is_some())
+        };
+        let service = runtime.service.as_mut().unwrap();
+
+        assert_eq!(service.finalize(&scope, &direct, BillingResult::Succeeded).unwrap(), OperationStatus::Charged);
+        assert_eq!(stored(&direct), (false, false), "a settled operation with no row kept its credentials");
+        assert_eq!(service.finalize(&scope, &journaled, BillingResult::Succeeded).unwrap(), OperationStatus::Charged);
+        assert_eq!(stored(&journaled), (true, true), "a journaled operation keeps them until its row is terminal");
+        assert_eq!(service.finalize(&scope, &unknown, BillingResult::Unknown).unwrap(), OperationStatus::Pending);
+        assert_eq!(stored(&unknown), (true, true), "a pending settlement keeps what its retry sends");
+        assert_eq!(service.finalize(&scope, &released, BillingResult::FailedNoEffect).unwrap(), OperationStatus::Released);
+        assert_eq!(stored(&released), (false, false));
     }
 }
