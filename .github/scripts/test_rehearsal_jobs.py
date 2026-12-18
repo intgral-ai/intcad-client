@@ -793,6 +793,31 @@ class RehearsalEvidenceJobNameTests(unittest.TestCase):
         self.assertEqual(caller.get(("jobs", "qualify", "name")).text + " / ",
                          package_inputs.CALLER_PREFIX)
 
+    def test_every_job_downstream_of_the_collector_is_in_its_allow_list(self):
+        import rehearsal_evidence
+
+        _, _, jobs = split_jobs(WORKFLOW)
+        downstream = {"rehearsal_evidence"}
+        changed = True
+        while changed:
+            changed = False
+            for name in jobs:
+                if (name not in downstream
+                        and set(job_needs(jobs, name)) & downstream):
+                    downstream.add(name)
+                    changed = True
+        downstream.discard("rehearsal_evidence")
+        self.assertIn("evidence_gate", downstream)
+        build = Document(WORKFLOW, BUILD_NAME).doc
+
+        def display(job):
+            node = build.get(("jobs", job, "name"))
+            return job if node is None else node.text
+
+        self.assertEqual(
+            {display(job) for job in downstream},
+            set(rehearsal_evidence.DOWNSTREAM_JOBS))
+
 
 if __name__ == "__main__":
     unittest.main()

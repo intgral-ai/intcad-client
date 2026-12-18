@@ -58,6 +58,8 @@ ACTOR_ID = "61653609"
 KIND = "intcad-client-rehearsal-evidence"
 WORK_NAME = "intcad-rehearsal-evidence"
 EVIDENCE_NAME = "rehearsal-evidence.json"
+# Refusal reasons printed after this fixed message are fixed categories chosen
+# by this module or its control helpers; none embeds a token, URL or input.
 REFUSED_MESSAGE = "Rehearsal evidence refused."
 FAILED_MESSAGE = "Rehearsal evidence failed: unexpected control error."
 PASS_MESSAGE = (
@@ -107,6 +109,11 @@ LANE_JOBS = {
 }
 # This collector's own job: still running while it reads the jobs record.
 SUMMARY_JOB = "Collect the single-lane rehearsal evidence"
+# Jobs in .github/workflows/desktop-build.yml downstream of this collector.
+# GitHub may create their rows while this job runs; they are neither lane
+# jobs nor timed. scripts/test_rehearsal_jobs.py checks them against the
+# workflow.
+DOWNSTREAM_JOBS = ("Require the caller's evidence before the run concludes",)
 _TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _DECIMAL = re.compile(r"[1-9][0-9]{0,19}")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -193,8 +200,11 @@ def _timings(document, *, run_id, lane):
 
     Every job the lane needs must appear exactly once in this run's first
     attempt, completed with success and with both start and completion
-    times. Only a skipped job and this summary job, which is still running,
-    may have no duration; any other job of the attempt must have been
+    times. Skipped jobs and jobs downstream of this collector are not timed
+    and may have no duration; GitHub may report a skipped job as starting one
+    second after it completed, which is not a cold timing. Only a skipped job,
+    this summary job, which is still running, and an allow-listed downstream
+    job may be non-required; any other job of the attempt must have been
     skipped, so another lane cannot pass for this one.
     """
     _require(type(document) is dict and type(document.get("jobs")) is list
@@ -204,6 +214,8 @@ def _timings(document, *, run_id, lane):
              "release jobs record is invalid")
     required = required_jobs(lane)
     summary = package_inputs.CALLER_PREFIX + SUMMARY_JOB
+    downstream = tuple(package_inputs.CALLER_PREFIX + name
+                       for name in DOWNSTREAM_JOBS)
     names = [row.get("name") if type(row) is dict else None
              for row in document["jobs"]]
     _require(len(names) == len(set(names)),
@@ -228,20 +240,23 @@ def _timings(document, *, run_id, lane):
                  "release job record names another run or attempt")
         started, completed = row.get("started_at"), row.get("completed_at")
         is_required = name in required
+        is_skipped = conclusion == "skipped"
+        is_downstream = name in downstream
         if is_required:
             _require(status == "completed" and conclusion == "success"
                      and started is not None and completed is not None,
                      "a required rehearsal job did not complete with success "
                      "and both times")
         else:
-            _require(conclusion == "skipped" or name == summary,
+            _require(is_skipped or name == summary or is_downstream,
                      "a job outside the rehearsal lane ran")
         for value in (started, completed):
             _require(value is None or (type(value) is str
                       and _TIMESTAMP.fullmatch(value) is not None),
                      "release job time is invalid")
         duration = None
-        if started is not None and completed is not None:
+        if (not is_skipped and not is_downstream
+                and started is not None and completed is not None):
             try:
                 start_time = datetime.strptime(
                     started, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
@@ -960,7 +975,10 @@ def main(argv=None, environ=None):
     except release_publish.ReleaseListingOverCap:
         print(release_publish.RELEASE_LISTING_REFUSED, file=sys.stderr)
         return 1
-    except (Refused, SystemExit):
+    except Refused as error:
+        print(f"{REFUSED_MESSAGE} {error}", file=sys.stderr)
+        return 1
+    except SystemExit:
         print(REFUSED_MESSAGE, file=sys.stderr)
         return 1
     except Exception:
