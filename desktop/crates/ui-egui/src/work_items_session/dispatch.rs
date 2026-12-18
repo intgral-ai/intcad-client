@@ -1875,15 +1875,29 @@ fn inspected_item(raw: &Value, summary: Value) -> Value {
     item
 }
 
+/// The project's reason for a requirement that carries no limit at all: a person checks it at
+/// acceptance, so the goal can still go to review.
+const UNCOVERED_NO_LIMIT: &str = "no measurable constraint";
+/// The measurer's own reasons for a limit on a design it does not cover, matched whole: a host
+/// test measures a real design that is not a single box, so a change in this wording fails
+/// there instead of silently becoming the general sentence.
+const UNCOVERED_NOT_A_SINGLE_BOX: [&str; 2] = [
+    "the local volume method only covers a self-contained single box",
+    "the local envelope method only covers a design with one box feature",
+];
+
 /// Why the app could not measure a requirement, in words the Assistant can repeat to a person:
-/// no item id, file or path. The project's own reason decides which sentence applies.
+/// no item id, file or path. Only a requirement without a limit is the person's to check at
+/// acceptance. A limit the app cannot measure keeps the goal from review until the person
+/// changes the requirement (Tickets lets them edit it) or decides about it (a decision can
+/// excuse it for one design version), so those sentences promise nothing else.
 fn uncovered_reason(reason: Option<&str>) -> &'static str {
     match reason {
-        Some("no measurable constraint") =>
+        Some(UNCOVERED_NO_LIMIT) =>
             "This requirement has no measurable limit, so the app cannot check it. A person checks it.",
-        Some(text) if text.contains("single box") || text.contains("one box feature") =>
-            "The app measures only a design that is a single box, so it cannot check this requirement on this design. A person checks it.",
-        _ => "The app could not measure this requirement on this design. A person checks it.",
+        Some(text) if UNCOVERED_NOT_A_SINGLE_BOX.contains(&text) =>
+            "The app measures only a design that is a single box, so it cannot measure this limit on this design. The goal cannot go to review until the person changes this requirement or decides about it.",
+        _ => "The app could not measure this limit on this design. The goal cannot go to review until the person changes this requirement or decides about it.",
     }
 }
 
