@@ -56,10 +56,12 @@ const CLEANUP_ABSENT_SLOT_RUN: usize = 16;
 const MAX_LEGACY_INDEX_BYTES: usize = 64 * 1024;
 const INDEX_SEPARATOR: &str = ",";
 const INDEX_HEAD_PREFIX: &str = "intcad-credential-index/1/";
-// One OS credential value on Windows is capped at 2560 UTF-16LE bytes. UTF-8 byte length N
-// expands to at most 2N bytes in UTF-16LE, so this bound leaves margin under the cap while
-// covering server-issued tokens, proofs, settlement and installation credentials.
-const MAX_STORED_SECRET_BYTES: usize = 1200;
+// One OS credential value on Windows is capped at 2560 bytes, and the values written here are
+// stored there as UTF-16LE passwords, so a secret must fit 1280 UTF-16 units. Other platforms
+// have no such cap and keep the 2400 bytes the identity lifecycle and identity store accept for
+// one token, so a renewed token is refused only where the platform's store cannot hold it.
+const WINDOWS_CREDENTIAL_VALUE_BYTES: usize = 2560;
+const MAX_STORED_SECRET_BYTES: usize = 2400;
 pub(crate) const MAX_ACCOUNT_BYTES: usize = 128;
 const MAX_IDENTIFIER_BYTES: usize = 80;
 const MAX_SESSION_BINDING_BYTES: usize = 128;
@@ -141,8 +143,13 @@ pub(crate) fn safe_token(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
+/// Whether one credential value of the platform's store can hold `value`.
+fn fits_stored_secret(value: &str, windows: bool) -> bool {
+    value.len() <= MAX_STORED_SECRET_BYTES && (!windows || value.encode_utf16().count() * 2 <= WINDOWS_CREDENTIAL_VALUE_BYTES)
+}
+
 fn valid_stored_secret(value: &str) -> bool {
-    !value.is_empty() && value.len() <= MAX_STORED_SECRET_BYTES && !has_control(value)
+    !value.is_empty() && !has_control(value) && fits_stored_secret(value, cfg!(windows))
 }
 
 /// A headless store with no secure storage: every write is refused, so no plaintext is kept.
@@ -1671,9 +1678,19 @@ fn write_index(state: &mut SessionState) -> Result<(), CredentialError> {
         }
     }
     if new_order.is_empty() {
+        // A live session whose index empties: no head is a valid empty index, so the head goes
+        // first. A chunk that then fails to delete, or a stop between the two, leaves only a stray
+        // chunk a later wipe removes; a head kept over missing chunks would instead make every
+        // later read of this still signed-in session fail.
         let cleanup = enumerate_index_for_cleanup(state);
         let mut failed = false;
-        delete_index_storage_cleanup(state, &cleanup, false, &mut failed);
+        delete_for_cleanup(state, INDEX_HEAD_KEY, &mut failed);
+        if !failed {
+            for slot in cleanup.present_slots.iter().rev() {
+                delete_for_cleanup(state, &index_chunk_key(*slot), &mut failed);
+            }
+            delete_for_cleanup(state, INDEX_KEY, &mut failed);
+        }
         if failed {
             return Err(store_failure(state, unavailable()));
         }
@@ -2818,13 +2835,41 @@ mod tests {
     }
 
     #[test]
+    fn a_chunk_that_survives_emptying_a_live_index_does_not_break_the_signed_in_session() {
+        let store = BoundedStore::default();
+        let mut session = signed_in_session(store.clone());
+        add_billed_operation(&mut session, 1).unwrap();
+        assert!(store.value(INDEX_HEAD_KEY).is_some());
+        let chunk = index_chunk_key(0);
+        store.fail_delete(&chunk);
+        {
+            let mut state = session.inner.lock().unwrap();
+            let tracked: Vec<String> = load_index(&mut state).unwrap().into_iter().collect();
+            for key in tracked {
+                state.store.delete(&key).unwrap();
+                state.index.remove(&key);
+            }
+            assert!(write_index(&mut state).is_err(), "the failed chunk delete is reported");
+        }
+        assert!(store.value(INDEX_HEAD_KEY).is_none(), "no head is left over the emptied index");
+        // After a restart on a healthy store the index reads as empty and takes new keys.
+        store.allow_delete(&chunk);
+        let mut restarted = CredentialSession::new(Box::new(store.clone()));
+        {
+            let mut state = restarted.inner.lock().unwrap();
+            assert!(load_index(&mut state).unwrap().is_empty());
+        }
+        let _ = &mut restarted;
+    }
+
+    #[test]
     fn a_stored_secret_is_bounded_by_what_the_platform_can_hold() {
         // Windows: one credential value holds 2560 bytes and a password is stored as UTF-16LE.
         assert!(fits_stored_secret(&"x".repeat(1280), true));
         assert!(!fits_stored_secret(&"x".repeat(1281), true));
-        assert!(fits_stored_secret(&"é".repeat(1280), true), "one UTF-16 unit each");
-        assert!(fits_stored_secret(&"😀".repeat(640), true), "two UTF-16 units each");
-        assert!(!fits_stored_secret(&"😀".repeat(641), true));
+        // The 2400-byte bound of the identity lifecycle holds on every platform.
+        assert!(fits_stored_secret(&"é".repeat(1200), true) && !fits_stored_secret(&"é".repeat(1201), true));
+        assert!(fits_stored_secret(&"😀".repeat(600), true) && !fits_stored_secret(&"😀".repeat(601), true));
         // Everything the Windows rule admits fits the model of the Windows store.
         assert!(bounded_value(&"x".repeat(1280)) && !bounded_value(&"x".repeat(1281)));
         // Elsewhere: the size the identity lifecycle and identity store accept for one token.
