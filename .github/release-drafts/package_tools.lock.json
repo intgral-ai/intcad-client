@@ -77,15 +77,15 @@
     },
     {
       "name": "tar",
-      "version": "1.34+dfsg-1ubuntu0.1.22.04.6",
-      "url": "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/t/tar/tar_1.34+dfsg-1ubuntu0.1.22.04.6_amd64.deb",
-      "sha256": "sha256:9e7a93d96b2c3ed82aa5959933bec3e5082c264b0ae45e86ab450f83886faace",
-      "bytes": 298302,
+      "version": "1.34+dfsg-1ubuntu0.1.22.04.7",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261213T000000Z/pool/main/t/tar/tar_1.34+dfsg-1ubuntu0.1.22.04.7_amd64.deb",
+      "sha256": "sha256:9dc79782a4b0c54a87d0966fc562734c0909914fa346d8259ebb8affbc1c81dd",
+      "bytes": 299790,
       "format": "deb",
       "runner": "ubuntu-22.04",
       "executable": {
         "path": "bin/tar",
-        "sha256": "sha256:fd0d62eed19efd3e115aa1be44160f89d777cd1e6d6d8eb0ce7c8bdc879f59e2"
+        "sha256": "sha256:4ae43159f582756bfee65b6aca1c57ebdce51e49a72382d5402e18186a613dbe"
       },
       "measured": true
     },

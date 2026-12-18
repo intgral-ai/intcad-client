@@ -138,6 +138,17 @@ HANDOFF_SHA_ENV = "INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256"
 REFUSED_MESSAGE = (
     "Package inputs refused: invalid or mismatched release inputs.")
 FAILED_MESSAGE = "Package inputs failed: unexpected control error."
+_FIXED_REASON = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ,.:;()'_-]{0,240}")
+
+
+def _refusal_message(error):
+    reason = str(error)
+    if (_FIXED_REASON.fullmatch(reason) is not None
+            and "/" not in reason and "\\" not in reason
+            and "://" not in reason and "@" not in reason):
+        return f"{REFUSED_MESSAGE} {reason}"
+    return REFUSED_MESSAGE
+
 
 ADMISSION_ENV = MappingProxyType({
     key: f"ADMISSION_{key.upper()}"
@@ -1417,7 +1428,10 @@ def main(argv=None, environ=None):
             assemble_from_environment(env, token=token)
         else:
             emit_pins_from_environment(env)
-    except (Refused, producer.Refused, SystemExit):
+    except (Refused, producer.Refused) as error:
+        print(_refusal_message(error), file=sys.stderr)
+        return 1
+    except SystemExit:
         print(REFUSED_MESSAGE, file=sys.stderr)
         return 1
     except Exception:
