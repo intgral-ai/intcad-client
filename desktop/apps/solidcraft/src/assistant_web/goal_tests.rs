@@ -13972,3 +13972,119 @@ fn permission_identity_uses_exact_ownership_and_raw_keys() {
     assert!(usable.app.preferences.agent_always_allow.values().all(|tools| tools.iter().all(|tool| tool != "Create this work item?")),
         "the display title is never the remembered key");
 }
+
+/// Put the desktop's own account port, signed in, in place of the fixture's scripted one.
+fn install_live_account(usable: &mut Goal) -> crate::account::live_account::LiveAccount {
+    let account = crate::account::live_account::LiveAccount::signed_in();
+    usable.app.account = ui::account::State::with_port(account.port());
+    account
+}
+
+/// One logic tick's account work (adopt the finished check, retire what it ended), then the
+/// frames in which the window reads the result.
+fn adopt_account(usable: &mut Goal) {
+    usable.app.account.process_actions();
+    usable.app.drain_account_lifecycle();
+    settle_ready_window(usable);
+}
+
+/// The Assistant's turn on a bound goal, with the window signed in through the desktop port:
+/// the billing scope, the window generation, the bound session and the pinned admission.
+fn live_bound_turn(usable: &mut Goal) -> (intcad_entitlement::AuthenticatedHostScope, u64, (String, u64), u64) {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    usable.app.preferences.ai_features = true;
+    ready_assistant(usable);
+    let existing = bind_window_goal(usable);
+    ui::work_items_session::end(&mut usable.app, &existing).unwrap();
+    let (_billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, crate::account::live_account::ACCOUNT);
+    ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal").unwrap();
+    settle_ready_window(usable);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    let generation = ui::work_items_session::context(&mut usable.app).generation();
+    let bound = ui::work_items_session::test_active_binding(&usable.app).expect("the hand-off bound the goal");
+    let pinned = ui::tickets::pin_readiness_generation(&mut usable.app);
+    assert_ne!(pinned, 0, "the turn starts on a ready window");
+    (scope, generation, bound, pinned)
+}
+
+fn assistant_turn(usable: &mut Goal) -> Value {
+    usable.state()["workItemsInbox"]["assistantTurn"].clone()
+}
+
+/// The two account lines of the real-window run, in its order: a status read that lost the
+/// identity barrier to a billed operation, then a store that could not be read right after an
+/// operation settled. Neither says the person is someone else, so the turn keeps its tools.
+#[test]
+fn background_sign_in_checks_that_could_not_tell_keep_the_assistants_turn() {
+    use crate::account::live_account::Check;
+    let mut usable = Goal::new();
+    let account = install_live_account(&mut usable);
+    adopt_account(&mut usable);
+    let (scope, generation, bound, pinned) = live_bound_turn(&mut usable);
+    assert_eq!(assistant_turn(&mut usable), "running");
+    let listed = packaged_list(&mut usable, &scope);
+    assert_ne!(listed["result"]["isError"], true, "the turn reads before any check: {listed}");
+
+    for check in [Check::StatusReadRaced, Check::IdentityStoreUnreadable] {
+        account.background_check(check);
+        adopt_account(&mut usable);
+        assert_eq!(ui::work_items_session::context(&mut usable.app).generation(), generation, "{check:?}: a new window generation");
+        assert_eq!(ui::work_items_session::test_active_binding(&usable.app), Some(bound.clone()), "{check:?}: the session is bound");
+        assert_eq!(usable.state()["workItemsReady"], true, "{check:?}: the window is ready");
+        assert_eq!(ui::tickets::test_readiness_generation(&usable.app), pinned, "{check:?}: the admission was re-minted");
+        let listed = packaged_list(&mut usable, &scope);
+        assert_ne!(listed["result"]["isError"], true, "{check:?}: the same turn's read is still admitted: {listed}");
+        assert!(listed["result"]["structuredContent"]["items"].is_array(), "{check:?}: {listed}");
+        assert_eq!(assistant_turn(&mut usable), "running", "{check:?}: the goal card still says the assistant is working");
+    }
+}
+
+/// A check that says the person signed out is an answer: the turn's tools are gone on the tick
+/// that adopts it, whatever unsettled check came just before.
+#[test]
+fn a_background_sign_in_check_that_finds_a_sign_out_ends_the_assistants_turn_at_once() {
+    use crate::account::live_account::Check;
+    let mut usable = Goal::new();
+    let account = install_live_account(&mut usable);
+    adopt_account(&mut usable);
+    let (scope, generation, _bound, pinned) = live_bound_turn(&mut usable);
+    account.background_check(Check::IdentityStoreUnreadable);
+    adopt_account(&mut usable);
+    assert_eq!(ui::work_items_session::context(&mut usable.app).generation(), generation);
+
+    account.background_check(Check::SignedOut);
+    adopt_account(&mut usable);
+    assert_ne!(ui::work_items_session::context(&mut usable.app).generation(), generation, "a sign-out is an identity change");
+    assert_ne!(usable.state()["workItemsReady"], true, "a signed-out window is not ready");
+    assert_ne!(ui::tickets::test_readiness_generation(&usable.app), pinned, "the admission is withdrawn");
+    let refused = packaged_list(&mut usable, &scope);
+    assert_eq!(refused["result"]["isError"], true, "the signed-out turn's read is refused: {refused}");
+}
+
+/// Each of these is an answer about who is signed in, so the bound turn loses its tools on the
+/// tick that adopts it: another process's sign-out in progress, a different saved login, and a
+/// verified check whose proof no longer matches this window's login.
+#[test]
+fn background_sign_in_checks_that_answer_end_the_assistants_turn_at_once() {
+    use crate::account::live_account::Check;
+    for case in ["sign-out in progress elsewhere", "different login", "proof mismatch"] {
+        let mut usable = Goal::new();
+        let account = install_live_account(&mut usable);
+        adopt_account(&mut usable);
+        let (scope, generation, _bound, pinned) = live_bound_turn(&mut usable);
+        match case {
+            "sign-out in progress elsewhere" => account.background_check(Check::SignOutInProgressElsewhere),
+            "different login" => account.background_check(Check::DifferentLogin),
+            _ => {
+                account.background_check(Check::Clean);
+                account.move_the_proof();
+            }
+        }
+        adopt_account(&mut usable);
+        assert_ne!(ui::work_items_session::context(&mut usable.app).generation(), generation, "{case}: the window generation stayed");
+        assert_ne!(usable.state()["workItemsReady"], true, "{case}: the window is still ready");
+        assert_ne!(ui::tickets::test_readiness_generation(&usable.app), pinned, "{case}: the admission was kept");
+        let refused = packaged_list(&mut usable, &scope);
+        assert_eq!(refused["result"]["isError"], true, "{case}: the turn's read is refused: {refused}");
+    }
+}

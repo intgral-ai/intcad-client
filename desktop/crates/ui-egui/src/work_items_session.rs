@@ -354,8 +354,24 @@ impl WindowWork {
         if !same {
             // The window token already separates a fresh window; every later identity change
             // takes a new value, including a change that returns to the same fields.
-            if self.observed.is_some() {
+            if let Some(previous) = &self.observed {
                 self.generation = next_generation();
+                // Field names only: which input of the window's identity moved, never its value.
+                let changed: Vec<&str> = [
+                    ("part tickets", previous.enabled != identity.enabled),
+                    ("project", previous.project != identity.project),
+                    ("copy", previous.copy != identity.copy),
+                    ("account", previous.account != identity.account),
+                    ("agent", previous.agent != identity.agent),
+                ]
+                .into_iter()
+                .filter_map(|(name, moved)| moved.then_some(name))
+                .collect();
+                solidcraft_engine::note!(
+                    "work items: new window generation ({} changed; a session was {})",
+                    changed.join(", "),
+                    if self.active.is_some() { "bound" } else { "not bound" }
+                );
             }
             self.observed = Some(identity);
         }
