@@ -108,7 +108,9 @@ static PRODUCT_AUTHORITY_WRITE: Mutex<()> = Mutex::new(());
 pub struct PruneReport {
     /// Tracked keys this pass dropped from the index.
     pub removed: usize,
-    /// More keys than the pass's limit were ready to go; run another pass.
+    /// Eligible keys are left: more than the pass's limit were ready, or the store refused a
+    /// delete. Run another pass later. A caller must not loop on this without waiting, because
+    /// a key the store never deletes keeps it set.
     pub more: bool,
 }
 
@@ -862,13 +864,17 @@ impl CredentialSession {
         }
         // An operation's own credentials go before the lease proofs nobody reads.
         operations.append(&mut leases);
-        let more = operations.len() > limit;
+        let mut more = operations.len() > limit;
         operations.truncate(limit);
         let mut removed = 0;
         for key in operations {
             if state.store.delete(&key).is_ok() {
                 state.index.remove(&key);
                 removed += 1;
+            } else {
+                // Still eligible and still tracked: the work is not finished, so a sweep
+                // stays scheduled and tries again once the store accepts the delete.
+                more = true;
             }
         }
         if removed > 0 {
@@ -3736,5 +3742,25 @@ mod tests {
         assert_eq!(store.keys().len(), before);
         session.revoke_in_process();
         assert!(CredentialHandoff::initial_lease_proof(&mut session, &grant_id(2), Capability::Mcp, Secret::new("p")).is_err());
+    }
+
+    /// A pass that could not delete an eligible key has not finished the sweep, however few
+    /// keys were eligible: the caller keeps it scheduled, and the pass after the store recovers
+    /// removes the key and reports nothing more.
+    #[test]
+    fn a_sweep_pass_with_a_failed_delete_reports_more_until_the_store_recovers() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 2);
+        let digest = scope_digest("account_one", "installation_one");
+        let stuck = operation_key(&digest, &operation_id(0), "settlement");
+        store.fail_delete(&stuck);
+        let report = session.prune_operation_credentials(PRUNE_BATCH, |_| Some(true)).unwrap();
+        assert_eq!(report, PruneReport { removed: 5, more: true }, "an eligible key was left behind");
+        assert!(tracked_keys(&store).contains(&stuck) && store.value(&stuck).is_some());
+        // Still failing: the same answer, and nothing else to do.
+        assert_eq!(session.prune_operation_credentials(PRUNE_BATCH, |_| Some(true)).unwrap(), PruneReport { removed: 0, more: true });
+        store.allow_delete(&stuck);
+        assert_eq!(session.prune_operation_credentials(PRUNE_BATCH, |_| Some(true)).unwrap(), PruneReport { removed: 1, more: false });
+        assert!(operation_keys(&store).is_empty() && tracked_keys(&store).is_empty());
     }
 }

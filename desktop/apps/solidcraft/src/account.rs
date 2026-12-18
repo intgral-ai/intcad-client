@@ -1554,6 +1554,8 @@ impl RestartVerifier {
                 if report.removed > 0 {
                     solidcraft_engine::note!("account: removed {} stored credentials of finished operations", report.removed);
                 }
+                // Also set after a refused delete. This runs once per background check, so a
+                // key the store never deletes costs one small pass per check, not a loop.
                 pending.store(report.more, Ordering::Release);
             }
             // Not now (a sign-out, or a store that cannot be read); a later check asks again.
@@ -10727,5 +10729,42 @@ mod tests {
         assert_eq!(stored(&unknown), (true, true), "a pending settlement keeps what its retry sends");
         assert_eq!(service.finalize(&scope, &released, BillingResult::FailedNoEffect).unwrap(), OperationStatus::Released);
         assert_eq!(stored(&released), (false, false));
+    }
+
+    /// A sweep pass whose delete the store refused stays scheduled: the next background check
+    /// tries again, and once the store recovers that check removes the credential and the sweep
+    /// stops.
+    #[test]
+    fn a_sweep_whose_delete_failed_is_retried_by_the_next_check_and_then_stops() {
+        let account = LiveAccount::signed_in();
+        let finished = finished_operation(40);
+        {
+            let mut port = account.port.lock().unwrap();
+            let root = port.runtime.identity_root.clone().unwrap().join("ledger");
+            let mut ledger = FileOperationStore::open(&root).unwrap();
+            admit_for_test(&mut port, &finished).unwrap();
+            let row = intcad_entitlement::OperationRecord::held(finished.clone(), AccountId::new(live::ACCOUNT), Capability::Mcp, EntryCategory::GuiBridgeMcp, 1);
+            ledger.save_new(&row).unwrap();
+            ledger.mark_terminal(&finished, OperationStatus::Charged).unwrap();
+            port.runtime.ledger_root = Some(root);
+        }
+        let stored = || {
+            let port = account.port.lock().unwrap();
+            WireCredentials::settlement_credential(&port.runtime.credentials, &finished).is_some()
+        };
+        let pending = || account.port.lock().unwrap().runtime.prune_pending.load(Ordering::Acquire);
+
+        account.product_store.fail_delete.store(true, Ordering::SeqCst);
+        account.background_check(Check::Clean);
+        assert!(signed_in_as_before(&adopt(&account)), "a failed delete is not a sign-in problem");
+        assert!(stored(), "the store refused the delete");
+        assert!(pending(), "the sweep stopped although an eligible credential was left");
+
+        account.product_store.fail_delete.store(false, Ordering::SeqCst);
+        account.background_check(Check::Clean);
+        assert!(signed_in_as_before(&adopt(&account)));
+        assert!(!stored(), "the next check did not retry the delete");
+        assert!(!pending(), "a pass that left nothing ends the sweep");
+        account.port.lock().unwrap().shutdown();
     }
 }
