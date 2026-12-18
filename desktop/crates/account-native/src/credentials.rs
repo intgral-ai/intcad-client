@@ -37,12 +37,38 @@ pub const ACCOUNT_KEYRING_SERVICE: &str = "Intcad account";
 
 const MAX_TRACKED_KEYS: usize = 4096;
 const MAX_KEY_BYTES: usize = 200;
-const MAX_INDEX_BYTES: usize = 64 * 1024;
+// Each chunk is far below the Windows Credential Manager 2560-byte cap even after UTF-16LE
+// expansion. The index is split over `credentials/index/chunk/<n>` entries with a small
+// `credentials/index/head` commit marker written last.
+const MAX_INDEX_CHUNK_BYTES: usize = 900;
+const MAX_INDEX_BYTES: usize = MAX_TRACKED_KEYS * (MAX_KEY_BYTES + 1);
+// A non-final chunk is filled greedily: adding one more key (at most MAX_KEY_BYTES plus one
+// separator) would exceed MAX_INDEX_CHUNK_BYTES, so it holds at least
+// MAX_INDEX_CHUNK_BYTES - MAX_KEY_BYTES = 700 bytes. With a non-empty final chunk and one
+// separator between chunks, the joined content is at least 701*(chunks-1)+1 bytes, which bounds
+// the chunk count at 1175 for the index size cap.
+const MIN_FULL_INDEX_CHUNK_BYTES: usize = MAX_INDEX_CHUNK_BYTES - MAX_KEY_BYTES;
+const MAX_INDEX_CHUNKS: usize = (MAX_INDEX_BYTES - 1) / (MIN_FULL_INDEX_CHUNK_BYTES + 1) + 1;
+// Cleanup scans committed slots and then probes this many consecutive absent slots beyond the
+// last known slot (or beyond slot 0 when the head is unreadable); stale tail chunks are deleted
+// from the highest slot down so they stay contiguous above the committed count.
+const CLEANUP_ABSENT_SLOT_RUN: usize = 16;
+const MAX_LEGACY_INDEX_BYTES: usize = 64 * 1024;
+const INDEX_SEPARATOR: &str = ",";
+const INDEX_HEAD_PREFIX: &str = "intcad-credential-index/1/";
+// One OS credential value on Windows is capped at 2560 bytes, and the values written here are
+// stored there as UTF-16LE passwords, so a secret must fit 1280 UTF-16 units. Other platforms
+// have no such cap and keep the 2400 bytes the identity lifecycle and identity store accept for
+// one token, so a renewed token is refused only where the platform's store cannot hold it.
+const WINDOWS_CREDENTIAL_VALUE_BYTES: usize = 2560;
+const MAX_STORED_SECRET_BYTES: usize = 2400;
 pub(crate) const MAX_ACCOUNT_BYTES: usize = 128;
 const MAX_IDENTIFIER_BYTES: usize = 80;
 const MAX_SESSION_BINDING_BYTES: usize = 128;
 
 const INDEX_KEY: &str = "credentials/index";
+const INDEX_HEAD_KEY: &str = "credentials/index/head";
+const INDEX_CHUNK_PREFIX: &str = "credentials/index/chunk/";
 const ACCOUNT_KEY: &str = "account/id";
 pub(crate) const PRODUCT_SESSION_KEY: &str = "auth/product_session";
 const SESSION_BINDING_KEY: &str = "auth/session_binding";
@@ -115,6 +141,15 @@ pub(crate) fn has_control(value: &str) -> bool {
 
 pub(crate) fn safe_token(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+/// Whether one credential value of the platform's store can hold `value`.
+fn fits_stored_secret(value: &str, windows: bool) -> bool {
+    value.len() <= MAX_STORED_SECRET_BYTES && (!windows || value.encode_utf16().count() * 2 <= WINDOWS_CREDENTIAL_VALUE_BYTES)
+}
+
+fn valid_stored_secret(value: &str) -> bool {
+    !value.is_empty() && !has_control(value) && fits_stored_secret(value, cfg!(windows))
 }
 
 /// A headless store with no secure storage: every write is refused, so no plaintext is kept.
@@ -459,6 +494,12 @@ pub struct CredentialSession {
 struct SessionState {
     store: Box<dyn CredentialStore + Send>,
     index: BTreeSet<String>,
+    /// Stored insertion order of the index; new keys append to the last chunk or a new chunk.
+    index_order: Vec<String>,
+    /// Number of index chunks currently stored under the committed head.
+    index_stored_chunks: usize,
+    /// Exact chunk values read from or written to the store, used to decide which chunks differ.
+    index_stored_text: Vec<String>,
     /// The Intcad product account. `None` until a trusted product exchange has activated a session.
     account: Option<String>,
     installation: Option<String>,
@@ -506,6 +547,9 @@ impl CredentialSession {
             inner: Arc::new(Mutex::new(SessionState {
                 store,
                 index: BTreeSet::new(),
+                index_order: Vec::new(),
+                index_stored_chunks: 0,
+                index_stored_text: Vec::new(),
                 account: None,
                 installation: None,
                 provider_account: None,
@@ -630,7 +674,7 @@ impl CredentialSession {
     /// For a shared keyring, all desktop/CLI writers in other processes must also honor the
     /// per-user `account-keyring.lock`; the credential-store interface has no cross-process CAS.
     pub fn update_product_session(&self, expected_scope: &AuthenticatedHostScope, token: &Secret) -> Result<(), CredentialError> {
-        if token.is_empty() || has_control(token.expose_secret()) {
+        if !valid_stored_secret(token.expose_secret()) {
             return Err(unavailable());
         }
         let generation = self.authority_generation();
@@ -868,7 +912,7 @@ impl CredentialSession {
     /// Persist a completed WorkOS provider login. Old authority (product and provider) is deleted
     /// first; this never activates an Intcad product session and never persists a refresh token.
     pub fn complete_provider_login(&self, provider_account: &str, access_token: &str) -> Result<ProviderLogin, CredentialError> {
-        if !safe_token(provider_account, MAX_ACCOUNT_BYTES) || access_token.is_empty() || has_control(access_token) {
+        if !safe_token(provider_account, MAX_ACCOUNT_BYTES) || !valid_stored_secret(access_token) {
             return Err(unavailable());
         }
         // A sign-out or account switch advances the epoch and sets the barrier before any store
@@ -939,15 +983,11 @@ impl CredentialSession {
         generation: u64,
         current: &dyn Fn() -> bool,
     ) -> Result<StagedLogin, CredentialError> {
-        if !safe_token(&provider.account_id, MAX_ACCOUNT_BYTES)
-            || provider.access_token.is_empty()
-            || has_control(provider.access_token.expose_secret())
-        {
+        if !safe_token(&provider.account_id, MAX_ACCOUNT_BYTES) || !valid_stored_secret(provider.access_token.expose_secret()) {
             return Err(unavailable());
         }
         let account = product.account_id().to_owned();
-        if !safe_token(&account, MAX_ACCOUNT_BYTES) || product.product_session().is_empty() || has_control(product.product_session().expose_secret())
-        {
+        if !safe_token(&account, MAX_ACCOUNT_BYTES) || !valid_stored_secret(product.product_session().expose_secret()) {
             return Err(unavailable());
         }
         if let Some(expires_at) = product.expires_at_unix_seconds() {
@@ -957,6 +997,17 @@ impl CredentialSession {
             }
         }
 
+        let installation = match installation {
+            Some(installation) => {
+                let id = installation.installation_id().to_owned();
+                let credential = installation.into_credential();
+                if !safe_token(&id, MAX_IDENTIFIER_BYTES) || !valid_stored_secret(credential.expose_secret()) {
+                    return Err(unavailable());
+                }
+                Some((id, credential))
+            }
+            None => None,
+        };
         let generation = u128::from(generation);
         // Attempt counters are local to a session. Independent hosts can stage
         // the same account with the same counter, so mint a fresh owner token.
@@ -964,7 +1015,7 @@ impl CredentialSession {
         rustls::crypto::ring::default_provider().secure_random.fill(&mut nonce).map_err(|_| unavailable())?;
         let binding = session_binding_digest(
             &account,
-            installation.as_ref().map_or("", |installation| installation.installation_id()),
+            installation.as_ref().map_or("", |(id, _)| id.as_str()),
             provider.access_token.expose_secret(),
             u128::from_le_bytes(nonce),
         );
@@ -982,9 +1033,7 @@ impl CredentialSession {
             write_binding(&mut state, LOGIN_STAGE_BINDING_KEY, &binding)?;
             write_provider_login(&mut state, &provider.account_id, provider.access_token.expose_secret())?;
             write_product_login(&mut state, &account, product.product_session().expose_secret())?;
-            if let Some(installation) = installation {
-                let id = installation.installation_id().to_owned();
-                let credential = installation.into_credential();
+            if let Some((id, credential)) = installation {
                 // The bootstrap decoder checked this opaque value. Write it under this
                 // transaction's lock; the ordinary handoff rejects all writes while locked.
                 state.store.set(INSTALLATION_CREDENTIAL_KEY, credential.expose_secret()).map_err(|error| store_failure(&mut state, error))?;
@@ -1099,8 +1148,7 @@ impl CredentialSession {
         };
         let product = exchange.exchange(&provider).map_err(product_exchange_error)?;
         let account = product.account_id().to_owned();
-        if !safe_token(&account, MAX_ACCOUNT_BYTES) || product.product_session().is_empty() || has_control(product.product_session().expose_secret())
-        {
+        if !safe_token(&account, MAX_ACCOUNT_BYTES) || !valid_stored_secret(product.product_session().expose_secret()) {
             return Err(unavailable());
         }
         if let Some(expires_at) = product.expires_at_unix_seconds() {
@@ -1335,20 +1383,41 @@ fn clear_product_authority_inner(state: &mut SessionState) -> Result<(), Credent
     if let Err(error) = state.store.set(LOGIN_COMMIT_KEY, LOGIN_COMMIT_REVOKED) {
         return Err(store_failure(state, error));
     }
+    // Wiping must not be blocked by a torn or unreadable index; store delete failures are
+    // collected and retried by a later wipe. One lenient enumeration drives both key collection
+    // and index deletion; never trust the collected values for authority.
+    let cleanup = enumerate_index_for_cleanup(state);
+    let mut failed = false;
     for key in [PRODUCT_SESSION_KEY, SESSION_BINDING_KEY, REFRESH_TOKEN_KEY, INSTALLATION_CREDENTIAL_KEY] {
-        state.store.delete(key).map_err(|_| unavailable())?;
+        delete_for_cleanup(state, key, &mut failed);
     }
     for key in LOGIN_STAGE_KEYS {
-        state.store.delete(key).map_err(|_| unavailable())?;
+        delete_for_cleanup(state, key, &mut failed);
     }
-    let tracked = load_index(state)?;
+    // Keys that can no longer be named stay unreachable: the commit is revoked and the product
+    // session, session binding, account label, installation id and installation credential are
+    // deleted here, so no scope read can resolve a scope digest and a fresh sign-in obtains a
+    // new installation identity.
+    let mut tracked = state.index.clone();
+    tracked.extend(cleanup.named_keys.iter().cloned());
+    let mut credential_failed = false;
     for key in tracked {
-        state.store.delete(&key).map_err(|_| unavailable())?;
+        delete_for_cleanup(state, &key, &mut credential_failed);
     }
-    for key in [INSTALLATION_ID_KEY, ACCOUNT_KEY, INDEX_KEY] {
-        state.store.delete(key).map_err(|_| unavailable())?;
+    failed |= credential_failed;
+    for key in [INSTALLATION_ID_KEY, ACCOUNT_KEY] {
+        delete_for_cleanup(state, key, &mut failed);
+    }
+    // Keep index storage that still names a failed credential, and keep/rewrite a head covering
+    // any surviving chunk, so the next wipe can find and retry both after a restart.
+    delete_index_storage_cleanup(state, &cleanup, credential_failed, &mut failed);
+    if failed {
+        return Err(unavailable());
     }
     state.index.clear();
+    state.index_order.clear();
+    state.index_stored_chunks = 0;
+    state.index_stored_text.clear();
     state.account = None;
     state.installation = None;
     Ok(())
@@ -1362,9 +1431,12 @@ fn clear_authority_inner(state: &mut SessionState) -> Result<(), CredentialError
 }
 
 fn delete_login_credentials(state: &mut SessionState) -> Result<(), CredentialError> {
-    clear_product_authority_inner(state)?;
+    let mut failed = clear_product_authority_inner(state).is_err();
     for key in [PROVIDER_ACCESS_TOKEN_KEY, PROVIDER_ACCOUNT_KEY] {
-        state.store.delete(key).map_err(|_| unavailable())?;
+        delete_for_cleanup(state, key, &mut failed);
+    }
+    if failed {
+        return Err(unavailable());
     }
     state.provider_account = None;
     Ok(())
@@ -1436,33 +1508,141 @@ fn clear_dynamic_prefix(state: &mut SessionState, prefix: &str) -> Result<(), Cr
     Ok(())
 }
 
+fn record_index_key(order: &mut Vec<String>, seen: &mut BTreeSet<String>, key: &str) {
+    if seen.insert(key.to_owned()) {
+        order.push(key.to_owned());
+    }
+}
+
 fn load_index(state: &mut SessionState) -> Result<BTreeSet<String>, CredentialError> {
-    let mut keys = state.index.clone();
-    if let Some(raw) = state.store.get(INDEX_KEY).map_err(|_| unavailable())? {
-        if raw.len() > MAX_INDEX_BYTES {
-            return Err(unavailable());
-        }
-        for line in raw.split('\n').filter(|line| !line.is_empty()) {
-            if !valid_stored_key(line) {
+    let legacy = state.store.get(INDEX_KEY).map_err(|_| unavailable())?;
+    let head = state.store.get(INDEX_HEAD_KEY).map_err(|_| unavailable())?;
+    let mut order = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut stored_chunks = 0usize;
+    let mut stored_text = Vec::new();
+    if let Some(raw) = head {
+        let (count, digest) = parse_index_head(&raw)?;
+        stored_chunks = count;
+        let mut chunks = Vec::with_capacity(count);
+        for index in 0..count {
+            let chunk = state.store.get(&index_chunk_key(index)).map_err(|_| unavailable())?.ok_or_else(unavailable)?;
+            if chunk.is_empty() || chunk.len() > MAX_INDEX_CHUNK_BYTES || has_control(&chunk) || !chunk.is_ascii() {
                 return Err(unavailable());
             }
-            keys.insert(line.to_owned());
+            chunks.push(chunk);
+        }
+        let joined = chunks.join(INDEX_SEPARATOR);
+        if joined.len() > MAX_INDEX_BYTES || hex_sha256(&joined) != digest {
+            return Err(unavailable());
+        }
+        for key in joined.split(INDEX_SEPARATOR) {
+            if !valid_stored_key(key) || !seen.insert(key.to_owned()) {
+                return Err(unavailable());
+            }
+            order.push(key.to_owned());
+        }
+        stored_text = chunks;
+    }
+    if let Some(raw) = legacy {
+        // Legacy values stay capped at MAX_LEGACY_INDEX_BYTES (64 KiB) and may contain duplicates;
+        // they are deduplicated here and rewritten clean in the new form.
+        for key in parse_legacy_index(&raw)? {
+            record_index_key(&mut order, &mut seen, &key);
         }
     }
+    let mut keys = state.index.clone();
+    keys.extend(order.iter().cloned());
     if keys.len() > MAX_TRACKED_KEYS {
         return Err(unavailable());
     }
-    // Keep the loaded keys so the next index write does not silently forget a credential left by
-    // an earlier process.
+    // Keep cached keys so the next index write does not silently forget a credential left by an
+    // earlier process; the stored order is what append-only writes extend.
     state.index = keys.clone();
+    state.index_order = order;
+    state.index_stored_chunks = stored_chunks;
+    state.index_stored_text = stored_text;
     Ok(keys)
 }
 
 fn valid_stored_key(key: &str) -> bool {
     !key.is_empty()
         && key.len() <= MAX_KEY_BYTES
-        && !has_control(key)
+        && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'_' | b'-'))
         && (key.starts_with("scope/") || key.starts_with("auth/") || key.starts_with("install/") || key.starts_with("account/"))
+}
+
+fn index_chunk_key(index: usize) -> String {
+    format!("{INDEX_CHUNK_PREFIX}{index}")
+}
+
+fn parse_index_head(raw: &str) -> Result<(usize, String), CredentialError> {
+    let rest = raw.strip_prefix(INDEX_HEAD_PREFIX).ok_or_else(unavailable)?;
+    let (count, digest) = rest.split_once('/').ok_or_else(unavailable)?;
+    if count.is_empty()
+        || !count.bytes().all(|byte| byte.is_ascii_digit())
+        || (count.len() > 1 && count.starts_with('0'))
+        || digest.len() != 64
+        || !digest.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(unavailable());
+    }
+    let count: usize = count.parse().map_err(|_| unavailable())?;
+    if count == 0 || count > MAX_INDEX_CHUNKS {
+        return Err(unavailable());
+    }
+    Ok((count, digest.to_owned()))
+}
+
+fn parse_legacy_index(raw: &str) -> Result<Vec<String>, CredentialError> {
+    // Legacy reads stay capped at 64 KiB (MAX_LEGACY_INDEX_BYTES).
+    if raw.len() > MAX_LEGACY_INDEX_BYTES {
+        return Err(unavailable());
+    }
+    let mut keys = Vec::new();
+    for line in raw.split('\n').filter(|line| !line.is_empty()) {
+        if !valid_stored_key(line) {
+            return Err(unavailable());
+        }
+        keys.push(line.to_owned());
+    }
+    Ok(keys)
+}
+
+fn hex_sha256(value: &str) -> String {
+    let digest = Sha256::digest(value.as_bytes());
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}
+
+fn split_index_chunks(keys: &[String]) -> Result<Vec<String>, CredentialError> {
+    let mut chunks: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for key in keys {
+        if !valid_stored_key(key) {
+            return Err(unavailable());
+        }
+        let extra = key.len() + usize::from(!current.is_empty());
+        if !current.is_empty() && current.len() + extra > MAX_INDEX_CHUNK_BYTES {
+            chunks.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push_str(INDEX_SEPARATOR);
+        }
+        current.push_str(key);
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    if chunks.len() > MAX_INDEX_CHUNKS {
+        return Err(unavailable());
+    }
+    Ok(chunks)
 }
 
 fn remember_key(state: &mut SessionState, key: &str) -> Result<(), CredentialError> {
@@ -1484,13 +1664,219 @@ fn remember_key(state: &mut SessionState, key: &str) -> Result<(), CredentialErr
 }
 
 fn write_index(state: &mut SessionState) -> Result<(), CredentialError> {
-    let joined = state.index.iter().cloned().collect::<Vec<_>>().join("\n");
-    let result = if joined.is_empty() { state.store.delete(INDEX_KEY) } else { state.store.set(INDEX_KEY, &joined) };
-    result.map_err(|error| store_failure(state, error))
+    let old_order = state.index_order.clone();
+    let mut new_order = Vec::new();
+    let mut seen = BTreeSet::new();
+    for key in &old_order {
+        if state.index.contains(key) && seen.insert(key.clone()) {
+            new_order.push(key.clone());
+        }
+    }
+    for key in &state.index {
+        if seen.insert(key.clone()) {
+            new_order.push(key.clone());
+        }
+    }
+    if new_order.is_empty() {
+        // A live session whose index empties: no head is a valid empty index, so the head goes
+        // first. A chunk that then fails to delete, or a stop between the two, leaves only a stray
+        // chunk a later wipe removes; a head kept over missing chunks would instead make every
+        // later read of this still signed-in session fail.
+        let cleanup = enumerate_index_for_cleanup(state);
+        let mut failed = false;
+        delete_for_cleanup(state, INDEX_HEAD_KEY, &mut failed);
+        if !failed {
+            for slot in cleanup.present_slots.iter().rev() {
+                delete_for_cleanup(state, &index_chunk_key(*slot), &mut failed);
+            }
+            delete_for_cleanup(state, INDEX_KEY, &mut failed);
+        }
+        if failed {
+            return Err(store_failure(state, unavailable()));
+        }
+        state.index_order.clear();
+        state.index_stored_chunks = 0;
+        state.index_stored_text.clear();
+        return Ok(());
+    }
+    let new_chunks = match split_index_chunks(&new_order) {
+        Ok(chunks) => chunks,
+        Err(error) => return Err(store_failure(state, error)),
+    };
+    let joined = new_chunks.join(INDEX_SEPARATOR);
+    if joined.len() > MAX_INDEX_BYTES {
+        return Err(store_failure(state, unavailable()));
+    }
+    let digest = hex_sha256(&joined);
+    let old_count = state.index_stored_chunks;
+    let legacy_present = match state.store.get(INDEX_KEY) {
+        Ok(Some(_)) => true,
+        Ok(None) => false,
+        Err(error) => return Err(store_failure(state, error)),
+    };
+    let old_chunks = if legacy_present || old_count == 0 || state.index_stored_text.len() != old_count {
+        Vec::new()
+    } else {
+        state.index_stored_text.clone()
+    };
+    let mut first_diff = 0usize;
+    while first_diff < old_chunks.len() && first_diff < new_chunks.len() && old_chunks[first_diff] == new_chunks[first_diff] {
+        first_diff += 1;
+    }
+    for (index, chunk) in new_chunks.iter().enumerate().skip(first_diff) {
+        if let Err(error) = state.store.set(&index_chunk_key(index), chunk) {
+            return Err(store_failure(state, error));
+        }
+    }
+    // Delete stale tail chunks from the highest slot down so any stale chunks stay contiguous
+    // above the committed count for the bounded cleanup probe.
+    let mut index = old_count;
+    while index > new_chunks.len() {
+        index -= 1;
+        if let Err(error) = state.store.delete(&index_chunk_key(index)) {
+            return Err(store_failure(state, error));
+        }
+    }
+    let head = format!("{INDEX_HEAD_PREFIX}{}/{}", new_chunks.len(), digest);
+    if let Err(error) = state.store.set(INDEX_HEAD_KEY, &head) {
+        return Err(store_failure(state, error));
+    }
+    if let Err(error) = state.store.delete(INDEX_KEY) {
+        return Err(store_failure(state, error));
+    }
+    state.index_order = new_order;
+    state.index_stored_chunks = new_chunks.len();
+    state.index_stored_text = new_chunks;
+    Ok(())
+}
+
+fn cleanup_keys_from_chunk(raw: &str) -> Vec<String> {
+    if raw.is_empty() || raw.len() > MAX_INDEX_CHUNK_BYTES || has_control(raw) || !raw.is_ascii() {
+        return Vec::new();
+    }
+    raw.split(INDEX_SEPARATOR).filter(|key| valid_stored_key(key)).map(str::to_owned).collect()
+}
+
+fn cleanup_keys_from_legacy(raw: &str) -> Vec<String> {
+    // Legacy reads stay capped at 64 KiB (MAX_LEGACY_INDEX_BYTES); a larger value is unreadable
+    // for naming but is still deleted as the legacy entry.
+    if raw.len() > MAX_LEGACY_INDEX_BYTES {
+        return Vec::new();
+    }
+    raw.split('\n').filter(|line| !line.is_empty() && valid_stored_key(line)).map(str::to_owned).collect()
+}
+
+struct IndexCleanup {
+    present_slots: Vec<usize>,
+    named_keys: BTreeSet<String>,
+    committed: Option<usize>,
+}
+
+/// The single lenient enumeration used for cleanup. It scans committed slots from the head and
+/// then probes `CLEANUP_ABSENT_SLOT_RUN` consecutive absent slots beyond the last known slot
+/// (slot 0 when the head is absent or malformed), always bounded by `MAX_INDEX_CHUNKS`. A head
+/// read error scans the whole bounded slot range so a failed chunk deletion cannot leave a
+/// surviving chunk beyond the absent-slot run unreachable. Gaps inside the committed range are
+/// passed, unreadable slots count as present, and only well-formed chunks and legacy values
+/// contribute key names filtered by `valid_stored_key`.
+fn enumerate_index_for_cleanup(state: &SessionState) -> IndexCleanup {
+    let mut named_keys = BTreeSet::new();
+    if let Ok(Some(raw)) = state.store.get(INDEX_KEY) {
+        named_keys.extend(cleanup_keys_from_legacy(&raw));
+    }
+    let (committed, head_read_error) = match state.store.get(INDEX_HEAD_KEY) {
+        Ok(Some(raw)) => (parse_index_head(&raw).ok().map(|(count, _)| count), false),
+        Ok(None) => (None, false),
+        Err(_) => (None, true),
+    };
+    let last_known = committed.map(|count| count.saturating_sub(1)).unwrap_or(0);
+    let mut present_slots = Vec::new();
+    let mut absent_run = 0usize;
+    for index in 0..MAX_INDEX_CHUNKS {
+        let key = index_chunk_key(index);
+        match state.store.get(&key) {
+            Ok(Some(raw)) => {
+                present_slots.push(index);
+                named_keys.extend(cleanup_keys_from_chunk(&raw));
+                absent_run = 0;
+            }
+            Err(_) => {
+                present_slots.push(index);
+                absent_run = 0;
+            }
+            Ok(None) => {
+                if !head_read_error && index > last_known {
+                    absent_run += 1;
+                    if absent_run >= CLEANUP_ABSENT_SLOT_RUN {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    IndexCleanup { present_slots, named_keys, committed }
+}
+
+/// Delete one entry during a wipe without stopping the pass. Returns true only when the entry
+/// still exists (or cannot be checked); missing entries are already gone.
+fn delete_key_for_cleanup(state: &mut SessionState, key: &str) -> bool {
+    if state.store.delete(key).is_ok() {
+        return false;
+    }
+    !matches!(state.store.get(key), Ok(None))
+}
+
+fn delete_for_cleanup(state: &mut SessionState, key: &str, failed: &mut bool) {
+    if delete_key_for_cleanup(state, key) {
+        *failed = true;
+    }
+}
+
+/// Leave a readable head whose count covers `highest_slot` so a later wipe scans through a
+/// surviving sparse chunk even when the previous head was unreadable or absent. The digest is a
+/// placeholder: strict reads stay fail-closed until the wipe retry completes.
+fn ensure_head_covers_slot(state: &mut SessionState, cleanup: &IndexCleanup, highest_slot: usize, failed: &mut bool) {
+    let needed = highest_slot.saturating_add(1);
+    if cleanup.committed.is_some_and(|count| count >= needed) {
+        return;
+    }
+    let head = format!("{INDEX_HEAD_PREFIX}{needed}/{}", "0".repeat(64));
+    if state.store.set(INDEX_HEAD_KEY, &head).is_err() {
+        *failed = true;
+    }
+}
+
+/// Delete visited chunks from the highest slot down, deleting the head only after every visited
+/// chunk was removed. If a chunk survives, keep or rewrite a head covering the highest surviving
+/// slot so the next wipe can reach it; if `keep_for_retry` is set, preserve the index storage
+/// that names credentials whose deletion failed.
+fn delete_index_storage_cleanup(state: &mut SessionState, cleanup: &IndexCleanup, keep_for_retry: bool, failed: &mut bool) {
+    if keep_for_retry {
+        if let Some(&highest) = cleanup.present_slots.last() {
+            ensure_head_covers_slot(state, cleanup, highest, failed);
+        }
+        return;
+    }
+    let mut surviving_slots = Vec::new();
+    for slot in cleanup.present_slots.iter().rev() {
+        if delete_key_for_cleanup(state, &index_chunk_key(*slot)) {
+            *failed = true;
+            surviving_slots.push(*slot);
+        }
+    }
+    if surviving_slots.is_empty() {
+        delete_for_cleanup(state, INDEX_HEAD_KEY, failed);
+        delete_for_cleanup(state, INDEX_KEY, failed);
+    } else {
+        if let Some(&highest) = surviving_slots.iter().max() {
+            ensure_head_covers_slot(state, cleanup, highest, failed);
+        }
+        delete_for_cleanup(state, INDEX_KEY, failed);
+    }
 }
 
 fn set_secret(state: &mut SessionState, key: &str, secret: &str) -> Result<(), CredentialError> {
-    if state.locked || secret.is_empty() || has_control(secret) {
+    if state.locked || !valid_stored_secret(secret) {
         return Err(unavailable());
     }
     remember_key(state, key)?;
@@ -1757,7 +2143,7 @@ impl CredentialHandoff for CredentialSession {
         if state.locked || state.account.is_none() {
             return Err(handoff_refusal());
         }
-        if !safe_token(installation_id, MAX_IDENTIFIER_BYTES) {
+        if !safe_token(installation_id, MAX_IDENTIFIER_BYTES) || !valid_stored_secret(credential.expose_secret()) {
             return Err(handoff_refusal());
         }
         let persisted = state.store.get(INSTALLATION_ID_KEY).map_err(|_| handoff_refusal())?;
@@ -1799,7 +2185,7 @@ impl CredentialHandoff for CredentialSession {
         if &active_product != expected_product_session {
             return Err(handoff_refusal());
         }
-        if !safe_token(installation_id, MAX_IDENTIFIER_BYTES) {
+        if !safe_token(installation_id, MAX_IDENTIFIER_BYTES) || !valid_stored_secret(credential.expose_secret()) {
             return Err(handoff_refusal());
         }
         if state.installation.is_some() || state.store.get(INSTALLATION_ID_KEY).map_err(|_| handoff_refusal())?.is_some() {
@@ -1832,5 +2218,1060 @@ impl CredentialHandoff for CredentialSession {
             return Err(handoff_refusal());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::http::{CredentialHandoff, Secret};
+
+    const WINDOWS_CREDENTIAL_BYTES: usize = 2560;
+
+    /// Models Windows Credential Manager and a plain keyring: every new value must fit one
+    /// 2560-byte UTF-16LE credential and must not contain a line break.
+    #[derive(Clone, Default)]
+    struct BoundedStore {
+        entries: Arc<Mutex<BTreeMap<String, String>>>,
+        fail_get: Arc<Mutex<BTreeSet<String>>>,
+        fail_delete: Arc<Mutex<BTreeSet<String>>>,
+        get_calls: Arc<Mutex<usize>>,
+        set_calls: Arc<Mutex<usize>>,
+        /// A store with no per-value cap, as on Linux and macOS.
+        unbounded: bool,
+    }
+
+    impl BoundedStore {
+        fn unbounded() -> Self {
+            Self { unbounded: true, ..Self::default() }
+        }
+
+        fn insert_raw(&self, key: &str, value: &str) {
+            self.entries.lock().unwrap().insert(key.to_owned(), value.to_owned());
+        }
+
+        fn reset_counts(&self) {
+            *self.get_calls.lock().unwrap() = 0;
+            *self.set_calls.lock().unwrap() = 0;
+        }
+
+        fn get_call_count(&self) -> usize {
+            *self.get_calls.lock().unwrap()
+        }
+
+        fn set_call_count(&self) -> usize {
+            *self.set_calls.lock().unwrap()
+        }
+
+        fn remove_raw(&self, key: &str) {
+            self.entries.lock().unwrap().remove(key);
+        }
+
+        fn fail_get(&self, key: &str) {
+            self.fail_get.lock().unwrap().insert(key.to_owned());
+        }
+
+        fn fail_delete(&self, key: &str) {
+            self.fail_delete.lock().unwrap().insert(key.to_owned());
+        }
+
+        fn allow_delete(&self, key: &str) {
+            self.fail_delete.lock().unwrap().remove(key);
+        }
+
+        fn keys(&self) -> Vec<String> {
+            self.entries.lock().unwrap().keys().cloned().collect()
+        }
+
+        fn value(&self, key: &str) -> Option<String> {
+            self.entries.lock().unwrap().get(key).cloned()
+        }
+
+        fn index_keys(&self) -> Vec<String> {
+            self.keys().into_iter().filter(|key| key.starts_with("credentials/index")).collect()
+        }
+
+        fn index_snapshot(&self) -> BTreeMap<String, String> {
+            self.entries
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(key, _)| key.starts_with("credentials/index"))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        }
+    }
+
+    fn bounded_value(value: &str) -> bool {
+        !value.contains('\n') && !value.contains('\r') && value.encode_utf16().count() * 2 <= WINDOWS_CREDENTIAL_BYTES
+    }
+
+    impl CredentialStore for BoundedStore {
+        fn get(&self, key: &str) -> Result<Option<String>, CredentialError> {
+            *self.get_calls.lock().map_err(|_| unavailable())? += 1;
+            if self.fail_get.lock().map_err(|_| unavailable())?.contains(key) {
+                return Err(unavailable());
+            }
+            Ok(self.entries.lock().map_err(|_| unavailable())?.get(key).cloned())
+        }
+
+        fn set(&mut self, key: &str, secret: &str) -> Result<(), CredentialError> {
+            *self.set_calls.lock().map_err(|_| unavailable())? += 1;
+            if !self.unbounded && !bounded_value(secret) {
+                return Err(CredentialError { code: CredentialErrorCode::Unavailable, message: "credential exceeds the platform limit".into() });
+            }
+            self.entries.lock().map_err(|_| unavailable())?.insert(key.to_owned(), secret.to_owned());
+            Ok(())
+        }
+
+        fn delete(&mut self, key: &str) -> Result<(), CredentialError> {
+            if self.fail_delete.lock().map_err(|_| unavailable())?.contains(key) {
+                return Err(unavailable());
+            }
+            self.entries.lock().map_err(|_| unavailable())?.remove(key);
+            Ok(())
+        }
+
+        fn persistent(&self) -> bool {
+            true
+        }
+    }
+
+    fn signed_in_session_named(store: BoundedStore, account: &str, installation: &str) -> CredentialSession {
+        let mut session = CredentialSession::new(Box::new(store));
+        let provider = ProviderSession::from_authorized("provider_account_one".to_owned(), Secret::new("provider_access_token_one"));
+        let product = ProductSession::from_trusted_exchange(account, Secret::new("product_session_one"), None);
+        session.persist_verified_login(&provider, &product, 1, &|| true).unwrap();
+        CredentialHandoff::installation_credential(&mut session, installation, Secret::new("installation_credential_one")).unwrap();
+        session
+    }
+
+    fn signed_in_session(store: BoundedStore) -> CredentialSession {
+        signed_in_session_named(store, "account_one", "installation_one")
+    }
+
+    fn grant_id(index: usize) -> GrantId {
+        GrantId::new(format!("grant_billed_{index:04}"))
+    }
+
+    fn operation_id(index: usize) -> OperationId {
+        OperationId::parse(&format!("op_billed_{index:08}")).unwrap()
+    }
+
+    fn add_billed_operation(session: &mut CredentialSession, index: usize) -> Result<(), Refusal> {
+        CredentialHandoff::initial_lease_proof(session, &grant_id(index), Capability::Mcp, Secret::new(format!("lease_proof_{index:04}")))?;
+        CredentialHandoff::execution_session_proof(
+            session,
+            Capability::Mcp,
+            &operation_id(index),
+            Secret::new(format!("execution_proof_{index:04}")),
+        )?;
+        CredentialHandoff::settlement_credential(session, &operation_id(index), Secret::new(format!("settlement_credential_{index:04}")))?;
+        Ok(())
+    }
+
+    fn populated_session(store: BoundedStore, operations: usize) -> CredentialSession {
+        let mut session = signed_in_session(store);
+        for index in 0..operations {
+            add_billed_operation(&mut session, index).unwrap();
+        }
+        session
+    }
+
+    fn legacy_keys() -> Vec<String> {
+        (0..40usize).map(|index| format!("scope/{:064x}/operation/op_legacy_{index:08}/settlement", index + 1)).collect()
+    }
+
+    fn seed_legacy_session(store: &BoundedStore) -> Vec<String> {
+        let keys = legacy_keys();
+        let raw = keys.join("\n");
+        assert!(raw.len() > 0 && raw.encode_utf16().count() * 2 > WINDOWS_CREDENTIAL_BYTES, "legacy fixture must exceed the Windows limit");
+        for key in &keys {
+            store.insert_raw(key, "legacy_secret_value");
+        }
+        store.insert_raw(INDEX_KEY, &raw);
+        store.insert_raw(LOGIN_COMMIT_KEY, &format!("{LOGIN_COMMIT_DONE}/7/account_one"));
+        store.insert_raw(ACCOUNT_KEY, "account_one");
+        store.insert_raw(PRODUCT_SESSION_KEY, "product_session_one");
+        store.insert_raw(SESSION_BINDING_KEY, "binding_legacy_one");
+        store.insert_raw(INSTALLATION_ID_KEY, "installation_one");
+        store.insert_raw(INSTALLATION_CREDENTIAL_KEY, "installation_credential_one");
+        store.insert_raw(PROVIDER_ACCOUNT_KEY, "provider_account_one");
+        store.insert_raw(PROVIDER_ACCESS_TOKEN_KEY, "provider_access_token_one");
+        keys
+    }
+
+    fn assert_no_index_or_credentials(store: &BoundedStore) {
+        for key in store.keys() {
+            assert!(!key.starts_with("credentials/index"), "an index entry remains");
+            assert!(!key.starts_with("scope/"), "a scope credential remains");
+            assert!(!key.starts_with("install/"), "an installation credential remains");
+            assert!(!key.starts_with("auth/"), "an auth credential remains");
+        }
+    }
+
+    fn chunk_keys(store: &BoundedStore) -> Vec<String> {
+        let mut keys: Vec<(usize, String)> = store
+            .keys()
+            .into_iter()
+            .filter_map(|key| {
+                key.strip_prefix(INDEX_CHUNK_PREFIX).and_then(|index| index.parse::<usize>().ok()).map(|index| (index, key))
+            })
+            .collect();
+        keys.sort_by_key(|(index, _)| *index);
+        keys.into_iter().map(|(_, key)| key).collect()
+    }
+
+    fn still_nameable_keys_excluding(store: &BoundedStore, excluded: &[String]) -> BTreeSet<String> {
+        let mut keys = BTreeSet::new();
+        if let Some(raw) = store.value(INDEX_KEY) {
+            for line in raw.split('\n').filter(|line| !line.is_empty()) {
+                if valid_stored_key(line) {
+                    keys.insert(line.to_owned());
+                }
+            }
+        }
+        for key in store.keys().into_iter().filter(|key| key.starts_with(INDEX_CHUNK_PREFIX) && !excluded.contains(key)) {
+            let Some(raw) = store.value(&key) else { continue };
+            if raw.is_empty() || raw.len() > MAX_INDEX_CHUNK_BYTES || has_control(&raw) || !raw.is_ascii() {
+                continue;
+            }
+            for entry in raw.split(INDEX_SEPARATOR) {
+                if valid_stored_key(entry) {
+                    keys.insert(entry.to_owned());
+                }
+            }
+        }
+        keys
+    }
+
+    fn still_nameable_keys(store: &BoundedStore) -> BTreeSet<String> {
+        still_nameable_keys_excluding(store, &[])
+    }
+
+    fn assert_use_fails_closed(store: &BoundedStore) {
+        let before = store.index_snapshot();
+        let mut session = CredentialSession::new(Box::new(store.clone()));
+        let refused =
+            CredentialHandoff::settlement_credential(&mut session, &operation_id(100), Secret::new("settlement_after_torn_index"));
+        assert!(refused.is_err(), "a torn index must refuse credential writes");
+        assert!(store.index_snapshot() == before, "a refused write must not modify the torn index");
+    }
+
+    fn assert_fixed_cleared(store: &BoundedStore) {
+        assert!(store.value(INDEX_KEY).is_none(), "the legacy index value remains");
+        assert!(store.index_keys().is_empty(), "an index entry remains");
+        assert!(store.value(ACCOUNT_KEY).is_none(), "the account label remains");
+        assert!(store.value(INSTALLATION_ID_KEY).is_none(), "the installation label remains");
+        assert!(store.value(INSTALLATION_CREDENTIAL_KEY).is_none(), "the installation credential remains");
+        assert!(store.value(PRODUCT_SESSION_KEY).is_none(), "the product session remains");
+        assert!(store.value(SESSION_BINDING_KEY).is_none(), "the session binding remains");
+        assert!(store.value(PROVIDER_ACCOUNT_KEY).is_none(), "the provider account remains");
+        assert!(store.value(PROVIDER_ACCESS_TOKEN_KEY).is_none(), "the provider token remains");
+        for key in store.keys() {
+            assert!(!key.starts_with("auth/"), "an auth key remains");
+            assert!(!key.starts_with("install/"), "an installation key remains");
+            assert!(!key.starts_with("provider/"), "a provider key remains");
+            assert!(!key.starts_with("account/"), "an account key remains");
+        }
+    }
+
+    fn assert_fresh_sign_in_and_operations_work(store: &BoundedStore) {
+        let mut fresh = signed_in_session_named(store.clone(), "account_fresh", "installation_fresh");
+        assert!(fresh.authenticated_scope().is_some());
+        for index in 0..200 {
+            assert!(add_billed_operation(&mut fresh, index).is_ok(), "fresh operation {index} must persist");
+        }
+        assert!(fresh.authenticated_scope().is_some());
+        for key in store.index_keys() {
+            let value = store.value(&key).unwrap();
+            assert!(bounded_value(&value), "index value must fit the platform limit");
+        }
+    }
+
+    fn run_torn_reset_scenario(tear: impl FnOnce(&BoundedStore, &[String])) {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let chunks = chunk_keys(&store);
+        assert!(chunks.len() > 2, "the fixture must span several chunks plus the head");
+        tear(&store, &chunks);
+        let still_nameable = still_nameable_keys(&store);
+        assert!(!still_nameable.is_empty());
+        assert_use_fails_closed(&store);
+        let mut restarted = CredentialSession::new(Box::new(store.clone()));
+        restarted.sign_out().unwrap();
+        assert_fixed_cleared(&store);
+        for key in &still_nameable {
+            assert!(store.value(key).is_none(), "a still-nameable credential remains after reset");
+        }
+        assert_fresh_sign_in_and_operations_work(&store);
+    }
+
+    #[test]
+    fn two_hundred_billed_operations_fit_bounded_storage_and_keep_the_session_usable() {
+        let store = BoundedStore::default();
+        let mut session = signed_in_session(store.clone());
+        assert!(session.authenticated_scope().is_some());
+        for index in 0..200 {
+            assert!(add_billed_operation(&mut session, index).is_ok(), "operation {index} must persist");
+            assert!(session.authenticated_scope().is_some(), "the session stays usable after operation {index}");
+        }
+        for key in store.index_keys() {
+            let value = store.value(&key).unwrap();
+            assert!(bounded_value(&value), "index value must fit the platform credential limit");
+        }
+        assert!(store.index_keys().len() > 1, "a large index must span several bounded values");
+        let last = operation_id(199);
+        assert!(WireCredentials::settlement_credential(&session, &last).is_some());
+        assert!(WireCredentials::execution_session_proof(&session, &last).is_some());
+        assert!(WireCredentials::initial_lease_proof(&session, &grant_id(199)).is_some());
+    }
+
+    #[test]
+    fn a_large_legacy_index_is_migrated_and_every_named_key_is_removed() {
+        let store = BoundedStore::default();
+        let legacy = seed_legacy_session(&store);
+        let mut session = CredentialSession::new(Box::new(store.clone()));
+        assert!(session.authenticated_scope().is_some());
+        add_billed_operation(&mut session, 0).unwrap();
+
+        assert!(store.value(INDEX_KEY).is_none(), "the legacy single value is rewritten in the new form");
+        let index_keys = store.index_keys();
+        assert!(!index_keys.is_empty(), "the new index must be stored");
+        for key in &index_keys {
+            assert_ne!(key.as_str(), INDEX_KEY);
+            let value = store.value(key).unwrap();
+            assert!(bounded_value(&value), "every new index value must fit the platform limit");
+        }
+        for key in &legacy {
+            assert!(store.value(key).is_some(), "migration must not drop an existing credential");
+        }
+
+        session.sign_out().unwrap();
+        for key in &legacy {
+            assert!(store.value(key).is_none(), "sign-out must remove every legacy-named credential");
+        }
+        assert!(store.index_keys().is_empty(), "sign-out must remove every index entry");
+        assert_no_index_or_credentials(&store);
+
+        // Clear (a new provider login) also removes every key the legacy index named.
+        let clear_store = BoundedStore::default();
+        let legacy = seed_legacy_session(&clear_store);
+        let mut clearing = CredentialSession::new(Box::new(clear_store.clone()));
+        clearing.complete_provider_login("provider_account_two", "provider_access_token_two").unwrap();
+        for key in &legacy {
+            assert!(clear_store.value(key).is_none(), "clear must remove every legacy-named credential");
+        }
+        assert!(clear_store.value(INDEX_KEY).is_none());
+        assert!(clear_store.index_keys().is_empty());
+    }
+
+    #[test]
+    fn a_torn_chunked_write_is_detected_and_fails_closed() {
+        let store = BoundedStore::default();
+        let mut session = populated_session(store.clone(), 40);
+        assert!(session.authenticated_scope().is_some());
+        let chunks = chunk_keys(&store);
+        assert!(chunks.len() > 2, "the fixture must span several chunks plus the head");
+        let replacement = format!("scope/{:064x}/operation/op_tornwrite_0001/proof", 99u8);
+        store.insert_raw(&replacement, "torn_secret_value");
+        store.insert_raw(&chunks[0], &replacement);
+        let still_nameable = still_nameable_keys(&store);
+
+        let refused =
+            CredentialHandoff::settlement_credential(&mut session, &operation_id(100), Secret::new("settlement_after_torn_write"));
+        assert!(refused.is_err(), "a torn index must refuse new credential writes");
+
+        let fresh = CredentialSession::new(Box::new(store.clone()));
+        fresh.sign_out().unwrap();
+        assert!(!fresh.logout_pending().unwrap(), "the completed sign-out removes its tombstone");
+        assert!(fresh.authenticated_scope().is_none(), "no authority may be restored from a reset store");
+        assert_fixed_cleared(&store);
+        for key in &still_nameable {
+            assert!(store.value(key).is_none(), "a still-nameable credential remains after sign-out");
+        }
+    }
+
+    #[test]
+    fn sign_out_account_change_and_clear_leave_no_index_entry_or_indexed_credential() {
+        let sign_out_store = BoundedStore::default();
+        let sign_out_session = populated_session(sign_out_store.clone(), 40);
+        sign_out_session.sign_out().unwrap();
+        assert_no_index_or_credentials(&sign_out_store);
+        assert!(sign_out_store.index_keys().is_empty());
+
+        let switch_store = BoundedStore::default();
+        let switch_session = populated_session(switch_store.clone(), 40);
+        switch_session.switch_account("account_two").unwrap();
+        assert_no_index_or_credentials(&switch_store);
+        assert!(switch_store.index_keys().is_empty());
+        assert!(switch_store.value(ACCOUNT_KEY).as_deref() == Some("account_two"));
+
+        let clear_store = BoundedStore::default();
+        let mut clear_session = populated_session(clear_store.clone(), 40);
+        clear_session.complete_provider_login("provider_account_two", "provider_access_token_two").unwrap();
+        assert_no_index_or_credentials(&clear_store);
+        assert!(clear_store.index_keys().is_empty());
+        assert!(clear_store.value(PROVIDER_ACCOUNT_KEY).as_deref() == Some("provider_account_two"));
+    }
+
+    #[test]
+    fn torn_index_at_each_write_point_resets_and_allows_fresh_sign_in() {
+        run_torn_reset_scenario(|store, chunks| {
+            let head = store.value(INDEX_HEAD_KEY).unwrap();
+            let replacement = format!("scope/{:064x}/operation/op_torn_chunk_0001/proof", 99u8);
+            store.insert_raw(&replacement, "torn_secret_value");
+            store.insert_raw(&chunks[0], &replacement);
+            assert!(store.value(INDEX_HEAD_KEY).as_deref() == Some(head.as_str()), "the head must stay old");
+        });
+        run_torn_reset_scenario(|store, chunks| {
+            store.remove_raw(chunks.last().unwrap());
+        });
+        run_torn_reset_scenario(|store, chunks| {
+            let head = format!("{INDEX_HEAD_PREFIX}{}/{}", chunks.len() + 1, "0".repeat(64));
+            store.insert_raw(INDEX_HEAD_KEY, &head);
+        });
+        run_torn_reset_scenario(|store, _chunks| {
+            let head = store.value(INDEX_HEAD_KEY).unwrap();
+            let (prefix, digest) = head.rsplit_once('/').unwrap();
+            let bad = if digest == "0".repeat(64) { "1".repeat(64) } else { "0".repeat(64) };
+            store.insert_raw(INDEX_HEAD_KEY, &format!("{prefix}/{bad}"));
+        });
+        run_torn_reset_scenario(|store, _chunks| {
+            store.insert_raw(INDEX_HEAD_KEY, "not-a-valid-index-head");
+        });
+    }
+
+    #[test]
+    fn a_legacy_value_plus_torn_new_index_resets_and_allows_fresh_sign_in() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let legacy = vec![
+            format!("scope/{:064x}/operation/op_legacy_extra_0001/proof", 201u8),
+            format!("scope/{:064x}/operation/op_legacy_extra_0002/settlement", 202u8),
+        ];
+        for key in &legacy {
+            store.insert_raw(key, "legacy_secret_value");
+        }
+        store.insert_raw(INDEX_KEY, &legacy.join("\n"));
+        let chunks = chunk_keys(&store);
+        store.remove_raw(chunks.last().unwrap());
+        let still_nameable = still_nameable_keys(&store);
+        for key in &legacy {
+            assert!(still_nameable.contains(key));
+        }
+        assert_use_fails_closed(&store);
+
+        let mut restarted = CredentialSession::new(Box::new(store.clone()));
+        restarted.sign_out().unwrap();
+        assert_fixed_cleared(&store);
+        for key in &still_nameable {
+            assert!(store.value(key).is_none(), "a still-nameable credential remains after reset");
+        }
+        assert_fresh_sign_in_and_operations_work(&store);
+    }
+
+    #[test]
+    fn clear_account_change_and_fresh_sign_in_reset_a_torn_index() {
+        let tear = |store: &BoundedStore| {
+            let head = store.value(INDEX_HEAD_KEY).unwrap();
+            let (prefix, digest) = head.rsplit_once('/').unwrap();
+            let bad = if digest == "0".repeat(64) { "1".repeat(64) } else { "0".repeat(64) };
+            store.insert_raw(INDEX_HEAD_KEY, &format!("{prefix}/{bad}"));
+        };
+
+        let clear_store = BoundedStore::default();
+        let session = populated_session(clear_store.clone(), 40);
+        drop(session);
+        tear(&clear_store);
+        let still_nameable = still_nameable_keys(&clear_store);
+        let mut clearing = CredentialSession::new(Box::new(clear_store.clone()));
+        clearing.complete_provider_login("provider_account_two", "provider_access_token_two").unwrap();
+        assert_old_authority_cleared(&clear_store);
+        for key in &still_nameable {
+            assert!(clear_store.value(key).is_none(), "a still-nameable credential remains after clear");
+        }
+        assert!(clear_store.value(PROVIDER_ACCOUNT_KEY).as_deref() == Some("provider_account_two"));
+
+        let switch_store = BoundedStore::default();
+        let session = populated_session(switch_store.clone(), 40);
+        drop(session);
+        tear(&switch_store);
+        let still_nameable = still_nameable_keys(&switch_store);
+        let mut switching = CredentialSession::new(Box::new(switch_store.clone()));
+        switching.switch_account("account_two").unwrap();
+        assert_old_authority_cleared(&switch_store);
+        for key in &still_nameable {
+            assert!(switch_store.value(key).is_none(), "a still-nameable credential remains after account change");
+        }
+        assert!(switch_store.value(ACCOUNT_KEY).as_deref() == Some("account_two"));
+
+        let sign_in_store = BoundedStore::default();
+        let session = populated_session(sign_in_store.clone(), 40);
+        drop(session);
+        tear(&sign_in_store);
+        let still_nameable = still_nameable_keys(&sign_in_store);
+        let mut fresh = signed_in_session_named(sign_in_store.clone(), "account_fresh", "installation_fresh");
+        assert!(fresh.authenticated_scope().is_some());
+        assert_fixed_cleared_allow_new_login(&sign_in_store);
+        for key in still_nameable.iter().filter(|key| key.starts_with("scope/")) {
+            assert!(sign_in_store.value(key).is_none(), "a still-nameable scope credential remains after fresh sign-in");
+        }
+        for index in 0..200 {
+            assert!(add_billed_operation(&mut fresh, index).is_ok(), "fresh operation {index} must persist");
+        }
+        assert!(fresh.authenticated_scope().is_some());
+    }
+
+    fn assert_old_authority_cleared(store: &BoundedStore) {
+        assert!(store.value(INDEX_KEY).is_none(), "the legacy index value remains");
+        assert!(store.index_keys().is_empty(), "an index entry remains");
+        assert!(store.value(INSTALLATION_ID_KEY).is_none(), "the installation label remains");
+        assert!(store.value(INSTALLATION_CREDENTIAL_KEY).is_none(), "the installation credential remains");
+        assert!(store.value(PRODUCT_SESSION_KEY).is_none(), "the product session remains");
+        assert!(store.value(SESSION_BINDING_KEY).is_none(), "the session binding remains");
+        for key in store.keys() {
+            assert!(!key.starts_with("auth/"), "an auth key remains");
+            assert!(!key.starts_with("install/"), "an installation key remains");
+        }
+    }
+
+    fn assert_fixed_cleared_allow_new_login(store: &BoundedStore) {
+        assert!(store.value(INDEX_KEY).is_none(), "the legacy index value remains");
+        assert!(store.value(PROVIDER_ACCOUNT_KEY).as_deref() == Some("provider_account_one"));
+        assert!(store.value(ACCOUNT_KEY).as_deref() == Some("account_fresh"));
+        assert!(store.value(INSTALLATION_ID_KEY).as_deref() == Some("installation_fresh"));
+        assert!(store.index_keys().iter().all(|key| key.starts_with(INDEX_CHUNK_PREFIX) || key == INDEX_HEAD_KEY));
+    }
+
+    #[test]
+    fn every_non_index_written_value_is_bounded_and_single_line() {
+        // The largest ASCII secret one Windows credential value holds; the model store applies the
+        // Windows cap on every platform.
+        const CHECK_MAX_SECRET: usize = WINDOWS_CREDENTIAL_BYTES / 2;
+        assert!(MAX_ACCOUNT_BYTES * 2 < WINDOWS_CREDENTIAL_BYTES);
+        assert!(MAX_IDENTIFIER_BYTES * 2 < WINDOWS_CREDENTIAL_BYTES);
+        assert!(MAX_SESSION_BINDING_BYTES * 2 < WINDOWS_CREDENTIAL_BYTES);
+        assert!(MAX_INDEX_CHUNK_BYTES * 2 < WINDOWS_CREDENTIAL_BYTES);
+        assert!(CHECK_MAX_SECRET * 2 <= WINDOWS_CREDENTIAL_BYTES);
+        let commit_max = LOGIN_COMMIT_DONE.len() + 1 + 39 + 1 + MAX_ACCOUNT_BYTES;
+        assert!(commit_max * 2 < WINDOWS_CREDENTIAL_BYTES);
+        let max_for = |key: &str| -> Option<usize> {
+            match key {
+                ACCOUNT_KEY | PROVIDER_ACCOUNT_KEY | LOGIN_STAGE_ACCOUNT_KEY | LOGIN_STAGE_PROVIDER_ACCOUNT_KEY => Some(MAX_ACCOUNT_BYTES),
+                INSTALLATION_ID_KEY => Some(MAX_IDENTIFIER_BYTES),
+                SESSION_BINDING_KEY | LOGIN_STAGE_BINDING_KEY => Some(MAX_SESSION_BINDING_BYTES),
+                LOGOUT_KEY => Some("sign_out/".len() + 32),
+                LOGIN_COMMIT_KEY => Some(commit_max),
+                INSTALLATION_CREDENTIAL_KEY | PRODUCT_SESSION_KEY | PROVIDER_ACCESS_TOKEN_KEY | REFRESH_TOKEN_KEY | LOGIN_STAGE_PRODUCT_KEY
+                | LOGIN_STAGE_PROVIDER_TOKEN_KEY => Some(CHECK_MAX_SECRET),
+                _ if key.starts_with("scope/") => Some(CHECK_MAX_SECRET),
+                _ => None,
+            }
+        };
+        let check_values = |store: &BoundedStore| {
+            let mut saw_non_index = false;
+            for key in store.keys() {
+                if key.starts_with("credentials/index") {
+                    continue;
+                }
+                saw_non_index = true;
+                let value = store.value(&key).unwrap();
+                assert!(bounded_value(&value), "a non-index value must be single-line and fit the platform limit");
+                let max = max_for(&key).unwrap_or_else(|| panic!("unknown non-index key bound for {key}"));
+                assert!(value.len() <= max, "a non-index value exceeds its known bound");
+                assert!(max * 2 <= WINDOWS_CREDENTIAL_BYTES);
+            }
+            assert!(saw_non_index);
+        };
+
+        let provider_account = "p".repeat(MAX_ACCOUNT_BYTES);
+        let account = "a".repeat(MAX_ACCOUNT_BYTES);
+        let installation = "i".repeat(MAX_IDENTIFIER_BYTES);
+        let secret_value = "s".repeat(CHECK_MAX_SECRET);
+        let provider = ProviderSession::from_authorized(provider_account, Secret::new(secret_value.clone()));
+        let product = ProductSession::from_trusted_exchange(account, Secret::new(secret_value.clone()), None);
+
+        let store = BoundedStore::default();
+        let mut session = CredentialSession::new(Box::new(store.clone()));
+        session.persist_verified_login(&provider, &product, 1, &|| true).unwrap();
+        CredentialHandoff::installation_credential(&mut session, &installation, Secret::new(secret_value.clone())).unwrap();
+        let grant = GrantId::new("g".repeat(MAX_IDENTIFIER_BYTES));
+        let operation = OperationId::parse(&format!("op_{}", "o".repeat(64))).unwrap();
+        CredentialHandoff::initial_lease_proof(&mut session, &grant, Capability::Mcp, Secret::new(secret_value.clone())).unwrap();
+        CredentialHandoff::execution_session_proof(&mut session, Capability::Mcp, &operation, Secret::new(secret_value.clone())).unwrap();
+        CredentialHandoff::settlement_credential(&mut session, &operation, Secret::new(secret_value.clone())).unwrap();
+        check_values(&store);
+
+        let stage_store = BoundedStore::default();
+        let mut staging = CredentialSession::new(Box::new(stage_store.clone()));
+        let staged = staging.stage_verified_login_with_installation(&provider, &product, None, 7, &|| true).unwrap();
+        check_values(&stage_store);
+        staging.abort_staged_login(staged).unwrap();
+
+        // One byte past what this platform's store can hold is refused before any write.
+        let platform_max = if cfg!(windows) { CHECK_MAX_SECRET } else { 2400 };
+        let too_long = "x".repeat(platform_max + 1);
+        let mut oversized = CredentialSession::new(Box::new(BoundedStore::default()));
+        assert!(oversized.complete_provider_login("provider_account_one", &too_long).is_err());
+        let mut sign_in = CredentialSession::new(Box::new(BoundedStore::default()));
+        let long_provider = ProviderSession::from_authorized("provider_account_one".to_owned(), Secret::new(too_long.clone()));
+        assert!(sign_in.persist_verified_login(&long_provider, &product, 1, &|| true).is_err());
+        let mut sign_in = CredentialSession::new(Box::new(BoundedStore::default()));
+        let long_product = ProductSession::from_trusted_exchange("account_one", Secret::new(too_long.clone()), None);
+        assert!(sign_in.persist_verified_login(&provider, &long_product, 1, &|| true).is_err());
+        let scope = session.authenticated_scope().unwrap();
+        assert!(session.update_product_session(&scope, &Secret::new(too_long.clone())).is_err());
+        assert!(CredentialHandoff::initial_lease_proof(&mut session, &GrantId::new("grant_oversized"), Capability::Mcp, Secret::new(too_long.clone())).is_err());
+        assert!(CredentialHandoff::execution_session_proof(&mut session, Capability::Mcp, &operation_id(101), Secret::new(too_long.clone())).is_err());
+        assert!(CredentialHandoff::settlement_credential(&mut session, &operation_id(101), Secret::new(too_long.clone())).is_err());
+        let before = store.index_snapshot();
+        assert!(CredentialHandoff::installation_credential(&mut session, "installation_oversized", Secret::new(too_long)).is_err());
+        assert!(store.index_snapshot() == before, "an oversized value must be refused before touching the index");
+        assert!(session.authenticated_scope().is_some());
+    }
+
+    #[test]
+    fn a_chunk_that_survives_emptying_a_live_index_does_not_break_the_signed_in_session() {
+        let store = BoundedStore::default();
+        let mut session = signed_in_session(store.clone());
+        add_billed_operation(&mut session, 1).unwrap();
+        assert!(store.value(INDEX_HEAD_KEY).is_some());
+        let chunk = index_chunk_key(0);
+        store.fail_delete(&chunk);
+        {
+            let mut state = session.inner.lock().unwrap();
+            let tracked: Vec<String> = load_index(&mut state).unwrap().into_iter().collect();
+            for key in tracked {
+                state.store.delete(&key).unwrap();
+                state.index.remove(&key);
+            }
+            assert!(write_index(&mut state).is_err(), "the failed chunk delete is reported");
+        }
+        assert!(store.value(INDEX_HEAD_KEY).is_none(), "no head is left over the emptied index");
+        // After a restart on a healthy store the index reads as empty and takes new keys.
+        store.allow_delete(&chunk);
+        let mut restarted = CredentialSession::new(Box::new(store.clone()));
+        {
+            let mut state = restarted.inner.lock().unwrap();
+            assert!(load_index(&mut state).unwrap().is_empty());
+        }
+        let _ = &mut restarted;
+    }
+
+    #[test]
+    fn a_stored_secret_is_bounded_by_what_the_platform_can_hold() {
+        // Windows: one credential value holds 2560 bytes and a password is stored as UTF-16LE.
+        assert!(fits_stored_secret(&"x".repeat(1280), true));
+        assert!(!fits_stored_secret(&"x".repeat(1281), true));
+        // The 2400-byte bound of the identity lifecycle holds on every platform.
+        assert!(fits_stored_secret(&"é".repeat(1200), true) && !fits_stored_secret(&"é".repeat(1201), true));
+        assert!(fits_stored_secret(&"😀".repeat(600), true) && !fits_stored_secret(&"😀".repeat(601), true));
+        // Everything the Windows rule admits fits the model of the Windows store.
+        assert!(bounded_value(&"x".repeat(1280)) && !bounded_value(&"x".repeat(1281)));
+        // Elsewhere: the size the identity lifecycle and identity store accept for one token.
+        assert!(fits_stored_secret(&"x".repeat(2400), false));
+        assert!(!fits_stored_secret(&"x".repeat(2401), false));
+    }
+
+    /// A renewed access token is accepted by the identity lifecycle up to 2400 bytes. Publishing
+    /// it as the product session must not refuse a size the platform's store can hold, or every
+    /// later billed operation fails after a successful renewal.
+    #[test]
+    fn a_renewed_token_that_fits_the_platform_is_published_as_the_product_session() {
+        // 1201 and 1280 ASCII bytes fit one Windows credential value, so they fit everywhere.
+        for bytes in [1201, 1280] {
+            let mut session = signed_in_session(BoundedStore::default());
+            let scope = session.authenticated_scope().unwrap();
+            let renewed = "t".repeat(bytes);
+            session.update_product_session(&scope, &Secret::new(renewed.clone())).unwrap();
+            assert_eq!(WireCredentials::product_session(&session).map(|token| token.expose_secret().to_owned()), Some(renewed));
+            add_billed_operation(&mut session, 1).unwrap();
+        }
+        // Without the Windows cap, the whole renewal range is published.
+        if !cfg!(windows) {
+            let mut session = signed_in_session(BoundedStore::unbounded());
+            let scope = session.authenticated_scope().unwrap();
+            let renewed = "t".repeat(2400);
+            session.update_product_session(&scope, &Secret::new(renewed.clone())).unwrap();
+            assert_eq!(WireCredentials::product_session(&session).map(|token| token.expose_secret().to_owned()), Some(renewed));
+            add_billed_operation(&mut session, 1).unwrap();
+            assert!(session.update_product_session(&scope, &Secret::new("t".repeat(2401))).is_err());
+        }
+    }
+
+    #[test]
+    fn middle_unreadable_chunk_still_deletes_later_chunks_and_credentials() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let chunks = chunk_keys(&store);
+        assert!(chunks.len() > 3);
+        let unreadable = chunks[chunks.len() / 2].clone();
+        let readable_named = still_nameable_keys_excluding(&store, std::slice::from_ref(&unreadable));
+        store.fail_get(&unreadable);
+
+        let mut restarted = CredentialSession::new(Box::new(store.clone()));
+        restarted.sign_out().unwrap();
+        assert_fixed_cleared(&store);
+        assert!(store.index_keys().is_empty(), "every index entry must be removed");
+        assert!(store.value(&unreadable).is_none(), "the unreadable chunk must be deleted");
+        for key in &readable_named {
+            assert!(store.value(key).is_none(), "a credential named by a later readable chunk remains");
+        }
+    }
+
+    #[test]
+    fn unreadable_head_with_gap_deletes_all_chunks_and_credentials() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let chunks = chunk_keys(&store);
+        assert!(chunks.len() > 3);
+        for key in chunks.iter().skip(4) {
+            store.remove_raw(key);
+        }
+        store.remove_raw(&chunks[1]);
+        let remaining = chunk_keys(&store);
+        assert!(remaining.len() == 3, "chunk 0, 2 and 3 must remain");
+        let named = still_nameable_keys(&store);
+        assert!(!named.is_empty());
+        store.fail_get(INDEX_HEAD_KEY);
+
+        let mut restarted = CredentialSession::new(Box::new(store.clone()));
+        restarted.sign_out().unwrap();
+        assert_fixed_cleared(&store);
+        assert!(store.index_keys().is_empty(), "all chunks and the head must be removed");
+        for key in &remaining {
+            assert!(store.value(key).is_none());
+        }
+        for key in &named {
+            assert!(store.value(key).is_none(), "a credential named after a gap remains");
+        }
+    }
+
+    #[test]
+    fn delete_error_continues_wipe_and_retry_finishes_clean() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let named = still_nameable_keys(&store);
+        let failed_key = named.iter().find(|key| key.starts_with("scope/")).cloned().unwrap();
+        store.fail_delete(&failed_key);
+
+        let mut first = CredentialSession::new(Box::new(store.clone()));
+        assert!(first.sign_out().is_err(), "the wipe must report the failed removal");
+        assert!(store.value(&failed_key).is_some(), "the failed credential remains");
+        for key in &named {
+            if key != &failed_key {
+                assert!(store.value(key).is_none(), "the rest of the credentials must still be removed");
+            }
+        }
+
+        store.allow_delete(&failed_key);
+        let mut second = CredentialSession::new(Box::new(store.clone()));
+        second.sign_out().unwrap();
+        assert_fixed_cleared(&store);
+        assert!(store.value(&failed_key).is_none(), "the retry must remove the failed credential");
+        assert!(store.index_keys().is_empty(), "the retry must remove every index entry");
+        for key in &named {
+            assert!(store.value(key).is_none());
+        }
+    }
+
+    #[test]
+    fn lenient_cleanup_rejects_keys_outside_the_credential_index_namespace() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let chunks = chunk_keys(&store);
+        let last = chunks.last().unwrap().clone();
+        let raw = store.value(&last).unwrap();
+        let valid_key = raw.split(INDEX_SEPARATOR).next().unwrap().to_owned();
+        let planted = format!("{valid_key},identity/session/1/access,mastra/plugin/key,auth/../escape,scope/{:064x}/operation/op_ok_00000001/proof", 77u8);
+        store.insert_raw(&last, &planted);
+        store.insert_raw("identity/session/1/access", "identity_value");
+        store.insert_raw("mastra/plugin/key", "mastra_value");
+        store.insert_raw("auth/../escape", "escape_value");
+        let legacy_valid = format!("scope/{:064x}/operation/op_legacy_ns_0001/proof", 88u8);
+        store.insert_raw(&legacy_valid, "legacy_ns_value");
+        store.insert_raw(INDEX_KEY, &format!("{legacy_valid}\nidentity/session/1/access\nmastra/plugin/key\nauth/../escape"));
+        let new_valid = format!("scope/{:064x}/operation/op_ok_00000001/proof", 77u8);
+        store.insert_raw(&new_valid, "valid_chunk_value");
+
+        let mut restarted = CredentialSession::new(Box::new(store.clone()));
+        restarted.sign_out().unwrap();
+        assert!(store.value(&valid_key).is_none(), "a valid key in the chunk must be removed");
+        assert!(store.value(&new_valid).is_none(), "a valid key in the chunk must be removed");
+        assert!(store.value(&legacy_valid).is_none(), "a valid key in the legacy value must be removed");
+        assert!(store.value("identity/session/1/access").is_some(), "an identity key must not be deleted");
+        assert!(store.value("mastra/plugin/key").is_some(), "a mastra key must not be deleted");
+        assert!(store.value("auth/../escape").is_some(), "a key outside the alphabet must not be deleted");
+        assert!(store.index_keys().is_empty());
+    }
+
+    #[test]
+    fn adding_keys_appends_to_the_last_chunk_with_constant_store_writes() {
+        let store = BoundedStore::default();
+        let mut session = signed_in_session(store.clone());
+        for index in 0..99 {
+            add_billed_operation(&mut session, index).unwrap();
+        }
+        CredentialHandoff::initial_lease_proof(&mut session, &grant_id(99), Capability::Mcp, Secret::new("lease_proof_0099")).unwrap();
+        for (label, call) in [
+            ("execution proof 99", 0usize),
+            ("settlement 99", 1),
+            ("lease proof 100", 2),
+            ("execution proof 100", 3),
+        ] {
+            store.reset_counts();
+            match call {
+                0 => CredentialHandoff::execution_session_proof(
+                    &mut session,
+                    Capability::Mcp,
+                    &operation_id(99),
+                    Secret::new("execution_proof_0099"),
+                )
+                .unwrap(),
+                1 => CredentialHandoff::settlement_credential(&mut session, &operation_id(99), Secret::new("settlement_credential_0099")).unwrap(),
+                2 => CredentialHandoff::initial_lease_proof(&mut session, &grant_id(100), Capability::Mcp, Secret::new("lease_proof_0100")).unwrap(),
+                _ => CredentialHandoff::execution_session_proof(
+                    &mut session,
+                    Capability::Mcp,
+                    &operation_id(100),
+                    Secret::new("execution_proof_0100"),
+                )
+                .unwrap(),
+            }
+            assert!(store.set_call_count() <= 3, "{label} must write a constant number of entries");
+        }
+        let fresh = CredentialSession::new(Box::new(store.clone()));
+        let mut state = fresh.inner.lock().unwrap();
+        let keys = load_index(&mut state).unwrap();
+        assert!(keys.len() == 303, "all appended keys must be readable");
+        let digest = scope_digest("account_one", "installation_one");
+        assert!(keys.contains(&operation_key(&digest, &operation_id(100), "proof")));
+        assert!(keys.contains(&operation_key(&digest, &operation_id(99), "settlement")));
+    }
+
+    #[test]
+    fn wiping_ten_chunks_probes_only_a_bounded_run_beyond_the_committed_count() {
+        let store = BoundedStore::default();
+        let mut session = signed_in_session(store.clone());
+        let mut index = 0;
+        while chunk_keys(&store).len() < 10 {
+            add_billed_operation(&mut session, index).unwrap();
+            index += 1;
+        }
+        assert!(chunk_keys(&store).len() == 10, "the fixture must have exactly ten chunks");
+        let named = still_nameable_keys(&store);
+        drop(session);
+        store.reset_counts();
+        let mut wipe = CredentialSession::new(Box::new(store.clone()));
+        wipe.sign_out().unwrap();
+        let gets = store.get_call_count();
+        assert!(gets <= 40, "a ten-chunk wipe must not probe thousands of slots (made {gets} gets)");
+        assert_fixed_cleared(&store);
+        assert!(store.index_keys().is_empty());
+        for key in &named {
+            assert!(store.value(key).is_none(), "a named credential remains after wipe");
+        }
+    }
+
+    #[test]
+    fn sorted_chunk_layout_is_read_and_continues_append_only() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let sorted: Vec<String> = still_nameable_keys(&store).into_iter().collect();
+        let chunks = split_index_chunks(&sorted).unwrap();
+        assert!(chunks.len() > 2);
+        for key in store.index_keys() {
+            store.remove_raw(&key);
+        }
+        let joined = chunks.join(INDEX_SEPARATOR);
+        let head = format!("{INDEX_HEAD_PREFIX}{}/{}", chunks.len(), hex_sha256(&joined));
+        for (index, chunk) in chunks.iter().enumerate() {
+            store.insert_raw(&index_chunk_key(index), chunk);
+        }
+        store.insert_raw(INDEX_HEAD_KEY, &head);
+        let first_chunk = store.value(&index_chunk_key(0)).unwrap();
+
+        let reader = CredentialSession::new(Box::new(store.clone()));
+        let mut state = reader.inner.lock().unwrap();
+        let loaded = load_index(&mut state).unwrap();
+        assert!(loaded.len() == sorted.len(), "the sorted layout must read all keys");
+        for key in &sorted {
+            assert!(loaded.contains(key));
+        }
+        drop(state);
+
+        let mut session = CredentialSession::new(Box::new(store.clone()));
+        assert!(session.authenticated_scope().is_some());
+        store.reset_counts();
+        CredentialHandoff::initial_lease_proof(&mut session, &grant_id(40), Capability::Mcp, Secret::new("lease_proof_0040")).unwrap();
+        assert!(store.set_call_count() <= 3, "the first appended key must write a constant number of entries");
+        assert!(store.value(&index_chunk_key(0)).as_deref() == Some(first_chunk.as_str()), "the first chunk must not be rewritten");
+        store.reset_counts();
+        CredentialHandoff::execution_session_proof(&mut session, Capability::Mcp, &operation_id(40), Secret::new("execution_proof_0040"))
+            .unwrap();
+        assert!(store.set_call_count() <= 3, "the second appended key must write a constant number of entries");
+        store.reset_counts();
+        CredentialHandoff::settlement_credential(&mut session, &operation_id(40), Secret::new("settlement_credential_0040")).unwrap();
+        assert!(store.set_call_count() <= 3, "the third appended key must write a constant number of entries");
+        assert!(store.value(&index_chunk_key(0)).as_deref() == Some(first_chunk.as_str()));
+
+        let reader = CredentialSession::new(Box::new(store.clone()));
+        let mut state = reader.inner.lock().unwrap();
+        let loaded = load_index(&mut state).unwrap();
+        let digest = scope_digest("account_one", "installation_one");
+        let new_keys = [
+            lease_key(&digest, &grant_id(40)),
+            operation_key(&digest, &operation_id(40), "proof"),
+            operation_key(&digest, &operation_id(40), "settlement"),
+        ];
+        for key in &new_keys {
+            assert!(loaded.contains(key), "the appended key must be readable");
+        }
+        drop(state);
+        let mut stored_order = Vec::new();
+        for chunk in chunk_keys(&store) {
+            let raw = store.value(&chunk).unwrap();
+            for key in raw.split(INDEX_SEPARATOR) {
+                stored_order.push(key.to_owned());
+            }
+        }
+        assert!(stored_order.starts_with(&sorted), "old sorted keys must stay in their stored order");
+        assert!(stored_order.ends_with(&new_keys), "new keys must be appended after the old layout");
+    }
+
+    fn highest_chunk_slot(store: &BoundedStore) -> (usize, String) {
+        let chunks = chunk_keys(store);
+        let key = chunks.last().unwrap().clone();
+        let slot = key.strip_prefix(INDEX_CHUNK_PREFIX).unwrap().parse::<usize>().unwrap();
+        (slot, key)
+    }
+
+    #[test]
+    fn failed_highest_chunk_delete_keeps_a_covering_head_for_retry() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 80);
+        drop(session);
+        let (slot, highest) = highest_chunk_slot(&store);
+        let named = still_nameable_keys(&store);
+        store.fail_delete(&highest);
+
+        let mut first = CredentialSession::new(Box::new(store.clone()));
+        assert!(first.sign_out().is_err(), "the wipe must report the failed chunk deletion");
+        assert!(store.value(&highest).is_some(), "the failed chunk remains");
+        let head = store.value(INDEX_HEAD_KEY).expect("the head must remain readable after a failed chunk delete");
+        let (count, _) = parse_index_head(&head).unwrap();
+        assert!(count > slot, "the retained head must cover the surviving chunk slot");
+
+        store.allow_delete(&highest);
+        let mut second = CredentialSession::new(Box::new(store.clone()));
+        second.sign_out().unwrap();
+        assert_fixed_cleared(&store);
+        assert!(store.value(&highest).is_none(), "the retry must remove the failed chunk");
+        assert!(store.index_keys().is_empty());
+        for key in &named {
+            assert!(store.value(key).is_none());
+        }
+    }
+
+    #[test]
+    fn failed_highest_chunk_delete_with_unreadable_head_still_retries() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 80);
+        drop(session);
+        let (slot, highest) = highest_chunk_slot(&store);
+        assert!(slot > 16, "the fixture must put the highest chunk beyond the absent-slot run");
+        let named = still_nameable_keys(&store);
+        store.fail_get(INDEX_HEAD_KEY);
+        store.fail_delete(&highest);
+
+        let mut first = CredentialSession::new(Box::new(store.clone()));
+        assert!(first.sign_out().is_err(), "the wipe must report the failed chunk deletion");
+        assert!(store.value(&highest).is_some(), "the failed chunk remains");
+        let head = store.value(INDEX_HEAD_KEY).expect("a readable head must be left covering the surviving slot");
+        let (count, _) = parse_index_head(&head).unwrap();
+        assert!(count > slot, "the replacement head must cover the surviving chunk slot");
+
+        store.allow_delete(&highest);
+        let mut second = CredentialSession::new(Box::new(store.clone()));
+        second.sign_out().unwrap();
+        assert_fixed_cleared(&store);
+        assert!(store.value(&highest).is_none(), "the retry must remove the failed chunk");
+        assert!(store.index_keys().is_empty());
+        for key in &named {
+            assert!(store.value(key).is_none());
+        }
+    }
+
+    #[test]
+    fn a_duplicate_key_in_stored_chunks_fails_strict_read_and_still_wipes() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let chunks = chunk_keys(&store);
+        let first_chunk = store.value(&chunks[0]).unwrap();
+        let duplicate = first_chunk.split(INDEX_SEPARATOR).next().unwrap().to_owned();
+        let mut values: Vec<String> = chunks.iter().map(|key| store.value(key).unwrap()).collect();
+        values.push(duplicate);
+        let joined = values.join(INDEX_SEPARATOR);
+        let head = format!("{INDEX_HEAD_PREFIX}{}/{}", values.len(), hex_sha256(&joined));
+        for (index, value) in values.iter().enumerate() {
+            store.insert_raw(&index_chunk_key(index), value);
+        }
+        store.insert_raw(INDEX_HEAD_KEY, &head);
+        let named = still_nameable_keys(&store);
+
+        let reader = CredentialSession::new(Box::new(store.clone()));
+        let mut state = reader.inner.lock().unwrap();
+        assert!(load_index(&mut state).is_err(), "a duplicate stored key must fail the strict read closed");
+        drop(state);
+
+        let mut wipe = CredentialSession::new(Box::new(store.clone()));
+        wipe.sign_out().unwrap();
+        assert_fixed_cleared(&store);
+        assert!(store.index_keys().is_empty());
+        for key in &named {
+            assert!(store.value(key).is_none(), "a credential named by the duplicated chunks remains");
+        }
+        assert_fresh_sign_in_and_operations_work(&store);
+    }
+
+    #[test]
+    fn append_commits_a_digest_matching_the_actual_stored_chunks() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 40);
+        drop(session);
+        let sorted: Vec<String> = still_nameable_keys(&store).into_iter().collect();
+        let chunks: Vec<String> = sorted.chunks(2).map(|group| group.join(INDEX_SEPARATOR)).collect();
+        let joined = chunks.join(INDEX_SEPARATOR);
+        let head = format!("{INDEX_HEAD_PREFIX}{}/{}", chunks.len(), hex_sha256(&joined));
+        for key in store.index_keys() {
+            store.remove_raw(&key);
+        }
+        for (index, chunk) in chunks.iter().enumerate() {
+            store.insert_raw(&index_chunk_key(index), chunk);
+        }
+        store.insert_raw(INDEX_HEAD_KEY, &head);
+
+        let mut appending = CredentialSession::new(Box::new(store.clone()));
+        assert!(appending.authenticated_scope().is_some());
+        CredentialHandoff::initial_lease_proof(&mut appending, &grant_id(100), Capability::Mcp, Secret::new("lease_proof_0100")).unwrap();
+
+        let head = store.value(INDEX_HEAD_KEY).unwrap();
+        let (count, digest) = parse_index_head(&head).unwrap();
+        let mut stored = Vec::with_capacity(count);
+        for index in 0..count {
+            stored.push(store.value(&index_chunk_key(index)).expect("every committed chunk must be stored"));
+        }
+        let actual = stored.join(INDEX_SEPARATOR);
+        assert!(hex_sha256(&actual) == digest, "the head digest must match the bytes actually stored");
     }
 }
