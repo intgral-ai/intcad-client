@@ -1656,12 +1656,12 @@ def _preflight_release_listing(dist_api, *, include_drafts):
     return releases, release_pages, drafts
 
 
-def _refuse_stale_drafts(drafts):
+def _refuse_stale_drafts(drafts, *, operation="Release publication"):
     if drafts:
         named = ", ".join(
             f"{row['id']} (tag {row['tag_name']})" for row in drafts)
         raise StaleDraftRefused(
-            f"Release publication refused: stale draft release {named} exists.")
+            f"{operation} refused: stale draft release {named} exists.")
 
 
 def _run_preflight(dist_api, client_api, version, *, include_drafts):
@@ -1708,7 +1708,7 @@ def _run_draft_rehearsal_preflight(dist_api, client_api, run_id):
             continue
         _require(row["tag_name"] != tag,
                  "distribution rehearsal release already exists")
-    _refuse_stale_drafts(drafts)
+    _refuse_stale_drafts(drafts, operation="Draft rehearsal")
     latest = _latest_release(dist_api, required=True)
     return {
         "tag": tag,
@@ -2885,10 +2885,11 @@ def draft_rehearsal_from_environment(environ=None, *, transport=None,
     public_key = _control_constant(control, workflow_sha)
     program = _minisign_program(tools_lock, root, minisign_path, sleep)
     transport_object = UrllibTransport() if transport is None else transport
-    dist_api = ApiClient(transport_object, None, sleep=sleep)
     client_api = ApiClient(transport_object, client_token, sleep=sleep)
     api = ApiClient(transport_object, write_token, sleep=sleep)
-    checks = _run_draft_rehearsal_preflight(dist_api, client_api, run_id)
+    # Mirror publish: the drafts-included distribution preflight uses the
+    # write-token client, because GitHub lists drafts only to push callers.
+    checks = _run_draft_rehearsal_preflight(api, client_api, run_id)
 
     assets = _new_directory(root / "assets")
     probe_raw = (

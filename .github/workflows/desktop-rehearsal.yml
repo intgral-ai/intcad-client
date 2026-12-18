@@ -31,9 +31,11 @@ jobs:
       github.repository_id == '1472230509' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.actor_id == '61653609' && github.run_attempt == '1'
-    # Read-only Actions evidence plus the id-token declaration the nested
-    # cache jobs require; every cache job is skipped in a rehearsal run and
-    # every build is cold with release_env(). No write scope.
+    # Read-only Actions evidence plus id-token: write, declared only because
+    # GitHub checks the called desktop-build.yml jobs' permissions against
+    # this caller and its cache jobs request OIDC for the Client cache role.
+    # Those cache jobs are skipped in a rehearsal run and every build is cold
+    # with release_env(); this caller has no step that requests an OIDC token.
     permissions:
       actions: read
       contents: read

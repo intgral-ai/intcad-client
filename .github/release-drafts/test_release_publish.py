@@ -261,7 +261,12 @@ class FakeGitHub:
         if method == "GET" and route.startswith(f"repos/{DIST_REPO}/releases?"):
             query = parse_qs(urlsplit(route).query)
             page = int(query.get("page", ["1"])[0])
-            rows = ([self._release_json(r) for r in self.releases]
+            # GitHub lists draft releases only to callers with push access.
+            if headers.get("Authorization") is None:
+                visible = [r for r in self.releases if r["draft"] is not True]
+            else:
+                visible = list(self.releases)
+            rows = ([self._release_json(r) for r in visible]
                     if page == 1 else [])
             return self._json(200, rows)
         if method == "POST" and route == f"repos/{DIST_REPO}/releases":

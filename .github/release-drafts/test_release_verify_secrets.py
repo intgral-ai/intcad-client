@@ -293,7 +293,8 @@ class DraftRehearsalTests(VerifySecretsFixture):
             "<!-- intcad-release-publish run=" + str(RUN_ID)
             + " workflow=" + self.workflow_sha + " -->", document["body"])
 
-        # Preflight distribution reads are anonymous, the Client branch policy
+        # Preflight distribution reads including the drafts-included listing
+        # use the App write token (mirroring publish), the Client branch policy
         # uses github.token, and writes/uploads use the App write token.
         create_index = self.fake.requests.index(create)
         dist_reads = [
@@ -303,8 +304,17 @@ class DraftRehearsalTests(VerifySecretsFixture):
         ]
         self.assertTrue(dist_reads)
         self.assertTrue(all(
-            request["headers"].get("Authorization") is None
+            request["headers"].get("Authorization") == "Bearer " + WRITE_TOKEN
             for request in dist_reads))
+        listing_reads = [
+            request for request in dist_reads
+            if request["route"].startswith(
+                "repos/" + DIST_REPO + "/releases?per_page=100&page=")
+        ]
+        self.assertTrue(listing_reads)
+        self.assertTrue(all(
+            request["headers"].get("Authorization") == "Bearer " + WRITE_TOKEN
+            for request in listing_reads))
         self.assertIn(
             "repos/" + DIST_REPO + "/releases/latest",
             [request["route"] for request in dist_reads])
@@ -393,7 +403,8 @@ class DraftRehearsalTests(VerifySecretsFixture):
             and request["route"] == (
                 "repos/" + DIST_REPO + "/git/ref/tags/" + TAG)]
         self.assertEqual(len(tag_gets), 2)
-        self.assertIsNone(tag_gets[0]["headers"].get("Authorization"))
+        self.assertEqual(tag_gets[0]["headers"].get("Authorization"),
+                         "Bearer " + WRITE_TOKEN)
         self.assertEqual(tag_gets[1]["headers"].get("Authorization"),
                          "Bearer " + WRITE_TOKEN)
         self.assertNotIn(TAG, self.fake.tags)
@@ -410,8 +421,11 @@ class DraftRehearsalTests(VerifySecretsFixture):
         self.fake.assets_by_release[7101] = []
         with self.assertRaises(release_publish.StaleDraftRefused) as caught:
             self.run_rehearsal()
-        self.assertIn("7101", str(caught.exception))
-        self.assertIn("rehearsal-999", str(caught.exception))
+        message = str(caught.exception)
+        self.assertIn("7101", message)
+        self.assertIn("rehearsal-999", message)
+        self.assertIn("Draft rehearsal refused", message)
+        self.assertNotIn("Release publication refused", message)
         self.assertFalse(any(
             request["method"] in ("POST", "DELETE")
             for request in self.fake.requests))
