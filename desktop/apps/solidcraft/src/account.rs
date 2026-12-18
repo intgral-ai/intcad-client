@@ -2855,6 +2855,7 @@ fn signed_in_view(account: String, email: Option<String>) -> AccountView {
         chat_available: false,
         tool_blocked: None,
         own_model_label: None,
+        storage_refused: false,
     }
 }
 
@@ -3575,6 +3576,9 @@ mod tests {
         /// A store at capacity: once it holds this many entries a key it does not hold is
         /// refused, while a key it holds is still rewritten.
         max_entries: Arc<Mutex<Option<usize>>>,
+        /// A store at capacity by size: a write that would take the stored values past this
+        /// many bytes in total is refused, whether or not its entry exists.
+        max_bytes: Arc<Mutex<Option<usize>>>,
         fail_logout_metadata_read: Arc<AtomicBool>,
         block_delete: Arc<Mutex<VecDeque<Receiver<()>>>>,
         block_get: Arc<Mutex<Option<Receiver<()>>>>,
@@ -3600,6 +3604,7 @@ mod tests {
                 fail_product_delete: Arc::new(AtomicBool::new(false)),
                 fail_get: Arc::new(AtomicBool::new(false)),
                 max_entries: Arc::default(),
+                max_bytes: Arc::default(),
                 fail_logout_metadata_read: Arc::new(AtomicBool::new(false)),
                 block_delete: Arc::new(Mutex::new(VecDeque::new())),
                 block_get: Arc::new(Mutex::new(None)),
@@ -3705,6 +3710,11 @@ mod tests {
             }
             let mut entries = self.entries.lock().unwrap();
             if !entries.contains_key(key) && self.max_entries.lock().unwrap().is_some_and(|max| entries.len() >= max) {
+                return Err(store_error());
+            }
+            let held: usize = entries.values().map(String::len).sum();
+            let after = held - entries.get(key).map_or(0, String::len) + secret.len();
+            if self.max_bytes.lock().unwrap().is_some_and(|max| after > max) {
                 return Err(store_error());
             }
             entries.insert(key.to_owned(), secret.to_owned());
@@ -10338,6 +10348,7 @@ mod tests {
         account.background_check(Check::Clean);
         let view = adopt(&account);
         assert_eq!(view.sign_in_state, SignInState::RecoveryFailed, "{view:?}");
+        assert!(view.storage_refused, "the view says why retrying cannot help: {view:?}");
         assert!(!view.signed_in && !view.sign_in_state.recovering());
         assert_eq!(view.account_label.as_deref(), Some(live::ACCOUNT));
         assert!(poll_repaint_after(&view).is_none(), "nothing keeps polling");
@@ -10376,6 +10387,65 @@ mod tests {
     }
 
     struct CountingRefresh(Arc<AtomicUsize>);
+
+    /// Answers with tokens of the largest size the identity store accepts.
+    struct LargestRefresh(Arc<AtomicUsize>);
+
+    impl solidcraft_account_native::IdentityTransport for LargestRefresh {
+        fn refresh(
+            &self,
+            _: &str,
+            _: &Secret,
+        ) -> Result<solidcraft_account_native::RefreshResponse, solidcraft_account_native::RefreshTransportError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(solidcraft_account_native::RefreshResponse {
+                access_token: Secret::new("a".repeat(2400)),
+                refresh_token: Secret::new("r".repeat(2400)),
+                provider_account_id: "provider_account".to_owned(),
+                expires_in: Some(Duration::from_secs(600)),
+                email: None,
+            })
+        }
+    }
+
+    fn stored_bytes(store: &TestStore) -> usize {
+        store.entries.lock().unwrap().values().map(String::len).sum()
+    }
+
+    /// A store that is full by size, not by count: the reservation has to prove room for the
+    /// largest pair the provider may return, or the answer could be refused after the refresh
+    /// token is spent.
+    #[test]
+    fn a_renewal_at_byte_capacity_is_sent_only_when_the_largest_answer_fits() {
+        let store = TestStore::default();
+        let session = activate_session(&store);
+        let scope = session.authenticated_scope().unwrap();
+        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, status_body_for("acct_desktop_0001").to_string().into_bytes()))]);
+        let scratch = IdentityScratch::new();
+        let sent = Arc::new(AtomicUsize::new(0));
+        let identity = identity_fixture_with(&test_config(), &store, &scratch.0, product, Box::new(LargestRefresh(Arc::clone(&sent))));
+        let now = unix_seconds();
+        identity
+            .adopt_verified_login("provider_account", scope.account().as_str(), Secret::new("old_bearer"), Secret::new("fixture_refresh"),
+                now - 600, now - 1, scope.session_binding().as_str(), None)
+            .unwrap();
+        let before = store.entries.lock().unwrap().clone();
+        let held = stored_bytes(&store);
+
+        // Room for a small pair, not for the largest.
+        *store.max_bytes.lock().unwrap() = Some(held + 3000);
+        assert_eq!(identity.ensure(IdentityTrigger::Background, RESTART_STATUS_TIMEOUT).unwrap_err(), IdentityError::Storage);
+        assert_eq!(sent.load(Ordering::SeqCst), 0, "the refresh token was spent although the largest answer would not fit");
+        assert_eq!(*store.entries.lock().unwrap(), before, "a refused reservation leaves the login as it was");
+        assert!(matches!(identity.status(), IdentityStatus::Recovering | IdentityStatus::Active { .. }), "the login is not signed out");
+
+        // Room for the reservation: whatever the provider answers then fits.
+        *store.max_bytes.lock().unwrap() = Some(held + 3 * 2400 + 64);
+        let lease = identity.ensure(IdentityTrigger::Background, RESTART_STATUS_TIMEOUT).unwrap();
+        assert_eq!(lease.access_token().expose_secret().len(), 2400);
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+        assert!(stored_bytes(&store) <= held + 3 * 2400 + 64);
+    }
 
     impl solidcraft_account_native::IdentityTransport for CountingRefresh {
         fn refresh(
@@ -10528,5 +10598,30 @@ mod tests {
             assert!(left.iter().all(|key| key == "login/commit"), "full={full}: {left:?}");
             port.shutdown();
         }
+    }
+
+    /// The journal the bridge worker opens in production forgets an operation's stored
+    /// credentials at its terminal row.
+    #[test]
+    fn the_production_bridge_journal_prunes_at_the_terminal_row() {
+        let scratch = IdentityScratch::new();
+        let mut runtime = verified_restart_runtime(active_session());
+        runtime.ledger_root = Some(scratch.0.join("ledger"));
+        let scope = runtime.authenticated_scope().unwrap();
+        let generation = runtime.credentials.authority_generation();
+        assert!(runtime.install_proved_service(&scope, generation), "the fixture installs the production service");
+        let journal = runtime.service.as_ref().unwrap().bridge_journal().expect("the production service has a bridge journal");
+        let mut store = journal().expect("the journal opens");
+        let operation = finished_operation(9);
+        let mut credentials = runtime.credentials.clone();
+        CredentialHandoff::execution_session_proof(&mut credentials, Capability::Mcp, &operation, Secret::new("fixture_proof")).unwrap();
+        CredentialHandoff::settlement_credential(&mut credentials, &operation, Secret::new("fixture_settlement")).unwrap();
+        let row = intcad_entitlement::OperationRecord::held(operation.clone(), scope.account().clone(), Capability::Mcp, EntryCategory::GuiBridgeMcp, 1);
+        store.save_new(&row).unwrap();
+        store.record_settlement_intent(&operation, SettlementIntent::Commit(BillingResult::Unknown)).unwrap();
+        assert!(WireCredentials::settlement_credential(&credentials, &operation).is_some(), "an unsettled operation keeps its credential");
+        store.mark_terminal(&operation, OperationStatus::Charged).unwrap();
+        assert!(WireCredentials::settlement_credential(&credentials, &operation).is_none());
+        assert!(WireCredentials::execution_session_proof(&credentials, &operation).is_none());
     }
 }
