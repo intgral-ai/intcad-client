@@ -1533,6 +1533,27 @@ class PhaseOutputTests(ConsumerFixture):
                 self.assertNotIn("usage", stderr.getvalue().lower())
 
 
+class PayloadSizeBoundTests(unittest.TestCase):
+    def test_upload_archive_bound_covers_real_tarball_and_deb_with_headroom(self):
+        # Real rehearsal build sizes: tar.gz 232.6 MB, DEB 236.2 MB.
+        self.assertGreaterEqual(consumer.MAX_UPLOAD_ARCHIVE_BYTES,
+                                236_200_000 * 5 // 4)
+        self.assertLessEqual(consumer.MAX_UPLOAD_ARCHIVE_BYTES,
+                             2 * 1024 * 1024 * 1024)
+        self.assertGreaterEqual(consumer.MAX_INSTALL_BYTES,
+                                828_635_939 * 5 // 4)
+        self.assertGreaterEqual(payload.MAX_ARCHIVE_BYTES,
+                                283_584_920 * 5 // 4)
+        self.assertGreaterEqual(consumer.MAX_PAYLOAD_ARCHIVE_BYTES,
+                                149_518_199 * 5 // 4)
+
+    def test_deb_readback_uses_the_shared_upload_bound(self):
+        import linux_deb_workflow as deb
+
+        source = Path(deb.__file__).read_text(encoding="utf-8")
+        self.assertIn("intake.MAX_UPLOAD_ARCHIVE_BYTES", source)
+
+
 class MeasureZipEntriesTests(unittest.TestCase):
     """Every explicit refusal branch of the streamed outer ZIP reader."""
 
