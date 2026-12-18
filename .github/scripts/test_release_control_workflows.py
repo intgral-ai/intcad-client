@@ -124,13 +124,22 @@ class RepositoryTests(unittest.TestCase):
                 "secrets.MINISIGN_PASSWORD",
                 "secrets.RELEASE_APP_PRIVATE_KEY",
             })
+        verify = "workflows/verify-release-secrets.yml"
+        self.assertIn(verify, rules.SECRET_WORKFLOWS)
+        self.assertEqual(
+            reads[verify, "verify"], {
+                "secrets.MINISIGN_SECRET_KEY",
+                "secrets.MINISIGN_PASSWORD",
+                "secrets.RELEASE_APP_PRIVATE_KEY",
+            })
         rehearsal_name = "workflows/desktop-rehearsal.yml"
         self.assertEqual(
             {name for name, _ in reads
-             if name in (build, caller, rehearsal_name, publish)},
-            {build, caller, rehearsal_name, publish})
+             if name in (build, caller, rehearsal_name, publish, verify)},
+            {build, caller, rehearsal_name, publish, verify})
         self.assertEqual(rules.unclassified_secret_reads(self.docs), set())
-        for name in (build, caller, publish):
+        self.assertNotIn("RELEASE_APP_ID", self.texts[verify])
+        for name in (build, caller, publish, verify):
             self.assertNotIn("secrets[", self.texts[name])
 
 

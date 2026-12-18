@@ -153,6 +153,8 @@ class FakeGitHub:
         self.asset_mutations = {}
         self.corrupt_asset_bytes = {}
         self.deleted = []
+        self.deleted_tags = []
+        self.draft_creates_tag = False
 
     def add_published(self, release_id, tag, body=b"notes\n"):
         release = {
@@ -243,6 +245,14 @@ class FakeGitHub:
                 "ref": f"refs/tags/{tag}",
                 "object": {"type": entry["type"], "sha": entry["sha"]},
             })
+        refs_prefix = f"repos/{DIST_REPO}/git/refs/tags/"
+        if method == "DELETE" and route.startswith(refs_prefix):
+            tag = unquote(route[len(refs_prefix):])
+            if tag not in self.tags:
+                return TransportResponse(404, b'{"message":"Not Found"}')
+            del self.tags[tag]
+            self.deleted_tags.append(tag)
+            return TransportResponse(204, b"")
         if method == "GET" and route == f"repos/{DIST_REPO}/releases/latest":
             release = self._release_by_id(self.latest_release_id)
             if release is None or release["draft"]:
@@ -272,6 +282,10 @@ class FakeGitHub:
             }
             self.releases.append(release)
             self.assets_by_release[release_id] = []
+            if (release["draft"] is True and self.draft_creates_tag
+                    and release["tag_name"] not in self.tags):
+                self.tags[release["tag_name"]] = {
+                    "type": "commit", "sha": "d" * 40}
             return self._json(201, self._release_json(release))
         release_prefix = f"repos/{DIST_REPO}/releases/"
         if method == "GET" and route.startswith(release_prefix) \

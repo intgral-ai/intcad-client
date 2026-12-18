@@ -25,8 +25,10 @@ GITHUB = HERE.parent
 CALLER = GITHUB / "workflows/desktop-release.yml"
 PUBLISH = GITHUB / "workflows/release-publish.yml"
 BUILD = GITHUB / "workflows/desktop-build.yml"
+VERIFY = GITHUB / "workflows/verify-release-secrets.yml"
 PUBLISH_NAME = "workflows/release-publish.yml"
 CALLER_NAME = "workflows/desktop-release.yml"
+VERIFY_NAME = "workflows/verify-release-secrets.yml"
 CHECKOUT = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
 APP_TOKEN = (
     "actions/create-github-app-token@"
@@ -498,6 +500,235 @@ class ReusablePublisherTests(unittest.TestCase):
             self.publish.step_with(upload)["if-no-files-found"], "error")
 
 
+class VerifyReleaseSecretsTests(unittest.TestCase):
+    def setUp(self):
+        self.verify = Document(VERIFY, VERIFY_NAME)
+        self.job = "verify"
+
+    def test_manual_only_with_explicit_rehearsal_input_default_false(self):
+        text = self.verify.text
+        self.assertIn(
+            "\non:\n  workflow_dispatch:\n    inputs:\n      rehearsal:\n",
+            text)
+        self.assertEqual(
+            self.verify.mapping(
+                "on", "workflow_dispatch", "inputs", "rehearsal"),
+            {"description": "Create, verify and delete a draft rehearsal release",
+             "required": "false",
+             "type": "boolean",
+             "default": "false"})
+        top = text.split("\npermissions:\n", 1)[0]
+        for forbidden in ("workflow_call:", "workflow_run:", "push:",
+                          "pull_request:", "schedule:", "repository_dispatch:"):
+            with self.subTest(trigger=forbidden):
+                self.assertNotIn(forbidden, top)
+        self.assertEqual(top.count("workflow_dispatch:"), 1)
+
+    def test_uses_the_publication_concurrency_group_and_cancel_false(self):
+        self.assertEqual(
+            self.verify.doc.get(("concurrency",)).kind, "open")
+        self.assertEqual(
+            self.verify.mapping("concurrency"), {
+                "group": "intcad-releases-publish",
+                "cancel-in-progress": "false"})
+
+    def test_keeps_release_signing_guard_environment_and_read_permissions(self):
+        permissions = self.verify.doc.get(("permissions",))
+        self.assertEqual((permissions.kind, permissions.raw), ("map", "{}"))
+        self.assertEqual(rules.job_names(self.verify.doc), ["verify"])
+        self.assertEqual(
+            self.verify.scalar("jobs", self.job, "environment"),
+            "release-signing")
+        self.assertEqual(
+            self.verify.scalar("jobs", self.job, "runs-on"), "ubuntu-22.04")
+        self.assertEqual(
+            self.verify.scalar("jobs", self.job, "timeout-minutes"), "10")
+        self.assertEqual(
+            self.verify.mapping("jobs", self.job, "permissions"), {
+                "actions": "read", "contents": "read"})
+        for key in ("container", "services", "strategy",
+                    "continue-on-error"):
+            self.assertIsNone(
+                self.verify.doc.get(("jobs", self.job, key)), key)
+        self.assertEqual(
+            rules.environment_jobs({VERIFY_NAME: self.verify.doc}),
+            {(VERIFY_NAME, self.job)})
+        self.assertEqual(
+            rules.signing_jobs({VERIFY_NAME: self.verify.doc}),
+            {(VERIFY_NAME, self.job)})
+        self.assertEqual(
+            rules.cache_jobs({VERIFY_NAME: self.verify.doc}), set())
+        gate = self.verify.gate(self.job)
+        for token in (
+                "github.repository == 'intgral-ai/intcad-client'",
+                "github.ref == 'refs/heads/main'",
+                "github.ref_protected",
+                f"github.actor_id == '{ACTOR_ID}'",
+                "github.run_attempt == '1'",
+        ):
+            self.assertIn(token, gate)
+        self.assertTrue(evaluate(gate, github_context()))
+        for field, value in {
+            "repository": "fork/intcad-client",
+            "ref": "refs/heads/other",
+            "ref_protected": False,
+            "actor_id": "99",
+            "run_attempt": "2",
+        }.items():
+            with self.subTest(field=field):
+                self.assertFalse(
+                    evaluate(gate, github_context(**{field: value})))
+
+    def test_checkout_probe_and_default_key_check_use_pinned_actions_only(self):
+        steps = self.verify.steps(self.job)
+        uses = [step["uses"].text for step in steps
+                if step.get("uses") is not None]
+        self.assertEqual(
+            uses, [CHECKOUT, APP_TOKEN, APP_TOKEN])
+        self.assertTrue(all(PINNED.fullmatch(item) for item in uses))
+        checkouts = [step for step in steps
+                     if step.get("uses") is not None
+                     and step["uses"].text == CHECKOUT]
+        self.assertEqual(len(checkouts), 1)
+        self.assertEqual(self.verify.step_with(checkouts[0]), {
+            "ref": "${{ github.workflow_sha }}", "path": "control",
+            "persist-credentials": "false"})
+        self.assertNotIn("apt", self.verify.text.lower())
+        self.assertNotIn("sudo", self.verify.text.lower())
+        self.assertNotIn("install minisign", self.verify.text.lower())
+        by_name = {step["name"].text: step for step in steps
+                   if step.get("name") is not None}
+        probe = by_name[
+            "Sign a probe and verify it with the embedded release key"]
+        self.assertEqual(
+            probe["run"].text,
+            "python3 -B " + SCRIPT + " probe")
+        self.assertIsNone(probe.get("if"))
+        self.assertEqual(self.verify.step_env(probe), {
+            "MINISIGN_SECRET_KEY": "${{ secrets.MINISIGN_SECRET_KEY }}",
+            "MINISIGN_PASSWORD": "${{ secrets.MINISIGN_PASSWORD }}"})
+        self.assertEqual(self.verify.mapping("jobs", self.job, "env"), {
+            "TRUSTED_RELEASE_KEY":
+                "RWQgCNgtnFd/wqGPboYE79JNUH99+0nCFziK2klQhHlr+K5NRtzGubfs",
+            "INTCAD_RELEASE_PUBLISH_CONTROL":
+                "${{ github.workspace }}/control"})
+
+    def test_app_tokens_use_client_id_with_default_read_and_gated_write(self):
+        steps = self.verify.steps(self.job)
+        app_tokens = [step for step in steps
+                      if step.get("uses") is not None
+                      and step["uses"].text == APP_TOKEN]
+        self.assertEqual(len(app_tokens), 2)
+        by_id = {step["id"].text: step for step in app_tokens}
+        self.assertEqual(set(by_id), {"app", "write"})
+        self.assertEqual(self.verify.step_with(by_id["app"]), {
+            "client-id": "${{ vars.RELEASE_APP_CLIENT_ID }}",
+            "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
+            "owner": "intgral-ai",
+            "repositories": "intcad-releases",
+            "permission-contents": "read",
+        })
+        self.assertIsNone(by_id["app"].get("if"))
+        self.assertEqual(self.verify.step_with(by_id["write"]), {
+            "client-id": "${{ vars.RELEASE_APP_CLIENT_ID }}",
+            "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
+            "owner": "intgral-ai",
+            "repositories": "intcad-releases",
+            "permission-contents": "write",
+        })
+        self.assertEqual(
+            by_id["write"]["if"].text.strip(),
+            "inputs.rehearsal == true")
+        self.assertNotIn("RELEASE_APP_ID", self.verify.text)
+        self.assertNotIn("app-id", self.verify.text)
+        self.assertNotIn("permission-administration", self.verify.text)
+        self.assertEqual(
+            self.verify.text.count("${{ vars.RELEASE_APP_CLIENT_ID }}"), 2)
+        self.assertEqual(
+            self.verify.text.count("${{ secrets.RELEASE_APP_PRIVATE_KEY }}"),
+            2)
+        confirm = next(step for step in steps
+                       if step.get("name") is not None
+                       and step["name"].text == (
+                           "Confirm the App token reaches only the "
+                           "distribution repository"))
+        self.assertEqual(self.verify.step_env(confirm), {
+            "GH_TOKEN": "${{ steps.app.outputs.token }}"})
+        self.assertIsNone(confirm.get("if"))
+        self.assertIn(
+            'test "$repos" = "intgral-ai/intcad-releases"',
+            confirm["run"].text)
+        self.assertLess(
+            steps.index(by_id["app"]), steps.index(confirm))
+        self.assertLess(
+            steps.index(confirm), steps.index(by_id["write"]))
+
+    def test_rehearsal_steps_are_explicitly_gated_and_isolated(self):
+        steps = self.verify.steps(self.job)
+        by_id = {step["id"].text: step for step in steps
+                 if step.get("id") is not None}
+        rehearsal = by_id["rehearsal"]
+        self.assertEqual(
+            rehearsal["name"].text,
+            "Create, verify and delete a draft rehearsal release")
+        self.assertEqual(
+            rehearsal["if"].text.strip(),
+            "inputs.rehearsal == true")
+        self.assertEqual(
+            rehearsal["run"].text,
+            "python3 -B " + SCRIPT + " draft-rehearsal")
+        self.assertEqual(self.verify.step_env(rehearsal), {
+            "INTCAD_RELEASE_PUBLISH_CLIENT_TOKEN": "${{ github.token }}",
+            "INTCAD_RELEASE_PUBLISH_WRITE_TOKEN":
+                "${{ steps.write.outputs.token }}",
+            "INTCAD_RELEASE_DRAFT_REHEARSAL": "${{ inputs.rehearsal }}",
+            "MINISIGN_SECRET_KEY": "${{ secrets.MINISIGN_SECRET_KEY }}",
+            "MINISIGN_PASSWORD": "${{ secrets.MINISIGN_PASSWORD }}"})
+        cleanup = next(step for step in steps
+                       if step.get("name") is not None
+                       and step["name"].text == (
+                           "Delete the draft rehearsal release after "
+                           "failure or cancellation"))
+        self.assertEqual(
+            cleanup["if"].text,
+            "(failure() || cancelled()) && inputs.rehearsal == true")
+        self.assertEqual(cleanup["run"].text,
+                         "python3 -B " + SCRIPT + " draft-cleanup")
+        self.assertEqual(self.verify.step_env(cleanup), {
+            "INTCAD_RELEASE_PUBLISH_WRITE_TOKEN":
+                "${{ steps.write.outputs.token }}",
+            "INTCAD_RELEASE_DRAFT_REHEARSAL": "${{ inputs.rehearsal }}"})
+        self.assertLess(
+            steps.index(by_id["write"]), steps.index(rehearsal))
+        self.assertLess(steps.index(rehearsal), steps.index(cleanup))
+
+    def test_rehearsal_path_has_no_publish_call(self):
+        steps = self.verify.steps(self.job)
+        python_runs = [
+            step["run"].text for step in steps
+            if step.get("run") is not None
+            and step["run"].text.startswith("python3 -B " + SCRIPT)]
+        self.assertEqual(python_runs, [
+            "python3 -B " + SCRIPT + " probe",
+            "python3 -B " + SCRIPT + " draft-rehearsal",
+            "python3 -B " + SCRIPT + " draft-cleanup",
+        ])
+        self.assertNotIn(SCRIPT + " publish", self.verify.text)
+        self.assertNotIn("release-publish.yml", self.verify.text)
+        self.assertNotIn("uses: ./.github/workflows/", self.verify.text)
+        self.assertNotIn("draft:false", self.verify.text)
+        self.assertNotIn("draft: false", self.verify.text)
+        for step in steps:
+            if step.get("run") is not None:
+                self.assertNotIn("${{", step["run"].text)
+        self.assertNotIn("toJSON(", self.verify.text)
+        self.assertNotIn("secrets[", self.verify.text)
+        self.assertEqual(self.verify.text.count(
+            "${{ secrets.MINISIGN_SECRET_KEY }}"), 2)
+        self.assertEqual(self.verify.text.count(
+            "${{ secrets.MINISIGN_PASSWORD }}"), 2)
+
+
 class RepositoryRuleTests(unittest.TestCase):
     def setUp(self):
         self.texts = rules.repository()
@@ -560,17 +791,25 @@ class RepositoryRuleTests(unittest.TestCase):
             "secrets.MINISIGN_PASSWORD",
             "secrets.RELEASE_APP_PRIVATE_KEY",
         })
+        self.assertEqual(reads[(VERIFY_NAME, "verify")], {
+            "secrets.MINISIGN_SECRET_KEY",
+            "secrets.MINISIGN_PASSWORD",
+            "secrets.RELEASE_APP_PRIVATE_KEY",
+        })
+        self.assertIn(VERIFY_NAME, rules.SECRET_WORKFLOWS)
         self.assertEqual(rules.unclassified_secret_reads(self.docs), set())
         self.assertEqual(
             {name for name, _ in reads
              if name in ("workflows/desktop-build.yml", CALLER_NAME,
-                         PUBLISH_NAME)},
-            {"workflows/desktop-build.yml", CALLER_NAME, PUBLISH_NAME})
+                         PUBLISH_NAME, VERIFY_NAME)},
+            {"workflows/desktop-build.yml", CALLER_NAME, PUBLISH_NAME,
+             VERIFY_NAME})
         self.assertEqual(
             rules.environment_jobs(self.docs) - {
                 ("workflows/verify-release-secrets.yml", "verify"),
                 (PUBLISH_NAME, "publish")},
             set())
+        self.assertNotIn("RELEASE_APP_ID", self.texts[VERIFY_NAME])
 
     def test_release_app_private_key_outside_signing_publish_is_refused(self):
         for workflow_name, job_name in (

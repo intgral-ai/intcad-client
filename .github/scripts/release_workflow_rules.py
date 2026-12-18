@@ -85,6 +85,7 @@ SECRET_WORKFLOWS = frozenset({
     "workflows/desktop-release.yml",
     "workflows/desktop-rehearsal.yml",
     "workflows/release-publish.yml",
+    "workflows/verify-release-secrets.yml",
 })
 SECRET_READ_ALLOWED = frozenset({
     ("workflows/desktop-build.yml", "release_admission",
@@ -98,6 +99,12 @@ SECRET_READ_ALLOWED = frozenset({
     ("workflows/release-publish.yml", "publish",
      "secrets.MINISIGN_PASSWORD"),
     ("workflows/release-publish.yml", "publish",
+     "secrets.RELEASE_APP_PRIVATE_KEY"),
+    ("workflows/verify-release-secrets.yml", "verify",
+     "secrets.MINISIGN_SECRET_KEY"),
+    ("workflows/verify-release-secrets.yml", "verify",
+     "secrets.MINISIGN_PASSWORD"),
+    ("workflows/verify-release-secrets.yml", "verify",
      "secrets.RELEASE_APP_PRIVATE_KEY"),
 })
 _SECRET_PROPERTY = re.compile(
