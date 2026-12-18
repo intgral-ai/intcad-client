@@ -33,6 +33,8 @@ const RECORD_VERSION: u32 = 1;
 const COMMIT_KEY: &str = "session/commit";
 const ACTIVE_KEY: &str = "session/active";
 const OWNED_KEY: &str = "session/owned";
+/// The value of a reserved generation key. It is never read as a token: no commit names it.
+const RESERVED: &str = "reserved";
 // A single generation that did not fit in the owned index during logout.
 const LOGOUT_REPAIR_KEY: &str = "session/logout-repair";
 const COMMIT_MAGIC: &str = "intcad-identity/1";
@@ -111,6 +113,11 @@ impl std::error::Error for IdentityStoreError {}
 pub(crate) trait IdentityStore: Send {
     fn load(&self) -> Result<Option<StoredIdentity>, IdentityStoreError>;
     fn store_pending(&mut self, record: &StoredIdentity) -> Result<(), IdentityStoreError>;
+    /// Make sure the keys of `token_generation` exist before a renewal is sent, so that storing
+    /// its answer only rewrites entries. A store that keeps a record in one value needs nothing.
+    fn reserve(&mut self, _token_generation: u64) -> Result<(), IdentityStoreError> {
+        Ok(())
+    }
     fn activate(&mut self, record: &StoredIdentity) -> Result<(), IdentityStoreError>;
     fn delete(&mut self) -> Result<(), IdentityStoreError>;
 }
@@ -401,6 +408,42 @@ impl IdentityStore for CredentialIdentityStore {
         }
         let _ = self.write_owned(&retained);
         Ok(())
+    }
+
+    /// The provider spends the refresh token when it answers, so the replacement must be
+    /// storable before the request goes out. A store at capacity still rewrites an entry it
+    /// holds but accepts no new one: create the three entries now, as placeholders no reader
+    /// follows (readers go through the commit marker, which still names the current generation),
+    /// tracked in the owned list like any staged generation. A renewal that then fails leaves
+    /// them for its retry, which is for the same generation. A refused reservation removes what
+    /// it created and sends nothing.
+    fn reserve(&mut self, token_generation: u64) -> Result<(), IdentityStoreError> {
+        let old_owned = self.read_owned()?;
+        let mut owned = old_owned.clone();
+        if !owned.contains(&token_generation) {
+            owned.push(token_generation);
+            self.write_owned(&owned)?;
+        }
+        let mut created = Vec::new();
+        let result = ["access", "refresh", "meta"].into_iter().try_for_each(|suffix| {
+            let key = Self::generation_key(token_generation, suffix);
+            if self.store.get(&key).map_err(|_| IdentityStoreError::Unavailable)?.is_none() {
+                self.store.set(&key, RESERVED).map_err(|_| IdentityStoreError::Unavailable)?;
+                created.push(key);
+            }
+            Ok(())
+        });
+        if result.is_err() {
+            let mut cleared = true;
+            for key in created {
+                cleared &= self.store.delete(&key).is_ok();
+            }
+            // Keep the generation tracked unless every placeholder is confirmed gone.
+            if cleared && owned != old_owned {
+                let _ = self.write_owned(&old_owned);
+            }
+        }
+        result
     }
 
     fn activate(&mut self, record: &StoredIdentity) -> Result<(), IdentityStoreError> {
