@@ -665,8 +665,27 @@ pub fn take_page_reload(app: &mut SolveApp) -> bool {
 /// Show the Tickets page from anywhere (rail or a chat request) through the same reactivation.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn show_page(app: &mut SolveApp) {
+    // Tickets is already the rail's open panel and its page is loaded and ready in this
+    // generation: what the caller selects is shown inside that page. Reactivation is for Tickets
+    // coming back from not being shown; reloading a page that is showing would only discard it,
+    // and with it the admission a running Assistant turn holds on it.
+    if page_showing(app) {
+        return;
+    }
     app.preferences.right_rail_open = crate::right_rail::Item::Tickets.id().to_owned();
     page_reopened(app);
+}
+
+/// Whether the Tickets page is the one the rail shows now: the rail is drawn with Tickets as its
+/// open panel, the page was opened and not closed since, and it answered `ready` for the
+/// current generation (a reload, a reopen and a close all clear that until the next handshake).
+#[cfg(not(target_arch = "wasm32"))]
+fn page_showing(app: &SolveApp) -> bool {
+    crate::right_rail::shown(app)
+        && crate::right_rail::open(app) == Some(crate::right_rail::Item::Tickets)
+        && app.tickets.page_open
+        && !app.tickets.page_reload_requested
+        && app.tickets.work_items_goal.instance().is_some()
 }
 
 /// The id a write admission is pinned to: non-zero only while the window can admit.
@@ -3722,6 +3741,10 @@ enum PanelEffect {
 /// not here is a [`PanelEffect::Change`]: a new message can never be treated as a view by
 /// omission, and the host test `every_tickets_panel_message_is_classified` fails until it is
 /// listed.
+///
+/// A row says what the message is, not what state the window is in. Opening a request is a
+/// change because it shows Tickets, which reactivates the page when Tickets was not showing;
+/// when it already is, `show_page` leaves the loaded page alone and nothing is replaced.
 #[cfg(not(target_arch = "wasm32"))]
 const WORK_ITEMS_MESSAGES: &[(&str, PanelEffect)] = {
     use PanelEffect::{Change, View};
