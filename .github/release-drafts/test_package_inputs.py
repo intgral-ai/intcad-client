@@ -44,7 +44,7 @@ REPOSITORY_ID = payload.REPOSITORY_ID
 RUN_ID = linux_fixture.RUN
 ENGINE_REVISION = payload.ENGINE_REVISION
 NOW = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
-EXPIRES = "2026-12-20T12:00:00Z"
+EXPIRES = "2099-01-01T00:00:00Z"
 
 CALLER = "Qualify the pinned Client with the protected desktop build / "
 CALLED_JOBS = (
