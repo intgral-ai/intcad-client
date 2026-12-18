@@ -865,6 +865,21 @@ impl CredentialSession {
         Ok(PruneReport { removed, more })
     }
 
+    /// Store a lease proof the way builds before this one did, for tests of what they left.
+    #[cfg(test)]
+    fn store_legacy_lease_proof(&mut self, authorization: &GrantId, proof: Secret) -> Result<(), Refusal> {
+        let (mut state, epoch) = self.lock_for_handoff()?;
+        let (_, _, digest) = bound_scope(&state).ok_or_else(handoff_refusal)?;
+        if !safe_token(authorization.as_str(), MAX_IDENTIFIER_BYTES) {
+            return Err(handoff_refusal());
+        }
+        let result = set_secret(&mut state, &lease_key(&digest, authorization), proof.expose_secret()).map_err(|_| handoff_refusal());
+        if result.is_ok() && !self.epoch_unchanged(epoch) {
+            return Err(handoff_refusal());
+        }
+        result
+    }
+
     /// Read the bearer only while the original scope and authority generation are still current.
     /// This may read the secure store and belongs on a worker.
     pub fn bound_product_session(&self, scope: &AuthenticatedHostScope, generation: u64) -> Option<Secret> {
@@ -2264,17 +2279,18 @@ impl CredentialHandoff for CredentialSession {
         }
     }
 
+    /// Accepted and not stored. Nothing reads a lease proof back: the operation that follows
+    /// an authorization sends the authorization id and receives its own proof, and the only
+    /// reader of this session's stored value was a test. Storing it cost one new store entry
+    /// per operation. The same checks still refuse a handoff this session could not have kept;
+    /// proofs stored by earlier builds are removed by the prune passes.
     fn initial_lease_proof(&mut self, authorization: &GrantId, _capability: Capability, proof: Secret) -> Result<(), Refusal> {
-        let (mut state, epoch) = self.lock_for_handoff()?;
-        let (_, _, digest) = bound_scope(&state).ok_or_else(handoff_refusal)?;
-        if !safe_token(authorization.as_str(), MAX_IDENTIFIER_BYTES) {
+        let (state, epoch) = self.lock_for_handoff()?;
+        bound_scope(&state).ok_or_else(handoff_refusal)?;
+        if !safe_token(authorization.as_str(), MAX_IDENTIFIER_BYTES) || !valid_stored_secret(proof.expose_secret()) || !self.epoch_unchanged(epoch) {
             return Err(handoff_refusal());
         }
-        let result = set_secret(&mut state, &lease_key(&digest, authorization), proof.expose_secret()).map_err(|_| handoff_refusal());
-        if result.is_ok() && !self.epoch_unchanged(epoch) {
-            return Err(handoff_refusal());
-        }
-        result
+        Ok(())
     }
 
     fn execution_session_proof(&mut self, _capability: Capability, operation: &OperationId, proof: Secret) -> Result<(), Refusal> {
@@ -2537,7 +2553,7 @@ mod tests {
     }
 
     fn add_billed_operation(session: &mut CredentialSession, index: usize) -> Result<(), Refusal> {
-        CredentialHandoff::initial_lease_proof(session, &grant_id(index), Capability::Mcp, Secret::new(format!("lease_proof_{index:04}")))?;
+        CredentialSession::store_legacy_lease_proof(session, &grant_id(index), Secret::new(format!("lease_proof_{index:04}")))?;
         CredentialHandoff::execution_session_proof(
             session,
             Capability::Mcp,
@@ -2978,7 +2994,7 @@ mod tests {
         CredentialHandoff::installation_credential(&mut session, &installation, Secret::new(secret_value.clone())).unwrap();
         let grant = GrantId::new("g".repeat(MAX_IDENTIFIER_BYTES));
         let operation = OperationId::parse(&format!("op_{}", "o".repeat(64))).unwrap();
-        CredentialHandoff::initial_lease_proof(&mut session, &grant, Capability::Mcp, Secret::new(secret_value.clone())).unwrap();
+        CredentialSession::store_legacy_lease_proof(&mut session, &grant, Secret::new(secret_value.clone())).unwrap();
         CredentialHandoff::execution_session_proof(&mut session, Capability::Mcp, &operation, Secret::new(secret_value.clone())).unwrap();
         CredentialHandoff::settlement_credential(&mut session, &operation, Secret::new(secret_value.clone())).unwrap();
         check_values(&store);
@@ -3002,7 +3018,7 @@ mod tests {
         assert!(sign_in.persist_verified_login(&provider, &long_product, 1, &|| true).is_err());
         let scope = session.authenticated_scope().unwrap();
         assert!(session.update_product_session(&scope, &Secret::new(too_long.clone())).is_err());
-        assert!(CredentialHandoff::initial_lease_proof(&mut session, &GrantId::new("grant_oversized"), Capability::Mcp, Secret::new(too_long.clone())).is_err());
+        assert!(CredentialSession::store_legacy_lease_proof(&mut session, &GrantId::new("grant_oversized"), Secret::new(too_long.clone())).is_err());
         assert!(CredentialHandoff::execution_session_proof(&mut session, Capability::Mcp, &operation_id(101), Secret::new(too_long.clone())).is_err());
         assert!(CredentialHandoff::settlement_credential(&mut session, &operation_id(101), Secret::new(too_long.clone())).is_err());
         let before = store.index_snapshot();
@@ -3197,7 +3213,7 @@ mod tests {
         for index in 0..99 {
             add_billed_operation(&mut session, index).unwrap();
         }
-        CredentialHandoff::initial_lease_proof(&mut session, &grant_id(99), Capability::Mcp, Secret::new("lease_proof_0099")).unwrap();
+        CredentialSession::store_legacy_lease_proof(&mut session, &grant_id(99), Secret::new("lease_proof_0099")).unwrap();
         for (label, call) in [
             ("execution proof 99", 0usize),
             ("settlement 99", 1),
@@ -3214,7 +3230,7 @@ mod tests {
                 )
                 .unwrap(),
                 1 => CredentialHandoff::settlement_credential(&mut session, &operation_id(99), Secret::new("settlement_credential_0099")).unwrap(),
-                2 => CredentialHandoff::initial_lease_proof(&mut session, &grant_id(100), Capability::Mcp, Secret::new("lease_proof_0100")).unwrap(),
+                2 => CredentialSession::store_legacy_lease_proof(&mut session, &grant_id(100), Secret::new("lease_proof_0100")).unwrap(),
                 _ => CredentialHandoff::execution_session_proof(
                     &mut session,
                     Capability::Mcp,
@@ -3289,7 +3305,7 @@ mod tests {
         let mut session = CredentialSession::new(Box::new(store.clone()));
         assert!(session.authenticated_scope().is_some());
         store.reset_counts();
-        CredentialHandoff::initial_lease_proof(&mut session, &grant_id(40), Capability::Mcp, Secret::new("lease_proof_0040")).unwrap();
+        CredentialSession::store_legacy_lease_proof(&mut session, &grant_id(40), Secret::new("lease_proof_0040")).unwrap();
         assert!(store.set_call_count() <= 3, "the first appended key must write a constant number of entries");
         assert!(store.value(&index_chunk_key(0)).as_deref() == Some(first_chunk.as_str()), "the first chunk must not be rewritten");
         store.reset_counts();
@@ -3440,7 +3456,7 @@ mod tests {
 
         let mut appending = CredentialSession::new(Box::new(store.clone()));
         assert!(appending.authenticated_scope().is_some());
-        CredentialHandoff::initial_lease_proof(&mut appending, &grant_id(100), Capability::Mcp, Secret::new("lease_proof_0100")).unwrap();
+        CredentialSession::store_legacy_lease_proof(&mut appending, &grant_id(100), Secret::new("lease_proof_0100")).unwrap();
 
         let head = store.value(INDEX_HEAD_KEY).unwrap();
         let (count, digest) = parse_index_head(&head).unwrap();
@@ -3680,5 +3696,19 @@ mod tests {
         assert!(store.value("auth/product_session").is_some(), "no authority goes before the marker");
         session.mark_logout_pending().unwrap();
         assert_eq!(crate::make_room_for_sign_out_marker(&session, &ledger), 0, "nothing is pruned under a published marker");
+    }
+
+    /// An operation now costs two store entries, not three: the lease proof is not kept.
+    #[test]
+    fn a_lease_proof_is_accepted_and_not_stored() {
+        let store = BoundedStore::default();
+        let mut session = signed_in_session(store.clone());
+        let before = store.keys().len();
+        CredentialHandoff::initial_lease_proof(&mut session, &grant_id(1), Capability::Mcp, Secret::new("lease_proof_0001")).unwrap();
+        assert_eq!(store.keys().len(), before, "{:?}", store.keys());
+        assert!(WireCredentials::initial_lease_proof(&session, &grant_id(1)).is_none());
+        assert!(CredentialHandoff::initial_lease_proof(&mut session, &GrantId::new("not a token"), Capability::Mcp, Secret::new("p")).is_err());
+        session.revoke_in_process();
+        assert!(CredentialHandoff::initial_lease_proof(&mut session, &grant_id(2), Capability::Mcp, Secret::new("p")).is_err());
     }
 }
