@@ -57,6 +57,137 @@ fn panel_delegate_standalone_requirement_reuses_the_record_and_carries_exact_edi
     assert_eq!(kinds::goal(&goal_bytes).unwrap().design_path.as_deref(), Some("Bracket.sc"));
 }
 
+/// A01's hand-off: what the person typed in the New goal form, as the panel sends it.
+fn typed_handoff(volume: serde_json::Value, envelope: serde_json::Value) -> serde_json::Value {
+    json!({
+        "description": "Make the bracket smaller", "design": "Bracket.sc", "extract": false,
+        "requirements": [
+            {"text": "Volume at most 20,000 cubic millimeters", "constraint": volume},
+            {"text": "Fits in 20 x 30 x 35 mm", "constraint": envelope},
+            "Keep the mounting holes",
+        ],
+    })
+}
+
+#[test]
+fn panel_delegate_stores_form_typed_limits_exactly_as_the_requirement_card_does() {
+    use intcad_project::work_items::{Actor, Item, WorkItems, kinds, store::GoalDelegation};
+    let (root, _) = project();
+    let store = WorkItems::open(&root).unwrap();
+    let actor = Actor::human("alice").unwrap();
+    let draft: GoalDelegation = serde_json::from_value(typed_handoff(
+        json!({"kind": "volume", "design": "Bracket.sc", "max_mm3": 20000.0}),
+        json!({"kind": "envelope", "design": "Bracket.sc", "max_mm": [20.0, 30.0, 35.0]}),
+    )).expect("the hand-off carries a limit with each requirement");
+    let goal = store.record_delegated_goal(&actor, "delegated", &draft, false).unwrap();
+    let found = store.load(&goal).unwrap();
+    let links: Vec<String> = found.item.unwrap().links.into_iter().filter(|link| link.rel == "requires").map(|link| link.id).collect();
+    assert_eq!(links.len(), 3);
+    let stored = |id: &str| {
+        let bytes = store.git().blob(&found.tip, &Item::path(id)).unwrap().expect("the goal carries the requirement");
+        (store.load(id).unwrap().item.unwrap(), kinds::requirement(&bytes).unwrap())
+    };
+    let (volume, volume_spec) = stored(&links[0]);
+    let (envelope, envelope_spec) = stored(&links[1]);
+    let (plain, plain_spec) = stored(&links[2]);
+    // The person's words stay the title; the limit is recorded beside them.
+    assert_eq!(volume.title, "Volume at most 20,000 cubic millimeters");
+    assert_eq!(volume.extra["volume_limit"], json!({"path": "Bracket.sc", "max_mm3": 20000.0}));
+    assert!(volume.extra.get("envelope").is_none());
+    assert_eq!(envelope.title, "Fits in 20 x 30 x 35 mm");
+    assert_eq!(envelope.extra["envelope"], json!({"path": "Bracket.sc", "max_mm": [20.0, 30.0, 35.0]}));
+    assert!(envelope.extra.get("volume_limit").is_none());
+    assert_eq!(plain_spec.constraint, kinds::Constraint::Manual);
+    assert!(plain.extra.get("volume_limit").is_none() && plain.extra.get("envelope").is_none());
+    // In force at once, as a plain form requirement is: nothing waits for a confirmation.
+    for spec in [&volume_spec, &envelope_spec, &plain_spec] {
+        assert_eq!(spec.state, kinds::RequirementState::Confirmed);
+        assert_eq!(spec.confirmed_by.as_deref(), Some("alice"));
+    }
+    // The same limits through the existing routes store the same members.
+    let tip = store.load(&goal).unwrap().tip;
+    let card_volume = store.create_panel_requirement(&actor, "card-volume", &goal, &tip, "Limit volume",
+        kinds::Constraint::VolumeLimit { path: "Bracket.sc".into(), max_mm3: 20000.0 }).unwrap();
+    let old = store.load(&links[2]).unwrap();
+    store.edit_panel_requirement(&actor, &links[2], &old.tip, "Keep the mounting holes",
+        Some(kinds::Constraint::Envelope { path: "Bracket.sc".into(), max_mm: [20.0, 30.0, 35.0] })).unwrap();
+    let card_volume = store.load(&card_volume).unwrap().item.unwrap();
+    let card_envelope = store.load(&links[2]).unwrap().item.unwrap();
+    assert_eq!(card_volume.extra["volume_limit"], volume.extra["volume_limit"]);
+    assert_eq!(card_envelope.extra["envelope"], envelope.extra["envelope"]);
+    let members = |item: &Item| item.extra.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(members(&card_volume), members(&volume), "the same members, no more and no fewer");
+    assert_eq!(members(&card_envelope), members(&envelope));
+}
+
+#[test]
+fn panel_delegate_refuses_an_invalid_limit_before_recording_anything() {
+    use intcad_project::work_items::{Actor, WorkItems, store::GoalDelegation};
+    let (root, _) = project();
+    let store = WorkItems::open(&root).unwrap();
+    let actor = Actor::human("alice").unwrap();
+    let before = store.git().text(&["show-ref"]).unwrap();
+    let good_volume = json!({"kind": "volume", "design": "Bracket.sc", "max_mm3": 20000.0});
+    let good_envelope = json!({"kind": "envelope", "design": "Bracket.sc", "max_mm": [20.0, 30.0, 35.0]});
+    // The second requirement is the wrong one each time: the first must not be left behind.
+    for (name, envelope) in [
+        ("a zero extent", json!({"kind": "envelope", "design": "Bracket.sc", "max_mm": [20.0, 0.0, 35.0]})),
+        ("a negative extent", json!({"kind": "envelope", "design": "Bracket.sc", "max_mm": [20.0, -30.0, 35.0]})),
+        ("an extent beyond what the app measures", json!({"kind": "envelope", "design": "Bracket.sc", "max_mm": [20.0, 30.0, 1.0e7]})),
+        ("a limit on another design", json!({"kind": "envelope", "design": "Other.sc", "max_mm": [20.0, 30.0, 35.0]})),
+    ] {
+        let draft: GoalDelegation = serde_json::from_value(typed_handoff(good_volume.clone(), envelope))
+            .expect("the hand-off carries a limit with each requirement");
+        assert!(store.record_delegated_goal(&actor, "refused", &draft, false).is_err(), "{name} is refused");
+        assert_eq!(store.git().text(&["show-ref"]).unwrap(), before, "{name}: nothing was recorded");
+    }
+    for (name, volume) in [
+        ("a zero volume", json!({"kind": "volume", "design": "Bracket.sc", "max_mm3": 0.0})),
+        ("a negative volume", json!({"kind": "volume", "design": "Bracket.sc", "max_mm3": -1.0})),
+        ("a volume beyond what the app measures", json!({"kind": "volume", "design": "Bracket.sc", "max_mm3": 1.0e13})),
+        ("a volume limit on another design", json!({"kind": "volume", "design": "Other.sc", "max_mm3": 5.0})),
+    ] {
+        let draft: GoalDelegation = serde_json::from_value(typed_handoff(volume, good_envelope.clone()))
+            .expect("the hand-off carries a limit with each requirement");
+        assert!(store.record_delegated_goal(&actor, "refused", &draft, false).is_err(), "{name} is refused");
+        assert_eq!(store.git().text(&["show-ref"]).unwrap(), before, "{name}: nothing was recorded");
+    }
+    // A limit that is not three extents, or names something that is not a limit, never parses.
+    for malformed in [
+        json!({"kind": "envelope", "design": "Bracket.sc", "max_mm": [20.0, 30.0]}),
+        json!({"kind": "envelope", "design": "Bracket.sc"}),
+        json!({"kind": "volume", "design": "Bracket.sc", "max_mm3": "big"}),
+        json!({"kind": "mass", "design": "Bracket.sc", "max_g": 5.0}),
+    ] {
+        assert!(serde_json::from_value::<GoalDelegation>(typed_handoff(good_volume.clone(), malformed.clone())).is_err(), "{malformed}");
+    }
+    assert_eq!(store.git().text(&["show-ref"]).unwrap(), before);
+}
+
+#[test]
+fn panel_delegate_retry_of_a_typed_handoff_records_nothing_twice() {
+    use intcad_project::work_items::{Actor, WorkItems, store::GoalDelegation};
+    let (root, _) = project();
+    let store = WorkItems::open(&root).unwrap();
+    let actor = Actor::human("alice").unwrap();
+    let handoff = |max_mm3: f64| -> GoalDelegation {
+        serde_json::from_value(typed_handoff(
+            json!({"kind": "volume", "design": "Bracket.sc", "max_mm3": max_mm3}),
+            json!({"kind": "envelope", "design": "Bracket.sc", "max_mm": [20.0, 30.0, 35.0]}),
+        )).expect("the hand-off carries a limit with each requirement")
+    };
+    let goal = store.record_delegated_goal(&actor, "delegated", &handoff(20000.0), false).unwrap();
+    let refs = store.git().text(&["show-ref"]).unwrap();
+    assert_eq!(store.record_delegated_goal(&actor, "delegated", &handoff(20000.0), false).unwrap(), goal);
+    assert_eq!(store.git().text(&["show-ref"]).unwrap(), refs, "the retry recorded nothing");
+    let checked = serde_json::to_value(store.check_delegated_goal(&actor, "delegated", &handoff(20000.0)).unwrap()).unwrap();
+    assert_eq!(checked["status"], "recorded", "{checked}");
+    assert_eq!(checked["item"], goal.as_str());
+    // The same request with another limit is not this record: it is refused, not rewritten.
+    assert!(store.record_delegated_goal(&actor, "delegated", &handoff(5.0), false).is_err());
+    assert_eq!(store.git().text(&["show-ref"]).unwrap(), refs);
+}
+
 #[test]
 fn panel_delegate_standalone_requirement_retry_tolerates_a_goal_comment() {
     use intcad_project::work_items::{Actor, CreateDraft, WorkItems, kinds};

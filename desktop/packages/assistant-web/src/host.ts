@@ -501,6 +501,8 @@ export type TicketStringKey =
   | 'workItemsHandoffSubmit' | 'workItemsHandoffRecording' | 'workItemsHandoffRecorded' | 'workItemsHandoffOpen'
   | 'workItemsHandoffBound' | 'workItemsHandoffUnverified' | 'workItemsHandoffUnlinked' | 'workItemsHandoffRecheck'
   | 'workItemsHandoffPartial' | 'workItemsHandoffFinish'
+  | 'workItemsHandoffChecks' | 'workItemsHandoffChecksHint' | 'workItemsHandoffVolumeInvalid'
+  | 'workItemsHandoffEnvelopeInvalid' | 'workItemsHandoffLimitTooLarge' | 'workItemsHandoffLimitsCleared'
   | 'workItemsSetupAction' | 'workItemsSetupHint'
   | 'workItemsRecordRecording' | 'workItemsRecordRecorded' | 'workItemsRecordNoChange' | 'workItemsRecordSuperseded'
   | 'workItemsRecordSupersededSaveAgain'
@@ -1170,9 +1172,11 @@ type WorkItemsSetDestination = { type: 'ticket_work_items_set_destination'; cont
 
 export type WorkItemsDesignChoice = { path: string; name: string };
 /** A stopped handoff whose request still exists: the page can reopen the form and finish it. */
+/** One requirement of a hand-off: plain text a person checks, or text with the limit the app measures. */
+export type WorkItemsHandoffRequirement = string | { text: string; constraint: RequestConstraint };
 export type WorkItemsPendingHandoff = {
   request: string; partial: boolean; description: string; design: string;
-  requirements: string[]; extract: boolean;
+  requirements: WorkItemsHandoffRequirement[]; extract: boolean;
 };
 export type WorkItemsRequirementWriteReceipt = {
   request: string; status: 'saved' | 'carryNeeded' | 'uncertain'; details?: string | null;
@@ -1183,7 +1187,7 @@ export type WorkItemsRequirementChange =
   | { operation: 'edit'; item: string; seen: string; title: string; constraint?: WorkItemsRequirementConstraint };
 type WorkItemsPanelRecord = (
   | { type: 'ticket_work_items_delegate_goal_check'; context: string; request: string }
-  | { type: 'ticket_work_items_delegate_goal'; draft: { description: string; design: string; requirements: string[]; extract: boolean } }
+  | { type: 'ticket_work_items_delegate_goal'; draft: { description: string; design: string; requirements: WorkItemsHandoffRequirement[]; extract: boolean } }
   | { type: 'ticket_work_items_requirement_write'; draft: WorkItemsRequirementChange }
 ) & { request: string; context: string };
 type WorkItemsOpenAssistant = { type: 'ticket_work_items_resume_goal'; context: string; generation: number; goal: string; seen: string; afterUndo?: true };

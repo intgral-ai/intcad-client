@@ -184,18 +184,8 @@ pub fn requirement(bytes: &[u8]) -> Result<RequirementSpec, KindError> {
     let volume_limit = decode::<VolumeLimitMember>(&document, "volume_limit")?;
     let envelope = decode::<EnvelopeMember>(&document, "envelope")?;
     let constraint = match (volume_limit, envelope) {
-        (Some(limit), None) => {
-            validate_path(&limit.path, "volume_limit")?;
-            require_bound(limit.max_mm3, MAX_VOLUME_MM3, "volume_limit", "max_mm3")?;
-            Constraint::VolumeLimit { path: limit.path, max_mm3: limit.max_mm3 }
-        }
-        (None, Some(envelope)) => {
-            validate_path(&envelope.path, "envelope")?;
-            for bound in envelope.max_mm {
-                require_bound(bound, MAX_ENVELOPE_MM, "envelope", "max_mm")?;
-            }
-            Constraint::Envelope { path: envelope.path, max_mm: envelope.max_mm }
-        }
+        (Some(limit), None) => Constraint::VolumeLimit { path: limit.path, max_mm3: limit.max_mm3 },
+        (None, Some(envelope)) => Constraint::Envelope { path: envelope.path, max_mm: envelope.max_mm },
         (None, None) => Constraint::Manual,
         (Some(_), Some(_)) => {
             return Err(KindError::Malformed {
@@ -204,6 +194,7 @@ pub fn requirement(bytes: &[u8]) -> Result<RequirementSpec, KindError> {
             });
         }
     };
+    validate_constraint(&constraint)?;
 
     let source = decode::<Source>(&document, "source")?;
     if let Some(path) = source.as_ref().and_then(|source| source.path.as_ref()) {
@@ -216,6 +207,23 @@ pub fn requirement(bytes: &[u8]) -> Result<RequirementSpec, KindError> {
         proposed_by: decode::<String>(&document, "proposed_by")?,
         confirmed_by: decode::<String>(&document, "confirmed_by")?,
     })
+}
+
+/// Whether a limit can be recorded: a canonical project path and bounds the app can measure
+/// (finite, greater than zero, within the largest the Engine handles). It reads nothing, so
+/// a caller can refuse an unusable limit before it writes anything.
+pub fn validate_constraint(constraint: &Constraint) -> Result<(), KindError> {
+    match constraint {
+        Constraint::VolumeLimit { path, max_mm3 } => {
+            validate_path(path, "volume_limit")?;
+            require_bound(*max_mm3, MAX_VOLUME_MM3, "volume_limit", "max_mm3")
+        }
+        Constraint::Envelope { path, max_mm } => {
+            validate_path(path, "envelope")?;
+            max_mm.iter().try_for_each(|bound| require_bound(*bound, MAX_ENVELOPE_MM, "envelope", "max_mm"))
+        }
+        Constraint::Manual => Ok(()),
+    }
 }
 
 /// Read a decision's typed members. An open decision has alternatives but no choice.

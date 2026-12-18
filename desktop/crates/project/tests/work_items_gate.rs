@@ -1203,6 +1203,44 @@ fn a_non_primitive_design_is_waivable_by_a_person() {
 }
 
 #[test]
+fn a_goal_with_one_waived_requirement_and_the_rest_passed_is_ready_for_a_person() {
+    let project = Project::new("waived-and-passed");
+    let volume = confirmed(
+        REQUIREMENT,
+        kinds::Constraint::VolumeLimit { path: "Bracket.sc".into(), max_mm3: 24_000.0 },
+    );
+    project.task(REQUIREMENT, &project.base, &volume, human());
+    // A limit on a design the app does not measure: not checked, so not the person's to tick.
+    let bounds = confirmed(
+        SECOND,
+        kinds::Constraint::Envelope { path: "Sketch.sc".into(), max_mm: [20.0, 30.0, 40.0] },
+    );
+    project.task(SECOND, &project.base, &bounds, human());
+    let goal = goal_with(&[REQUIREMENT, SECOND]);
+    let goal_tip = project.task(GOAL, &project.base, &goal, human());
+    let (candidate, tree) = project.candidate(
+        &goal_tip,
+        &[item_change(&volume), item_change(&bounds), ("Sketch.sc".into(), Some(sketch_design()))],
+    );
+
+    let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert_eq!(report_for(&report, REQUIREMENT).1, gate::RequirementVerdict::Pass);
+    assert!(matches!(report_for(&report, SECOND).1, gate::RequirementVerdict::Uncovered(_)));
+    assert!(!report.ready_for_human_acceptance(), "an unmeasured limit keeps the goal from review");
+
+    let decision = decision(&[SECOND], Some(waiver(&tree, &[SECOND])));
+    project.task(DECISION, &project.base, &decision, human());
+    let waived = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert_eq!(report_for(&waived, REQUIREMENT).1, gate::RequirementVerdict::Pass);
+    assert_eq!(report_for(&waived, SECOND).1, gate::RequirementVerdict::Waived { decision: DECISION.into() });
+    assert!(waived.satisfied, "{:?}", waived.reasons());
+    assert!(waived.ready_for_human_acceptance(), "a waived row and a passed row are ready for the person's review");
+    // The reply the Assistant reads names that row `waived`.
+    let rows = serde_json::to_value(&waived.requirements).unwrap();
+    assert!(rows.to_string().contains("\"waived\""), "{rows}");
+}
+
+#[test]
 fn an_older_confirmed_requirement_does_not_count_until_carried_again() {
     let project = Project::new("older-definition");
     let older = confirmed(REQUIREMENT, envelope([30.0, 30.0, 40.0]));

@@ -2,14 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { post } from '../host';
 import type { RequestConstraint, WorkItemsGoalProgress, WorkItemsHumanAnswer, WorkItemsHumanRequest, WorkItemsInbox } from '../host';
+import { limitDraft, limitOf, RequirementLimitFields } from './RequirementLimit';
+import type { LimitDraft } from './RequirementLimit';
 import { destinationChoices, workItemRequestId } from './shared';
 import { WorkItemsReview } from './WorkItemsReview';
 
 type Props = { inbox: WorkItemsInbox; goal: WorkItemsGoalProgress; context?: string; activation?: string };
-type Draft = {
-  seen: string; title: string; kind: RequestConstraint['kind']; design: string;
-  values: [string, string, string]; largerUnits: boolean;
-};
+type Draft = { seen: string; title: string } & LimitDraft;
 
 export function RequirementText({ description, quote, descriptionLabel }: {
   description?: string | null; quote?: string | null; descriptionLabel: string;
@@ -55,11 +54,7 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
   const submission = useRef<string>();
   const [submitting, setSubmitting] = useState(false);
   const initialDraft = (): Draft => ({
-    seen: row.seen ?? '', title: row.title, kind: constraint?.kind ?? 'manual',
-    design: constraint && 'design' in constraint ? constraint.design : designs[0]?.path ?? '',
-    values: constraint?.kind === 'envelope' ? constraint.max_mm.map(String) as Draft['values']
-      : [constraint?.kind === 'volume' ? String(constraint.max_mm3) : '', '', ''],
-    largerUnits: false,
+    seen: row.seen ?? '', title: row.title, ...limitDraft(constraint, designs[0]?.path ?? ''),
   });
   const [draft, setDraft] = useState<Draft | null>(() => editOnly ? initialDraft() : null);
   const [choice, setChoice] = useState<{ seen?: string; value: string }>();
@@ -89,22 +84,8 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
       if (!response.error) setDraft(null);
     }
   }, [response]);
-  const validModel = designs.some(design => design.path === draft?.design);
-  const values = draft?.values.map(Number) ?? [];
-  let bound: RequestConstraint | null = null;
-  if (draft) {
-    if (draft.kind === 'manual') bound = { kind: 'manual' };
-    if (draft.kind === 'volume' && validModel && values[0] > 0) {
-      const max = values[0] * (draft.largerUnits ? 1000 : 1);
-      if (max <= 1e12) bound = { kind: 'volume', design: draft.design, max_mm3: max };
-    }
-    if (draft.kind === 'envelope' && validModel) {
-      const dimensions = values.map(value => value * (draft.largerUnits ? 10 : 1));
-      if (dimensions.every(value => value > 0 && value <= 1e9)) {
-        bound = { kind: 'envelope', design: draft.design, max_mm: [dimensions[0], dimensions[1], dimensions[2]] };
-      }
-    }
-  }
+  const limit = draft ? limitOf(draft, designs) : null;
+  const bound: RequestConstraint | null = limit && 'bound' in limit ? limit.bound : null;
   const targets = destinationChoices(words, goal.targetChoices ?? []);
   const selector = row.kind === 'setTarget';
   const action = {
@@ -133,41 +114,8 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
         <input className="block w-full rounded border border-border bg-background p-1" value={draft.title}
           maxLength={200} readOnly={!editing} onChange={event => setDraft({ ...draft, title: event.target.value })} />
       </label>
-      <label className="block">{words.type}
-        <select className="block w-full rounded border border-border bg-background p-1" value={draft.kind} aria-label={words.type}
-          aria-disabled={!editing} onChange={event => {
-            if (editing) setDraft({ ...draft, kind: event.target.value as Draft['kind'], largerUnits: false });
-          }}>
-          <option value="manual">{words.manual}</option>
-          <option value="volume">{words.volume}</option>
-          <option value="envelope">{words.envelope}</option>
-        </select>
-      </label>
-      {draft.kind !== 'manual' && <>
-        <label className="block">{words.design}
-          <select className="block w-full rounded border border-border bg-background p-1" value={draft.design} aria-label={words.design}
-            aria-disabled={!editing} onChange={event => { if (editing) setDraft({ ...draft, design: event.target.value }); }}>
-            <option value="">—</option>
-            {designs.map(design => <option key={design.path} value={design.path}>{design.name}</option>)}
-          </select>
-        </label>
-        <label className="block">{words.units}
-          <select className="block rounded border border-border bg-background p-1" value={draft.largerUnits ? 'cm' : 'mm'} aria-label={words.units}
-            aria-disabled={!editing} onChange={event => { if (editing) setDraft({ ...draft, largerUnits: event.target.value === 'cm' }); }}>
-            <option value="mm">{draft.kind === 'volume' ? 'mm³' : 'mm'}</option>
-            <option value="cm">{draft.kind === 'volume' ? 'cm³' : 'cm'}</option>
-          </select>
-        </label>
-        {(draft.kind === 'volume' ? [words.volume] : [words.axisX, words.axisY, words.axisZ]).map((label, index) =>
-          <label key={label} className="block">{label}
-            <input type="number" step="any" inputMode="decimal" className="block w-full rounded border border-border bg-background p-1"
-              value={draft.values[index]} readOnly={!editing} onChange={event => {
-                const values: Draft['values'] = [...draft.values];
-                values[index] = event.target.value;
-                setDraft({ ...draft, values });
-              }} />
-          </label>)}
-      </>}
+      <RequirementLimitFields draft={draft} words={words} designs={designs} editing={editing}
+        onChange={next => setDraft({ ...draft, ...next })} />
       {stale && <p role="status">{words.changed}</p>}
       {!review && <div className="flex flex-wrap gap-2">
         <Button size="sm" type="submit" aria-disabled={!editing || !bound || !draft.title.trim()}>{words.save}</Button>
