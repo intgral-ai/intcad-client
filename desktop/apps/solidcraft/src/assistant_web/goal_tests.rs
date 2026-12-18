@@ -887,7 +887,7 @@ fn panel_delegate_records_the_limits_typed_in_the_form_and_shows_them_as_app_mea
     let envelope = row(&links[1]);
     assert_eq!(envelope["constraint"], json!({"kind":"envelope","design":"Box.sc","max_mm":[20.0,30.0,35.0]}), "{envelope}");
     assert_eq!(envelope["verdict"], "miss", "the app measured it: {envelope}");
-    assert_eq!(envelope["extents_mm"], json!([40.0, 40.0, 40.0]), "{envelope}");
+    assert_eq!(envelope["extentsMm"], json!([40.0, 40.0, 40.0]), "{envelope}");
     let plain = row(&links[2]);
     assert_eq!(plain["constraint"], json!({"kind":"manual"}), "{plain}");
     assert_eq!(plain["verdict"], "uncovered", "{plain}");

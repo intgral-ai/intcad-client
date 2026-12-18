@@ -127,6 +127,8 @@ pub struct RequirementProgress {
     pub description: String,
     pub verdict: Verdict,
     pub measured: Option<f64>,
+    /// The page reads the measured extents under this name.
+    #[serde(rename = "extentsMm")]
     pub extents_mm: Option<[f64; 3]>,
     pub waiver: Option<String>,
     pub source: Option<kinds::Source>,

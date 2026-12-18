@@ -8,6 +8,8 @@ import type { TicketsState, WorkItemDefinitionKind, WorkItemDefinitionPin, WorkI
 import { DefinitionNotice } from './WorkItemDefinitionMessages';
 import { GitIdentity } from './GitIdentity';
 import { TechnicalDetails } from './ErrorNotice';
+import { limitDraft, limitOf, RequirementLimitFields } from './RequirementLimit';
+import type { LimitDraft } from './RequirementLimit';
 import { workItemRequestId } from './shared';
 import { WorkItemsReview } from './WorkItemsReview';
 
@@ -16,6 +18,31 @@ export type DefinitionEditor = { pin: WorkItemDefinitionPin } & (
   | { operation: 'create'; goalOnly?: boolean; title?: string; description?: string; resume?: WorkItemsPendingHandoff }
   | { operation: 'edit'; item: string; title: string; description: string; goal?: boolean }
 );
+
+const requirementLines = (text: string) => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+
+/**
+ * Keep each requirement's limit with its own line while the person edits the list. Lines that
+ * did not change keep theirs, and so does a line edited in place. Where lines were added,
+ * removed or split, the changed ones start again as plain text: a limit is never moved onto
+ * different words.
+ */
+function realignLimits(before: string[], after: string[], limits: LimitDraft[]): LimitDraft[] {
+  const plain = () => limitDraft(null, '');
+  const at = (index: number) => limits[index] ?? plain();
+  let head = 0;
+  while (head < before.length && head < after.length && before[head] === after[head]) head++;
+  let tail = 0;
+  while (tail < before.length - head && tail < after.length - head
+    && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
+  const changedBefore = before.length - head - tail;
+  const changedAfter = after.length - head - tail;
+  return [
+    ...Array.from({ length: head }, (_, index) => at(index)),
+    ...Array.from({ length: changedAfter }, (_, index) => changedBefore === changedAfter ? at(head + index) : plain()),
+    ...Array.from({ length: tail }, (_, index) => at(before.length - tail + index)),
+  ];
+}
 
 export function GoalHandoffForm({ editor, context, designs, receipt, pending, inbox, words, canWrite, visible, onClose, onPark, onLocked, openAssistant }: {
   editor: Extract<DefinitionEditor, { operation: 'create' }>; context: string; designs: WorkItemsDesignChoice[];
@@ -26,7 +53,10 @@ export function GoalHandoffForm({ editor, context, designs, receipt, pending, in
 }) {
   const [description, setDescription] = useState(editor.resume ? editor.resume.description : [editor.title, editor.description].filter(Boolean).join('\n\n'));
   const [design, setDesign] = useState(editor.resume ? editor.resume.design : designs[0]?.path ?? '');
-  const [requirements, setRequirements] = useState(editor.resume ? editor.resume.requirements.join('\n') : '');
+  const resumed = editor.resume?.requirements ?? [];
+  const [requirements, setRequirements] = useState(resumed.map(row => typeof row === 'string' ? row : row.text).join('\n'));
+  // How each requirement line is checked, in the order of the lines.
+  const [limits, setLimits] = useState<LimitDraft[]>(() => resumed.map(row => limitDraft(typeof row === 'string' ? null : row.constraint, '')));
   const [extract, setExtract] = useState(editor.resume ? editor.resume.extract : false);
   const [request, setRequest] = useState<string | null>(editor.resume ? editor.resume.request : null);
   const [sending, setSending] = useState(false);
@@ -43,9 +73,16 @@ export function GoalHandoffForm({ editor, context, designs, receipt, pending, in
   const busy = sending || (request !== null && !noAnswer && !current && !resuming);
   const saved = current?.status === 'recorded';
   const acted = useRef(false);
-  const lines = requirements.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const lines = requirementLines(requirements);
+  // A limit typed here applies to the design this goal is for, so it follows that choice.
+  const checks = lines.map((_, at) => limitOf({ ...(limits[at] ?? limitDraft(null, '')), design }, designs));
+  const limitWords = inbox?.words;
+  const problems = {
+    design: null, volume: words.workItemsHandoffVolumeInvalid, envelope: words.workItemsHandoffEnvelopeInvalid,
+    tooLarge: words.workItemsHandoffLimitTooLarge,
+  };
   const ready = description.trim() && designs.some(choice => choice.path === design) && lines.length <= 64
-    && lines.every(line => new TextEncoder().encode(line).length <= 800);
+    && lines.every(line => new TextEncoder().encode(line).length <= 800) && checks.every(check => 'bound' in check);
   useEffect(() => { if (visible) intent.current?.focus(); }, [visible]);
   useLayoutEffect(() => { onLocked(busy || verificationNeeded); }, [busy, verificationNeeded, onLocked]);
   useEffect(() => {
@@ -72,7 +109,12 @@ export function GoalHandoffForm({ editor, context, designs, receipt, pending, in
     setNoAnswer(false);
     setSending(true);
     const answer = (ok: boolean) => { setSending(false); setNoAnswer(!ok); };
-    ask({ type: 'ticket_work_items_delegate_goal', context, request: id, draft: { description, design, requirements: lines, extract } }, answer);
+    // A plain requirement is sent as its text, as before; one with a limit carries it.
+    const typed = lines.map((text, at) => {
+      const check = checks[at];
+      return 'bound' in check && check.bound.kind !== 'manual' ? { text, constraint: check.bound } : text;
+    });
+    ask({ type: 'ticket_work_items_delegate_goal', context, request: id, draft: { description, design, requirements: typed, extract } }, answer);
   }}>
     <h2 className="text-sm font-semibold">{words.workItemsGoalNew}</h2>
     <fieldset disabled={request !== null || !canWrite} className="space-y-2">
@@ -85,7 +127,24 @@ export function GoalHandoffForm({ editor, context, designs, receipt, pending, in
         {designs.map(choice => <option key={choice.path} value={choice.path}>{choice.name}</option>)}
       </select>
       <label className="block text-sm font-medium" htmlFor="work-item-goal-requirements">{words.workItemsHandoffRequirements}</label>
-      <Textarea id="work-item-goal-requirements" value={requirements} rows={3} maxLength={8000} onChange={event => setRequirements(event.target.value)} />
+      <Textarea id="work-item-goal-requirements" value={requirements} rows={3} maxLength={8000} onChange={event => {
+        setLimits(realignLimits(lines, requirementLines(event.target.value), limits));
+        setRequirements(event.target.value);
+      }} />
+      {limitWords && lines.length > 0 && <div data-work-items-handoff-checks className="space-y-2">
+        <p className="text-sm font-medium">{words.workItemsHandoffChecks}</p>
+        <p className="text-xs text-muted-foreground">{words.workItemsHandoffChecksHint}</p>
+        {lines.map((line, at) => {
+          const check = checks[at];
+          const problem = 'problem' in check ? problems[check.problem] : null;
+          return <fieldset key={at} data-work-items-handoff-requirement className="min-w-0 space-y-1 rounded border border-border p-2 text-sm">
+            <legend className="break-words px-1"><bdi>{line}</bdi></legend>
+            <RequirementLimitFields draft={{ ...(limits[at] ?? limitDraft(null, '')), design }} words={limitWords} designs={designs}
+              editing fixedDesign onChange={next => setLimits(lines.map((_, index) => index === at ? next : limits[index] ?? limitDraft(null, '')))} />
+            {problem && <p role="alert">{problem}</p>}
+          </fieldset>;
+        })}
+      </div>}
       <label className="flex items-start gap-2 text-sm">
         <input type="checkbox" checked={extract} onChange={event => setExtract(event.target.checked)} className="mt-1" />
         {words.workItemsHandoffExtract}

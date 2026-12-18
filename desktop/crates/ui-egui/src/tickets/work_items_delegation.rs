@@ -3,7 +3,9 @@
 
 use std::{path::PathBuf, sync::mpsc, time::{Duration, Instant}};
 
-use intcad_project::work_items::{Actor, WorkItems, format, kinds, panel::DefinitionResult, store::GoalDelegation};
+use intcad_project::work_items::{
+    Actor, WorkItems, format, kinds, panel::DefinitionResult, store::{DelegatedRequirement, GoalDelegation},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -83,7 +85,8 @@ pub(super) struct PendingHandoff {
     partial: bool,
     description: String,
     design: String,
-    requirements: Vec<String>,
+    /// Each requirement as the form sent it: plain text, or text with its limit.
+    requirements: Vec<DelegatedRequirement>,
     extract: bool,
 }
 
@@ -198,6 +201,17 @@ fn unavailable() -> String {
     crate::i18n::tr_reading("ui.work_items_handoff_unverified").to_owned()
 }
 
+/// Refuse a hand-off whose requirement carries a limit that cannot be used, before any writer
+/// starts: say so in plain words, and tell the form nothing of this request exists so the
+/// person can correct the limit and hand the goal over again.
+fn refuse_limit(app: &mut SolveApp, checkout: &WorkItemsRootKey, request: &str) -> String {
+    const WORDS: &str = "ui.work_items_handoff_limit_refused";
+    app.tickets.work_items_delegation.notice = Some((checkout.clone(), WORDS));
+    let context = app.tickets.work_items.context();
+    app.tickets.work_items.finish_delegated_definition(&context, request.to_owned(), DefinitionResult::Absent);
+    crate::i18n::tr_reading(WORDS).to_owned()
+}
+
 pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &Value) -> Result<(), String> {
     action["context"].as_str().filter(|context| *context == app.tickets.work_items.context())
         .ok_or(super::STALE_PAGE)?;
@@ -279,7 +293,15 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, actio
         {
             return Err(unavailable());
         }
-        let draft: GoalDelegation = serde_json::from_value(action["draft"].clone()).map_err(|_| unavailable())?;
+        // A requirement the form sent with a limit is checked here, from the message alone: a
+        // limit that is not three positive extents or a positive volume the app can measure,
+        // or that names another design than the goal's, records nothing.
+        let typed = action["draft"]["requirements"].as_array().is_some_and(|rows| rows.iter().any(Value::is_object));
+        let draft = match serde_json::from_value::<GoalDelegation>(action["draft"].clone()) {
+            Ok(draft) if draft.limit_fault().is_none() => draft,
+            Err(_) if !typed => return Err(unavailable()),
+            _ => return Err(refuse_limit(app, &owner.checkout, &request)),
+        };
         (Change::Goal(draft.clone()), Some(draft))
     } else {
         (Change::Requirement(serde_json::from_value(action["draft"].clone()).map_err(|_| unavailable())?), None)
@@ -304,6 +326,8 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, actio
     let attempt = definition_write.then(|| app.tickets.work_items_delegation.begin_attempt());
     let pipeline = &mut app.tickets.work_items_delegation;
     if definition.is_none() { pipeline.requirement = None; }
+    // A new hand-off replaces what was said about the last one.
+    if definition_write { pipeline.notice = None; }
     pipeline.writing = Some(Writing { owner, attempt, request, definition, checking: false, reply });
     ctx.request_repaint();
     Ok(())
