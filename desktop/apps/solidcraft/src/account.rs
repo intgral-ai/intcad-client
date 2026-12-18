@@ -1478,6 +1478,19 @@ impl AccountService for HttpSessionAccountService {
         if receipt.is_ok() && self.bridge_generation_matches(scope) {
             self.settled.received(scope, self.generation, received_at);
         }
+        // An operation the ledger has a row for keeps its stored credentials until that row
+        // is terminal, because a row that could not be written is settled again from them. An
+        // operation with no row (Direct Control) has no such later step: the server's terminal
+        // answer is its end. Its renewal was retired before this settlement, and nothing looks
+        // it up again, so its proof and settlement credential go now. A ledger that cannot be
+        // read, or an answer that is not terminal, keeps them.
+        if matches!(&receipt, Ok(status) if status.is_terminal())
+            && let Some(root) = &self.ledger_root
+            && let Ok(ledger) = FileOperationStore::open(root)
+            && matches!(ledger.load(operation), Ok(None))
+        {
+            let _ = self.credentials.forget_operation(operation);
+        }
         receipt
     }
 
