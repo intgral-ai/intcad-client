@@ -13998,6 +13998,137 @@ fn only_measured_requirements_from_the_form_make_the_goal_satisfied_and_ready_fo
     assert_eq!(row["unknown"], false, "{row}");
 }
 
+/// The goal's own pin as the page reads it from the open detail.
+#[cfg(unix)]
+fn shown_goal_pin(usable: &mut Goal, goal: &str) -> Value {
+    let state = usable.state();
+    let reference = format!("refs/heads/task/{goal}");
+    state["workItems"]["detail"]["locations"].as_array().expect("the goal's detail lists where it is")
+        .iter().find(|location| location["reference"] == reference.as_str() && location["error"].is_null())
+        .unwrap_or_else(|| panic!("the detail pins the goal: {}", state["workItems"]["detail"]))["tip"].clone()
+}
+
+/// What the page sends for "Review delivery": the acceptance review pinned to the goal tip the
+/// open detail shows.
+#[cfg(unix)]
+fn person_asks_for_the_review(usable: &mut Goal, goal: &str, request: &str) -> Value {
+    let tip = shown_goal_pin(usable, goal);
+    let state = usable.state();
+    usable.send(json!({"type":"ticket_work_items_goal_accept_review","page":state["workItemsGoalPage"],
+        "context":state["workItemsContext"],"item":goal,"tip":tip,"request":request})).unwrap();
+    usable.settle();
+    usable.state()["workItemsGoal"].clone()
+}
+
+/// A01 worked by the Assistant to a gate pass, with its turn at rest and the window still on
+/// the Assistant's copy, as the person finds it.
+#[cfg(unix)]
+fn a01_ready_for_the_persons_review() -> (String, Goal) {
+    let mut draft = a01_draft();
+    draft["requirements"].as_array_mut().unwrap().truncate(2);
+    let (gate, _, _, goal, mut usable) = form_gate(draft, Some(["20", "30", "32"]));
+    assert_eq!(gate["satisfied"], true, "{gate}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while usable.app.agent_chat.state() != ui::agent_chat::State::Ready {
+        assert!(Instant::now() < deadline, "the Assistant's turn never ended");
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    usable.inbox(|inbox| inbox["assistantTurn"] == "idle" && inbox["goals"].as_array().unwrap().iter()
+        .any(|row| row["goal"] == goal.as_str() && row["acceptanceReady"] == true));
+    // The person's project folder is on the delivery destination, as in a real window.
+    usable.git.text(&["checkout", "-q", "main"]).unwrap();
+    (goal, usable)
+}
+
+/// The real window, A01: the Assistant integrated its work into the goal while Tickets held a
+/// list read before that. "Review work" opens the goal, "Review delivery" opens the acceptance
+/// page, and "Deliver" records the delivery and its receipt.
+#[test]
+#[cfg(unix)]
+fn a_person_reviews_and_delivers_a_form_created_goal_after_the_assistants_turn() {
+    use intcad_project::work_items::WorkItems;
+    let (goal, mut usable) = a01_ready_for_the_persons_review();
+    let goal_tip = usable.git.resolve(&WorkItems::task_ref_for(&goal)).unwrap();
+    let main = usable.git.resolve("refs/heads/main").unwrap();
+    let context = usable.state()["workItemsContext"].clone();
+    usable.send(json!({"type":"ticket_work_items_open","context":context,"id":goal})).unwrap();
+    usable.settle_read();
+    assert_eq!(shown_goal_pin(&mut usable, &goal), goal_tip.as_str(),
+        "the goal the person opens is the goal as the Assistant left it");
+    let reply = person_asks_for_the_review(&mut usable, &goal, "acceptance");
+    assert_eq!(reply["status"], "acceptance_ready", "the person's review opens: {reply}");
+    let rows = reply["review"]["rows"].as_array().expect("the review lists the requirements");
+    assert!(rows.len() == 2 && rows.iter().all(|row| row["verdict"] == "pass" && row["manual"] == false), "{reply}");
+    assert_eq!(reply["review"]["canAccept"], true, "{reply}");
+    assert_eq!(usable.git.resolve("refs/heads/main").unwrap(), main, "review alone must not deliver");
+    let state = usable.state();
+    usable.send(json!({"type":"ticket_work_items_accept_deliver","page":state["workItemsGoalPage"],
+        "context":state["workItemsContext"],"item":goal,"tip":reply["tip"],"request":"deliver",
+        "review":reply["review"]["id"],"checked":[]})).unwrap();
+    usable.settle_publication();
+    let delivered = usable.state()["workItemsGoal"].clone();
+    assert_eq!(delivered["result"]["status"], "recorded", "{delivered}");
+    let after = usable.git.resolve("refs/heads/main").unwrap();
+    assert_ne!(after, main, "the delivery moved the destination");
+    let receipts = intcad_project::work_items::deliver::history(&usable.root, &goal, "refs/heads/main", &after)
+        .unwrap().receipts;
+    assert_eq!(receipts.len(), 1, "one delivery, one receipt");
+    assert!(receipts[0].present && !receipts[0].undone);
+    assert_eq!(receipts[0].event.extra["acceptance"]["reviewer"], "alice");
+    // What was delivered is the box the Assistant resized, byte for byte.
+    assert_eq!(usable.git.text(&["rev-parse", &format!("{after}:Box.sc")]).unwrap(),
+        usable.git.text(&["rev-parse", &format!("{goal_tip}:Box.sc")]).unwrap());
+}
+
+/// The goal was already open when its branch moved: the review is refused as moved, and after
+/// the page's Refresh the same person's next request opens it.
+#[test]
+#[cfg(unix)]
+fn a_review_refused_because_the_goal_moved_opens_after_refresh() {
+    use intcad_project::work_items::{Actor, WorkItems};
+    let (goal, mut usable) = a01_ready_for_the_persons_review();
+    let context = usable.state()["workItemsContext"].clone();
+    usable.send(json!({"type":"ticket_work_items_open","context":context,"id":goal})).unwrap();
+    usable.settle_read();
+    // Something else records on the goal while its page is open.
+    WorkItems::open(&usable.root).unwrap()
+        .comment(&goal, &Actor::human("alice").unwrap(), "Looks close.", None).unwrap();
+    let moved = usable.git.resolve(&WorkItems::task_ref_for(&goal)).unwrap();
+    assert_ne!(shown_goal_pin(&mut usable, &goal), moved.as_str(), "the open page still shows the older goal");
+    let refused = person_asks_for_the_review(&mut usable, &goal, "acceptance-stale");
+    assert_eq!(refused["status"], "failed", "{refused}");
+    assert_eq!(refused["error"]["refusal"], "checkout_changed", "{refused}");
+    assert_eq!(refused["error"]["action"], "refresh", "the page offers Refresh: {refused}");
+    let context = usable.state()["workItemsContext"].clone();
+    usable.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    usable.settle_read();
+    assert_eq!(shown_goal_pin(&mut usable, &goal), moved.as_str(), "Refresh rereads the goal's branch");
+    let reply = person_asks_for_the_review(&mut usable, &goal, "acceptance-again");
+    assert_eq!(reply["status"], "acceptance_ready", "the review opens after Refresh: {reply}");
+}
+
+/// Changing tabs ends the conversation's hold on the goal. What Tickets then knows about the
+/// goal is still everything the page needs to offer the review first.
+#[test]
+#[cfg(unix)]
+fn a_goal_the_gate_passes_stays_ready_for_review_without_a_bound_conversation() {
+    let (goal, mut usable) = a01_ready_for_the_persons_review();
+    assert!(ui::work_items_session::test_end_active_binding(&mut usable.app), "the turn left its goal bound");
+    let inbox = usable.inbox(|inbox| inbox["goals"].as_array().unwrap().iter()
+        .any(|row| row["goal"] == goal.as_str() && row["session"].is_null()));
+    let row = inbox["goals"].as_array().unwrap().iter().find(|row| row["goal"] == goal.as_str()).unwrap();
+    assert_eq!(row["acceptanceReady"], true, "{row}");
+    assert_eq!(row["satisfied"], true, "{row}");
+    assert_eq!(row["unknown"], false, "{row}");
+    assert!(row["outcome"].is_null(), "{row}");
+    let tasks = row["tasks"].as_array().unwrap();
+    assert!(tasks.len() == 1 && tasks[0]["integrated"] == true, "the Assistant's task is included: {row}");
+    assert!(row["requirements"].as_array().unwrap().iter().all(|requirement| requirement["verdict"] == "pass"), "{row}");
+}
+
 /// A01 through the product's own form and the packaged lane: the goal and its requirements are
 /// recorded by the panel's hand-off message, then the Assistant's chain runs to the gate.
 /// `sizes` are the box's new length, width and height; `None` leaves the box as it is.

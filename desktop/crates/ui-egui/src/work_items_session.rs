@@ -630,6 +630,13 @@ pub fn test_active_binding(app: &SolveApp) -> Option<(String, u64)> {
     app.work_items_session.active.as_ref().map(|binding| (binding.goal.clone(), binding.session))
 }
 
+/// Host tests: end the active binding, as moving the window to another copy does.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_end_active_binding(app: &mut SolveApp) -> bool {
+    let Some(binding) = app.work_items_session.active.clone() else { return false };
+    end(app, &binding).is_ok()
+}
+
 pub(crate) fn release_conversation(app: &mut SolveApp) {
     app.work_items_session.release_owned_by(&app.agent_chat.conversation);
 }
