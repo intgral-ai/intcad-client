@@ -5,6 +5,7 @@ synthetic tar.gz built in a private temporary directory; one optional local
 check outside the suite uses the controller's downloaded official archive.
 """
 
+from contextlib import redirect_stderr
 import hashlib
 import io
 from pathlib import Path
@@ -224,6 +225,27 @@ class GhCliDownloadTests(unittest.TestCase):
             path = gh.provision_from_environment(environment)
         self.assertEqual(path, Path(root.name) / "intcad-gh-cli/gh")
         self.assertEqual(output.read_text().splitlines(), [f"path={path}"])
+
+
+class GhCliFailureTests(unittest.TestCase):
+    def test_main_prints_fixed_refusal_and_unexpected_categories(self):
+        sentinel = "synthetic-gh-secret https://example.test/api"
+        cases = (
+            (gh.GhCliError(gh._FAILURE), gh._FAILURE),
+            (RuntimeError(sentinel), gh.FAILED_MESSAGE),
+        )
+        for error, expected in cases:
+            with self.subTest(error=type(error).__name__):
+                stderr = io.StringIO()
+                with patch.object(gh, "provision_from_environment",
+                                  side_effect=error), \
+                        patch.dict({"GH_TOKEN": sentinel}), \
+                        redirect_stderr(stderr):
+                    status = gh.main()
+                self.assertEqual(status, 1)
+                self.assertEqual(stderr.getvalue(), expected + "\n")
+                self.assertNotIn(sentinel, stderr.getvalue())
+                self.assertNotIn("example.test", stderr.getvalue())
 
 
 if __name__ == "__main__":

@@ -50,7 +50,7 @@ class DebProducerTests(unittest.TestCase):
                 redirect_stderr(stderr):
             status = workflow.main()
         self.assertEqual(status, 1)
-        self.assertEqual(stderr.getvalue().strip(), workflow.REFUSED_MESSAGE)
+        self.assertEqual(stderr.getvalue().strip(), workflow.FAILED_MESSAGE)
         self.assertNotIn(sentinel, stderr.getvalue())
 
     def test_appimage_readback_stores_only_verified_uploaded_member_bytes(self):

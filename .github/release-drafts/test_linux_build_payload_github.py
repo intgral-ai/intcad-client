@@ -205,7 +205,13 @@ class GitHubPayloadTests(fixture.PayloadFixture):
         status, stdout, stderr, spawn = self.run_main(**kwargs)
         self.assertEqual(status, 1)
         self.assertEqual(stdout, "")
-        self.assertEqual(stderr, bridge._FAILURE + "\n")
+        self.assertTrue(stderr.endswith("\n"))
+        message = stderr[:-1]
+        self.assertTrue(
+            message == bridge.REFUSED_MESSAGE
+            or message.startswith(bridge.REFUSED_MESSAGE + " "), message,
+        )
+        self.assertNotIn(TOKEN, stderr)
         return spawn
 
 
@@ -402,7 +408,10 @@ class TransportPurposeTests(GitHubPayloadTests):
                                  encoding="utf-8")
                 status, stdout, stderr, _ = self.run_main(environment=environment)
                 self.assertEqual((status, stdout), (1, ""))
-                self.assertEqual(stderr, bridge._FAILURE + "\n")
+                self.assertEqual(
+                    stderr,
+                    bridge.REFUSED_MESSAGE
+                    + " inventory run lane mismatch\n")
 
     def test_release_caller_refuses_rehearsal_inventory(self):
         inventory = fixture.base_inventory(purpose="rehearsal", lane="linux")
@@ -411,8 +420,10 @@ class TransportPurposeTests(GitHubPayloadTests):
             receipt_name=RECEIPT_NAME,
         )
         status, stdout, stderr, _ = self.run_main(responses=responses)
-        self.assertEqual((status, stdout, stderr),
-                         (1, "", bridge._FAILURE + "\n"))
+        self.assertEqual(
+            (status, stdout, stderr),
+            (1, "", bridge.REFUSED_MESSAGE
+             + " inventory run purpose mismatch\n"))
 
 
 class TransportMetadataRefusalTests(GitHubPayloadTests):
@@ -1069,6 +1080,37 @@ class PayloadPreparationTests(fixture.PayloadFixture):
 
 
 class TransportFailureTests(GitHubPayloadTests):
+    def test_payload_refusal_reason_is_printed_after_fixed_category(self):
+        reason = "invalid Linux build no such record"
+        with patch.object(
+                payload, "verify_linux_build_payload",
+                side_effect=payload.LinuxBuildPayloadError(reason),
+        ):
+            status, stdout, stderr, _ = self.run_main()
+        self.assertEqual((status, stdout), (1, ""))
+        self.assertEqual(
+            stderr, bridge.REFUSED_MESSAGE + " " + reason + "\n")
+        self.assertNotIn(TOKEN, stderr)
+
+    def test_unexpected_error_prints_only_the_fixed_failed_category(self):
+        secret = f"{TOKEN} https://user:pass@example.test/api"
+        with patch.object(
+                bridge, "_verify_from_environment",
+                side_effect=RuntimeError(secret),
+        ):
+            status, stdout, stderr, _ = self.run_main()
+        self.assertEqual(
+            (status, stdout, stderr),
+            (1, "", bridge.FAILED_MESSAGE + "\n"),
+        )
+        with patch.object(
+                bridge, "_verify_from_environment",
+                side_effect=RuntimeError(secret),
+        ):
+            with self.assertRaisesRegex(
+                    RuntimeError, "^" + re.escape(bridge.FAILED_MESSAGE) + "$"):
+                bridge.verify_from_environment(self.environment())
+
     def test_failure_has_no_partial_output_and_never_prints_child_bytes_or_token(self):
         self.install_program(
             "import os, sys\n"

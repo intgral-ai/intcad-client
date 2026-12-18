@@ -1504,7 +1504,7 @@ class PhaseOutputTests(ConsumerFixture):
                 (consumer.Held(f"{sentinel} {self.directory}"),
                  78, consumer.HELD_MESSAGE),
                 (RuntimeError(f"{sentinel} {self.directory}"),
-                 1, consumer.REFUSED),
+                 1, consumer.FAILED_MESSAGE),
             ):
                 with self.subTest(mode=mode, error=type(error).__name__):
                     stdout, stderr = io.StringIO(), io.StringIO()
