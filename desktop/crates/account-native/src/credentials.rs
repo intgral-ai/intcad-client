@@ -2221,9 +2221,15 @@ mod tests {
         fail_delete: Arc<Mutex<BTreeSet<String>>>,
         get_calls: Arc<Mutex<usize>>,
         set_calls: Arc<Mutex<usize>>,
+        /// A store with no per-value cap, as on Linux and macOS.
+        unbounded: bool,
     }
 
     impl BoundedStore {
+        fn unbounded() -> Self {
+            Self { unbounded: true, ..Self::default() }
+        }
+
         fn insert_raw(&self, key: &str, value: &str) {
             self.entries.lock().unwrap().insert(key.to_owned(), value.to_owned());
         }
@@ -2295,7 +2301,7 @@ mod tests {
 
         fn set(&mut self, key: &str, secret: &str) -> Result<(), CredentialError> {
             *self.set_calls.lock().map_err(|_| unavailable())? += 1;
-            if !bounded_value(secret) {
+            if !self.unbounded && !bounded_value(secret) {
                 return Err(CredentialError { code: CredentialErrorCode::Unavailable, message: "credential exceeds the platform limit".into() });
             }
             self.entries.lock().map_err(|_| unavailable())?.insert(key.to_owned(), secret.to_owned());
@@ -2726,12 +2732,14 @@ mod tests {
 
     #[test]
     fn every_non_index_written_value_is_bounded_and_single_line() {
-        const CHECK_MAX_SECRET: usize = 1200;
+        // The largest ASCII secret one Windows credential value holds; the model store applies the
+        // Windows cap on every platform.
+        const CHECK_MAX_SECRET: usize = WINDOWS_CREDENTIAL_BYTES / 2;
         assert!(MAX_ACCOUNT_BYTES * 2 < WINDOWS_CREDENTIAL_BYTES);
         assert!(MAX_IDENTIFIER_BYTES * 2 < WINDOWS_CREDENTIAL_BYTES);
         assert!(MAX_SESSION_BINDING_BYTES * 2 < WINDOWS_CREDENTIAL_BYTES);
         assert!(MAX_INDEX_CHUNK_BYTES * 2 < WINDOWS_CREDENTIAL_BYTES);
-        assert!(CHECK_MAX_SECRET * 2 < WINDOWS_CREDENTIAL_BYTES);
+        assert!(CHECK_MAX_SECRET * 2 <= WINDOWS_CREDENTIAL_BYTES);
         let commit_max = LOGIN_COMMIT_DONE.len() + 1 + 39 + 1 + MAX_ACCOUNT_BYTES;
         assert!(commit_max * 2 < WINDOWS_CREDENTIAL_BYTES);
         let max_for = |key: &str| -> Option<usize> {
@@ -2758,7 +2766,7 @@ mod tests {
                 assert!(bounded_value(&value), "a non-index value must be single-line and fit the platform limit");
                 let max = max_for(&key).unwrap_or_else(|| panic!("unknown non-index key bound for {key}"));
                 assert!(value.len() <= max, "a non-index value exceeds its known bound");
-                assert!(max * 2 < WINDOWS_CREDENTIAL_BYTES);
+                assert!(max * 2 <= WINDOWS_CREDENTIAL_BYTES);
             }
             assert!(saw_non_index);
         };
@@ -2787,7 +2795,9 @@ mod tests {
         check_values(&stage_store);
         staging.abort_staged_login(staged).unwrap();
 
-        let too_long = "x".repeat(CHECK_MAX_SECRET + 1);
+        // One byte past what this platform's store can hold is refused before any write.
+        let platform_max = if cfg!(windows) { CHECK_MAX_SECRET } else { 2400 };
+        let too_long = "x".repeat(platform_max + 1);
         let mut oversized = CredentialSession::new(Box::new(BoundedStore::default()));
         assert!(oversized.complete_provider_login("provider_account_one", &too_long).is_err());
         let mut sign_in = CredentialSession::new(Box::new(BoundedStore::default()));
@@ -2805,6 +2815,47 @@ mod tests {
         assert!(CredentialHandoff::installation_credential(&mut session, "installation_oversized", Secret::new(too_long)).is_err());
         assert!(store.index_snapshot() == before, "an oversized value must be refused before touching the index");
         assert!(session.authenticated_scope().is_some());
+    }
+
+    #[test]
+    fn a_stored_secret_is_bounded_by_what_the_platform_can_hold() {
+        // Windows: one credential value holds 2560 bytes and a password is stored as UTF-16LE.
+        assert!(fits_stored_secret(&"x".repeat(1280), true));
+        assert!(!fits_stored_secret(&"x".repeat(1281), true));
+        assert!(fits_stored_secret(&"é".repeat(1280), true), "one UTF-16 unit each");
+        assert!(fits_stored_secret(&"😀".repeat(640), true), "two UTF-16 units each");
+        assert!(!fits_stored_secret(&"😀".repeat(641), true));
+        // Everything the Windows rule admits fits the model of the Windows store.
+        assert!(bounded_value(&"x".repeat(1280)) && !bounded_value(&"x".repeat(1281)));
+        // Elsewhere: the size the identity lifecycle and identity store accept for one token.
+        assert!(fits_stored_secret(&"x".repeat(2400), false));
+        assert!(!fits_stored_secret(&"x".repeat(2401), false));
+    }
+
+    /// A renewed access token is accepted by the identity lifecycle up to 2400 bytes. Publishing
+    /// it as the product session must not refuse a size the platform's store can hold, or every
+    /// later billed operation fails after a successful renewal.
+    #[test]
+    fn a_renewed_token_that_fits_the_platform_is_published_as_the_product_session() {
+        // 1201 and 1280 ASCII bytes fit one Windows credential value, so they fit everywhere.
+        for bytes in [1201, 1280] {
+            let mut session = signed_in_session(BoundedStore::default());
+            let scope = session.authenticated_scope().unwrap();
+            let renewed = "t".repeat(bytes);
+            session.update_product_session(&scope, &Secret::new(renewed.clone())).unwrap();
+            assert_eq!(WireCredentials::product_session(&session).map(|token| token.expose_secret().to_owned()), Some(renewed));
+            add_billed_operation(&mut session, 1).unwrap();
+        }
+        // Without the Windows cap, the whole renewal range is published.
+        if !cfg!(windows) {
+            let mut session = signed_in_session(BoundedStore::unbounded());
+            let scope = session.authenticated_scope().unwrap();
+            let renewed = "t".repeat(2400);
+            session.update_product_session(&scope, &Secret::new(renewed.clone())).unwrap();
+            assert_eq!(WireCredentials::product_session(&session).map(|token| token.expose_secret().to_owned()), Some(renewed));
+            add_billed_operation(&mut session, 1).unwrap();
+            assert!(session.update_product_session(&scope, &Secret::new("t".repeat(2401))).is_err());
+        }
     }
 
     #[test]
