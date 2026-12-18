@@ -36,7 +36,13 @@
       "target": "x86_64-unknown-linux-gnu",
       "format": "flatpak",
       "asset": "intcad-{version}-linux-x86_64.flatpak",
-      "supplemental": []
+      "supplemental": [
+        {
+          "name": "git-2.56.1.tar.xz",
+          "bytes": 8494608,
+          "sha256": "sha256:f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f"
+        }
+      ]
     },
     {
       "target": "x86_64-unknown-linux-gnu",
