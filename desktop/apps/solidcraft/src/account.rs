@@ -54,6 +54,8 @@ type ProductTransportFactory = Arc<dyn Fn() -> Box<dyn Transport + Send + Sync> 
 
 #[cfg(test)]
 use legacy_device_tests::{BrowserOpener, DeviceTransportFactory, SignInConfig, SignInTiming};
+#[cfg(test)]
+pub(crate) use tests::live as live_account;
 /// A rejected bearer needs status, refresh, then status again. Reserve five seconds per
 /// request plus five seconds for local bookkeeping, all on the restart worker.
 const RESTART_STATUS_TIMEOUT: Duration = Duration::from_secs(20);
@@ -983,6 +985,9 @@ pub struct AccountRuntime {
     _keyring_lock: Option<std::fs::File>,
     #[cfg(test)]
     login_seams: Option<(Arc<dyn BrowserLauncher>, LoginRunner)>,
+    /// Runs on the check's worker between its verification and its follow-up status read.
+    #[cfg(test)]
+    after_verify: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
     _identity_scratch: Option<tests::IdentityScratch>,
 }
@@ -1114,6 +1119,8 @@ impl AccountRuntime {
             #[cfg(test)]
             login_seams: None,
             #[cfg(test)]
+            after_verify: None,
+            #[cfg(test)]
             _identity_scratch: None,
         }
     }
@@ -1210,6 +1217,8 @@ impl AccountRuntime {
             transport: self.restart_transport.clone(),
             ledger_root: self.ledger.as_ref().map(|ledger| ledger.root().to_path_buf()),
             settled: self.settled.clone(),
+            #[cfg(test)]
+            after_verify: self.after_verify.clone(),
         })
     }
 
@@ -1491,6 +1500,8 @@ struct RestartVerifier {
     transport: Option<ProductTransportFactory>,
     ledger_root: Option<std::path::PathBuf>,
     settled: SettlementReporter,
+    #[cfg(test)]
+    after_verify: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl RestartVerifier {
@@ -1870,6 +1881,10 @@ impl DesktopAccountPort {
         let worker_cancel = cancel.clone();
         let worker = std::thread::Builder::new().name("intcad-account-restart".into()).spawn(move || {
             let verified = verifier.verify(&binding, &worker_cancel, trigger, recheck);
+            #[cfg(test)]
+            if let Some(hook) = &verifier.after_verify {
+                hook();
+            }
             let status = match &verified {
                 Ok(_) => verifier.identity.status(),
                 Err(IdentityError::SignedOut) => IdentityStatus::SignedOut,
@@ -9663,5 +9678,271 @@ mod tests {
         let requests = product.requests();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[1].url(), "https://api.example/v1/installations");
+    }
+
+    /// A signed-in desktop port over the real identity lifecycle, with handles a test uses to
+    /// make one background sign-in check meet a named condition. Nothing here scripts the port's
+    /// decision: each check runs on its own worker through the production path.
+    pub(crate) mod live {
+        use super::*;
+
+        pub(crate) const ACCOUNT: &str = "acct_desktop_0001";
+
+        /// What one background check meets.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum Check {
+            /// Nothing in its way.
+            Clean,
+            /// Another caller (a billed operation publishing its bearer) holds the identity
+            /// barrier while the check re-reads the status it has just verified.
+            StatusReadRaced,
+            /// The identity store cannot be read for the length of the check.
+            IdentityStoreUnreadable,
+            /// The product credential store cannot be read for the length of the check.
+            ProductStoreUnreadable,
+            /// The saved identity was signed out, as another process of this user would do.
+            SignedOut,
+            /// The saved identity now belongs to a different sign-in.
+            DifferentLogin,
+        }
+
+        #[derive(Clone)]
+        pub(crate) struct LiveAccount {
+            pub(super) port: Arc<Mutex<DesktopAccountPort>>,
+            identity_store: TestStore,
+            product_store: TestStore,
+            /// Set while the next check's status read is to be raced; released after the check.
+            race: Arc<Mutex<Option<Receiver<()>>>>,
+        }
+
+        struct Shared(Arc<Mutex<DesktopAccountPort>>);
+
+        impl AccountPort for Shared {
+            fn view(&self) -> AccountView { self.0.lock().unwrap().view() }
+            fn refresh_status(&mut self) -> Result<AccountView, Refusal> { self.0.lock().unwrap().refresh_status() }
+            fn sign_in(&mut self) -> Result<(), Refusal> { self.0.lock().unwrap().sign_in() }
+            fn poll(&mut self) -> Option<AccountView> { self.0.lock().unwrap().poll() }
+            fn sign_out(&mut self) -> Result<(), Refusal> { self.0.lock().unwrap().sign_out() }
+            fn switch_account(&mut self) -> Result<(), Refusal> { self.0.lock().unwrap().switch_account() }
+            fn delete_account_guide(&self) -> DeleteAccountGuide { self.0.lock().unwrap().delete_account_guide() }
+            fn begin_device_code(&self) -> Result<DeviceCode, Refusal> { self.0.lock().unwrap().begin_device_code() }
+            fn own_model_view(&self) -> Option<OwnModelView> { None }
+            fn take_lifecycle_event(&mut self) -> Option<LifecycleEvent> { self.0.lock().unwrap().take_lifecycle_event() }
+        }
+
+        impl LiveAccount {
+            /// A port whose saved sign-in for [`ACCOUNT`] was verified online and adopted.
+            pub(crate) fn signed_in() -> Self {
+                let (identity_store, product_store) = (TestStore::default(), TestStore::default());
+                let session = activate_session(&product_store);
+                let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, status_body_for(ACCOUNT).to_string().into_bytes()))]);
+                let config = account_config();
+                let desktop = DesktopAccountConfig {
+                    client: config.client.clone(),
+                    product: config.product.clone(),
+                    verification_origin: config.authkit.origin.clone(),
+                };
+                let (device, served) = (ScriptedDevice::default(), product.clone());
+                let mut runtime = fixture_runtime(session, desktop, &identity_store, product).with_sign_in_harness(
+                    config,
+                    Arc::new(move || Box::new(Arc::new(device.clone()))),
+                    Arc::new(move || Box::new(Arc::new(served.clone()))),
+                    Arc::new(VirtualTiming::default()),
+                    RecordingOpener::default().opener(),
+                );
+                let scope = runtime.authenticated_scope().unwrap();
+                let bearer = WireCredentials::product_session(&runtime.credentials).unwrap();
+                seed_identity(runtime.identity.as_ref().unwrap(), &scope, bearer);
+                // While armed, the check's worker finds the identity barrier held by a publishing
+                // caller for exactly its follow-up status read.
+                let race: Arc<Mutex<Option<Receiver<()>>>> = Arc::default();
+                let (armed, identity) = (Arc::clone(&race), runtime.identity.clone().unwrap());
+                runtime.after_verify = Some(Arc::new(move || {
+                    let Some(release) = armed.lock().unwrap().take() else { return };
+                    let (held, holding) = channel();
+                    let publisher = identity.clone();
+                    std::thread::spawn(move || {
+                        let lease = publisher.ensure(IdentityTrigger::Background, RESTART_STATUS_TIMEOUT).unwrap();
+                        publisher
+                            .with_current_lease(&lease, RESTART_STATUS_TIMEOUT, || {
+                                held.send(()).unwrap();
+                                // Publishing until the check has finished its status read.
+                                let _ = release.recv();
+                            })
+                            .unwrap();
+                    });
+                    holding.recv().unwrap();
+                }));
+                let startup = runtime.startup();
+                let mut port = DesktopAccountPort::new(runtime, &startup);
+                wait_for_restart(&port);
+                assert!(port.poll().expect("the verified restart is adopted").signed_in);
+                Self { port: Arc::new(Mutex::new(port)), identity_store, product_store, race }
+            }
+
+            /// The port for a window; this handle keeps driving its checks.
+            pub(crate) fn port(&self) -> Box<dyn AccountPort> {
+                Box::new(Shared(Arc::clone(&self.port)))
+            }
+
+            /// Run one due background check to completion under `check`. Its result waits for
+            /// the window's next poll, exactly as a finished worker's does.
+            pub(crate) fn background_check(&self, check: Check) {
+                let mut port = self.port.lock().unwrap();
+                wait_for_restart(&port);
+                let identity = port.runtime.identity.clone().unwrap();
+                let mut publishing = None;
+                match check {
+                    Check::Clean => {}
+                    Check::StatusReadRaced => {
+                        let (release, released) = channel();
+                        *self.race.lock().unwrap() = Some(released);
+                        publishing = Some(release);
+                    }
+                    Check::IdentityStoreUnreadable => self.identity_store.fail_get.store(true, Ordering::SeqCst),
+                    Check::ProductStoreUnreadable => self.product_store.fail_get.store(true, Ordering::SeqCst),
+                    Check::SignedOut => {
+                        identity.sign_out().unwrap();
+                    }
+                    Check::DifferentLogin => {
+                        let now = unix_seconds();
+                        identity
+                            .adopt_verified_login("provider_other", "acct_other_0002", Secret::new("other_bearer"), Secret::new("other_refresh"),
+                                now, now + 600, "other_binding", None)
+                            .unwrap();
+                    }
+                }
+                port.next_identity_poll = Instant::now();
+                assert!(port.poll_identity().is_none(), "a due check starts on its worker and publishes nothing yet");
+                wait_for_restart(&port);
+                drop(publishing);
+                self.identity_store.fail_get.store(false, Ordering::SeqCst);
+                self.product_store.fail_get.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+
+    use live::{Check, LiveAccount};
+
+    /// What the window would adopt on its next logic tick: the port's poll, else its view.
+    fn adopt(account: &LiveAccount) -> AccountView {
+        let mut port = account.port.lock().unwrap();
+        port.poll().unwrap_or_else(|| port.view())
+    }
+
+    fn signed_in_as_before(view: &AccountView) -> bool {
+        view.signed_in && view.account_label.as_deref() == Some(live::ACCOUNT) && view.sign_in_state == SignInState::Idle
+    }
+
+    #[test]
+    fn a_background_check_that_verifies_the_sign_in_keeps_it() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::Clean);
+        assert!(signed_in_as_before(&adopt(&account)));
+        account.port.lock().unwrap().shutdown();
+    }
+
+    /// The run's first line: `saved sign-in no longer active after verification`, logged in the
+    /// middle of a billed operation. The check verified the sign-in; only its follow-up status
+    /// read lost the identity barrier to the operation publishing its bearer.
+    #[test]
+    fn a_status_read_raced_by_a_billed_operation_does_not_end_the_signed_in_view() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::StatusReadRaced);
+        assert!(signed_in_as_before(&account.port.lock().unwrap().view()), "the pending result does not show through the view");
+        let view = adopt(&account);
+        assert!(signed_in_as_before(&view), "one check that could not re-read its own verified sign-in changed the view: {view:?}");
+        let mut port = account.port.lock().unwrap();
+        assert!(port.take_lifecycle_event().is_none());
+        assert!(port.identity_binding.is_some());
+        port.shutdown();
+    }
+
+    /// The run's second line: `saved sign-in check failed (identity storage could not be used)`.
+    #[test]
+    fn an_unreadable_identity_store_does_not_end_the_signed_in_view_at_once() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::IdentityStoreUnreadable);
+        assert!(signed_in_as_before(&account.port.lock().unwrap().view()), "the pending result does not show through the view");
+        let view = adopt(&account);
+        assert!(signed_in_as_before(&view), "one check that could not read the store changed the view: {view:?}");
+        // The next check reads the store again and settles the question.
+        account.background_check(Check::Clean);
+        assert!(signed_in_as_before(&adopt(&account)));
+        account.port.lock().unwrap().shutdown();
+    }
+
+    /// The product credential store answering nothing is not a different sign-in: the identity
+    /// lifecycle has just confirmed the same login and nothing was revoked in this process.
+    #[test]
+    fn an_unreadable_product_store_is_not_reported_as_a_changed_session() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::ProductStoreUnreadable);
+        let view = adopt(&account);
+        assert!(signed_in_as_before(&view), "{view:?}");
+        account.port.lock().unwrap().shutdown();
+    }
+
+    #[test]
+    fn consecutive_unsettled_checks_keep_the_view_up_to_the_restore_budget_and_no_further() {
+        let account = LiveAccount::signed_in();
+        for attempt in 1..RESTORE_MAX_FAILURES {
+            account.background_check(Check::IdentityStoreUnreadable);
+            let view = adopt(&account);
+            assert!(signed_in_as_before(&view), "unsettled check {attempt} of {RESTORE_MAX_FAILURES}: {view:?}");
+        }
+        account.background_check(Check::IdentityStoreUnreadable);
+        assert_eq!(account.port.lock().unwrap().view().sign_in_state, SignInState::Recovering, "the last one shows through the view");
+        let view = adopt(&account);
+        assert!(!view.signed_in, "the sign-in could not be confirmed {RESTORE_MAX_FAILURES} times in a row: {view:?}");
+        assert_eq!(view.sign_in_state, SignInState::Recovering);
+        assert_eq!(view.account_label.as_deref(), Some(live::ACCOUNT), "the label stays while recovering");
+        {
+            let mut port = account.port.lock().unwrap();
+            assert!(port.take_lifecycle_event().is_none(), "an unconfirmed sign-in is not a sign-out");
+            assert!(port.identity_binding.is_some(), "the same login is still checked");
+        }
+        // The same login confirms on a later check and the view returns by itself.
+        account.background_check(Check::Clean);
+        assert!(signed_in_as_before(&adopt(&account)));
+        account.port.lock().unwrap().shutdown();
+    }
+
+    #[test]
+    fn a_signed_out_identity_revokes_at_once_whatever_came_before() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::IdentityStoreUnreadable);
+        assert!(signed_in_as_before(&adopt(&account)));
+        account.background_check(Check::SignedOut);
+        let view = adopt(&account);
+        assert!(!view.signed_in && view.account_label.is_none(), "{view:?}");
+        let mut port = account.port.lock().unwrap();
+        assert_eq!(port.take_lifecycle_event(), Some(LifecycleEvent::SignedOut));
+        assert!(port.identity_binding.is_none());
+        assert!(port.runtime.credentials.is_revoked() || port.runtime.credentials.authenticated_scope().is_none());
+        port.shutdown();
+    }
+
+    #[test]
+    fn a_different_saved_login_ends_the_signed_in_view_at_once() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::DifferentLogin);
+        let view = adopt(&account);
+        assert!(!view.signed_in, "{view:?}");
+        assert_eq!(view.sign_in_state, SignInState::Recovering);
+        assert!(!account.port.lock().unwrap().runtime.identity_ready.load(Ordering::Acquire));
+        account.port.lock().unwrap().shutdown();
+    }
+
+    #[test]
+    fn a_verified_check_whose_proof_no_longer_matches_ends_the_signed_in_view_at_once() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::Clean);
+        // The check verified the login it was started for; the port's own binding moved since.
+        account.port.lock().unwrap().identity_binding.as_mut().unwrap().generation += 1;
+        let view = adopt(&account);
+        assert!(!view.signed_in, "{view:?}");
+        assert_eq!(view.sign_in_state, SignInState::Recovering);
+        account.port.lock().unwrap().shutdown();
     }
 }
