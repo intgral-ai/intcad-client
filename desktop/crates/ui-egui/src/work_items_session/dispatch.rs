@@ -1851,6 +1851,18 @@ fn inspected_item(raw: &Value, summary: Value) -> Value {
     item
 }
 
+/// Why the app could not measure a requirement, in words the Assistant can repeat to a person:
+/// no item id, file or path. The project's own reason decides which sentence applies.
+fn uncovered_reason(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("no measurable constraint") =>
+            "This requirement has no measurable limit, so the app cannot check it. A person checks it.",
+        Some(text) if text.contains("single box") || text.contains("one box feature") =>
+            "The app measures only a design that is a single box, so it cannot check this requirement on this design. A person checks it.",
+        _ => "The app could not measure this requirement on this design. A person checks it.",
+    }
+}
+
 fn chat_result(kind: Kind, value: Value, bound: Option<&str>) -> Value {
     let item = |item: &Value| {
         let links: Vec<_> = item["links"]
@@ -1885,9 +1897,14 @@ fn chat_result(kind: Kind, value: Value, bound: Option<&str>) -> Value {
         }
         Kind::OpenDecisions => json!({"decisions":items("decisions")}),
         Kind::Gate => {
-            let requirements: Vec<_> = value["requirements"].as_array().into_iter().flatten().map(|row|
-                json!({"id":row["id"], "verdict":row["verdict"], "decision":row["decision"]})
-            ).collect();
+            let requirements: Vec<_> = value["requirements"].as_array().into_iter().flatten().map(|row| {
+                let mut shown = json!({"id":row["id"], "verdict":row["verdict"], "decision":row["decision"]});
+                // An uncovered row says why, so the Assistant does not try to change it with tools.
+                if row["verdict"] == "uncovered" {
+                    shown["reason"] = json!(uncovered_reason(row["reason"].as_str()));
+                }
+                shown
+            }).collect();
             json!({"current":value["current"], "satisfied":value["satisfied"], "openDecisions":value["openDecisions"],
                 "unintegratedTickets":value["unintegratedTickets"], "requirements":requirements,
                 "confirmedRequirements":value["confirmedRequirements"]})
