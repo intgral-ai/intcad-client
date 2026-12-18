@@ -21,15 +21,44 @@ export type DefinitionEditor = { pin: WorkItemDefinitionPin } & (
 
 const requirementLines = (text: string) => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
 
+/** Where each requirement line's own words sit in the field's text, in the order of the lines. */
+function requirementRanges(text: string): { from: number; to: number }[] {
+  const ranges: { from: number; to: number }[] = [];
+  let at = 0;
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/\r$/, '');
+    const own = line.trim();
+    if (own) {
+      const from = at + line.indexOf(own);
+      ranges.push({ from, to: from + own.length });
+    }
+    at += raw.length + 1;
+  }
+  return ranges;
+}
+
+/**
+ * Whether a changed line is still the same requirement being edited. The test is that part of
+ * the old line survives in place: it still begins or still ends as it did, so what changed is
+ * what the person typed, corrected or pasted inside it. A line that shares neither its first
+ * nor its last character with the old one has nothing left of it; it is a new requirement.
+ */
+function editedWithin(before: string, after: string) {
+  return before[0] === after[0] || before[before.length - 1] === after[after.length - 1];
+}
+
 /**
  * Keep each requirement's limit with its own words while the person edits the list. Lines
  * that did not change keep theirs. A limit stays with a changed line only when exactly one
- * line became exactly one line, which is ordinary typing inside it. Every other change (lines
- * added, removed, split, joined, or several replaced at once, as a paste does) resets the
- * changed lines to plain text: a limit is never moved onto different words. `cleared` says a
- * limit the person had set was dropped that way.
+ * line became exactly one line, by an edit within that line (`editedWithin`), and the edit did
+ * not replace the whole line at once (`replacedWhole`: the selection that was typed or pasted
+ * over covered all of its words). Every other change (lines added, removed, split, joined,
+ * several replaced at once, or one replaced by another) resets the changed lines to plain
+ * text: a limit is never moved onto different words. `cleared` says a limit the person had
+ * set was dropped that way; `changed` names the lines of the new list the edit touched, or where removed lines were.
  */
-function realignLimits(before: string[], after: string[], limits: LimitDraft[]): { limits: LimitDraft[]; cleared: boolean } {
+function realignLimits(before: string[], after: string[], limits: LimitDraft[], replacedWhole: (line: number) => boolean):
+{ limits: LimitDraft[]; cleared: boolean; changed: number[] } {
   const plain = () => limitDraft(null, '');
   const at = (index: number) => limits[index] ?? plain();
   let head = 0;
@@ -39,7 +68,8 @@ function realignLimits(before: string[], after: string[], limits: LimitDraft[]):
     && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
   const changedBefore = before.length - head - tail;
   const changedAfter = after.length - head - tail;
-  const typing = changedBefore === 1 && changedAfter === 1;
+  const typing = changedBefore === 1 && changedAfter === 1
+    && editedWithin(before[head], after[head]) && !replacedWhole(head);
   return {
     limits: [
       ...Array.from({ length: head }, (_, index) => at(index)),
@@ -47,6 +77,7 @@ function realignLimits(before: string[], after: string[], limits: LimitDraft[]):
       ...Array.from({ length: tail }, (_, index) => at(before.length - tail + index)),
     ],
     cleared: !typing && Array.from({ length: changedBefore }, (_, index) => at(head + index)).some(limit => limit.kind !== 'manual'),
+    changed: changedAfter ? Array.from({ length: changedAfter }, (_, index) => head + index) : changedBefore ? [head] : [],
   };
 }
 
@@ -63,8 +94,20 @@ export function GoalHandoffForm({ editor, context, designs, receipt, pending, in
   const [requirements, setRequirements] = useState(resumed.map(row => typeof row === 'string' ? row : row.text).join('\n'));
   // How each requirement line is checked, in the order of the lines.
   const [limits, setLimits] = useState<LimitDraft[]>(() => resumed.map(row => limitDraft(typeof row === 'string' ? null : row.constraint, '')));
-  // An edit to the list dropped a limit the person had set; said until they set one or edit again.
-  const [limitsCleared, setLimitsCleared] = useState(false);
+  // An edit to the list dropped a limit the person had set: the lines it was dropped from.
+  // Said while they finish those lines, until they set a limit or edit another line.
+  const [clearedLines, setClearedLines] = useState<number[] | null>(null);
+  const limitsCleared = clearedLines !== null;
+  const requirementsField = useRef<HTMLTextAreaElement>(null);
+  // The selection the next input replaces, read before the field changes.
+  const replacing = useRef<{ from: number; to: number } | null>(null);
+  useEffect(() => {
+    const field = requirementsField.current;
+    if (!field) return;
+    const note = () => { replacing.current = { from: field.selectionStart, to: field.selectionEnd }; };
+    field.addEventListener('beforeinput', note);
+    return () => field.removeEventListener('beforeinput', note);
+  }, []);
   const [extract, setExtract] = useState(editor.resume ? editor.resume.extract : false);
   const [request, setRequest] = useState<string | null>(editor.resume ? editor.resume.request : null);
   const [sending, setSending] = useState(false);
@@ -135,10 +178,18 @@ export function GoalHandoffForm({ editor, context, designs, receipt, pending, in
         {designs.map(choice => <option key={choice.path} value={choice.path}>{choice.name}</option>)}
       </select>
       <label className="block text-sm font-medium" htmlFor="work-item-goal-requirements">{words.workItemsHandoffRequirements}</label>
-      <Textarea id="work-item-goal-requirements" value={requirements} rows={3} maxLength={8000} onChange={event => {
-        const realigned = realignLimits(lines, requirementLines(event.target.value), limits);
+      <Textarea ref={requirementsField} id="work-item-goal-requirements" value={requirements} rows={3} maxLength={8000} onChange={event => {
+        const replaced = replacing.current;
+        replacing.current = null;
+        const ranges = requirementRanges(requirements);
+        // Typed or pasted over a selection that covered all of that line's words.
+        const replacedWhole = (line: number) => !!replaced && replaced.to > replaced.from && !!ranges[line]
+          && replaced.from <= ranges[line].from && replaced.to >= ranges[line].to;
+        const realigned = realignLimits(lines, requirementLines(event.target.value), limits, replacedWhole);
         setLimits(realigned.limits);
-        setLimitsCleared(realigned.cleared);
+        if (realigned.cleared) setClearedLines(realigned.changed);
+        // Finishing a line whose limit was cleared keeps the notice; any other edit answers it.
+        else if (realigned.changed.length && !(realigned.changed.length === 1 && clearedLines?.includes(realigned.changed[0]))) setClearedLines(null);
         setRequirements(event.target.value);
       }} />
       {limitWords && lines.length > 0 && <div data-work-items-handoff-checks className="space-y-2">
@@ -153,7 +204,7 @@ export function GoalHandoffForm({ editor, context, designs, receipt, pending, in
             <RequirementLimitFields draft={{ ...(limits[at] ?? limitDraft(null, '')), design }} words={limitWords} designs={designs}
               editing fixedDesign onChange={next => {
                 setLimits(lines.map((_, index) => index === at ? next : limits[index] ?? limitDraft(null, '')));
-                setLimitsCleared(false);
+                setClearedLines(null);
               }} />
             {problem && <p role="alert">{problem}</p>}
           </fieldset>;

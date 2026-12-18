@@ -147,7 +147,9 @@ await fixture(async function editedRequirementListNeverMovesALimit(page, push, l
   // Ordinary typing inside one line keeps that line's limit.
   await list.fill('Volume under 20000\nKeep the corners sharp');
   await setVolume(0, '20000');
-  await list.fill('Volume at most 20,000 cubic millimeters\nKeep the corners sharp');
+  await list.evaluate(node => { node.focus(); node.setSelectionRange('Volume '.length, 'Volume under'.length); });
+  await page.keyboard.type('at most');
+  assert.equal(await list.inputValue(), 'Volume at most 20000\nKeep the corners sharp');
   assert.deepEqual(await kinds(), ['volume', 'manual'], `${name}: an edit inside one line keeps its limit`);
   assert.equal(await rows.nth(0).getByLabel(words.volume, { exact: true }).inputValue(), '20000');
   assert.equal(await cleared.count(), 0, `${name}: nothing was cleared, so nothing is said`);
