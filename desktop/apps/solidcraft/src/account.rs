@@ -2763,8 +2763,9 @@ impl DesktopAccountPort {
             } else if self.view.sign_in_state.recovering() && self.runtime.credentials.storage_failed() {
                 // Recovering would never end: every check of this run meets the same closed
                 // credentials. Stop in the state that offers Retry and Sign out.
-                solidcraft_engine::note!("account: the credential store refused a write earlier; the saved sign-in cannot be confirmed in this run");
+                solidcraft_engine::note!("account: the credential store refused a request earlier; the saved sign-in cannot be confirmed until Intcad restarts");
                 self.fail_restore();
+                self.view.storage_refused = true;
             }
             return Some(self.view.clone());
         }

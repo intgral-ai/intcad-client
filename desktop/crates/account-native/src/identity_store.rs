@@ -33,8 +33,9 @@ const RECORD_VERSION: u32 = 1;
 const COMMIT_KEY: &str = "session/commit";
 const ACTIVE_KEY: &str = "session/active";
 const OWNED_KEY: &str = "session/owned";
-/// The value of a reserved generation key. It is never read as a token: no commit names it.
-const RESERVED: &str = "reserved";
+/// One byte of a reserved generation key's value. No commit names a reserved generation, so it
+/// is never read; and if it were, a control character is neither a valid token nor valid meta.
+const RESERVED: &str = "\u{1f}";
 // A single generation that did not fit in the owned index during logout.
 const LOGOUT_REPAIR_KEY: &str = "session/logout-repair";
 const COMMIT_MAGIC: &str = "intcad-identity/1";
@@ -379,6 +380,10 @@ impl IdentityStore for CredentialIdentityStore {
         if !owned.contains(&generation) {
             owned.push(generation);
         }
+        if owned.len() > MAX_OWNED_GENERATIONS {
+            // A longer list could not be read back; refuse before writing it.
+            return Err(IdentityStoreError::Unavailable);
+        }
         // Track the generation before writing any of its keys, so an interrupted write can
         // always be cleaned up by a later commit or delete.
         self.write_owned(&owned)?;
@@ -411,34 +416,43 @@ impl IdentityStore for CredentialIdentityStore {
     }
 
     /// The provider spends the refresh token when it answers, so the replacement must be
-    /// storable before the request goes out. A store at capacity still rewrites an entry it
-    /// holds but accepts no new one: create the three entries now, as placeholders no reader
-    /// follows (readers go through the commit marker, which still names the current generation),
-    /// tracked in the owned list like any staged generation. A renewal that then fails leaves
-    /// them for its retry, which is for the same generation. A refused reservation removes what
-    /// it created and sends nothing.
+    /// storable before the request goes out. A store at capacity may refuse a new entry, or a
+    /// larger value, while it still accepts a smaller one in an entry it holds. So write the
+    /// three entries now at the largest size this store accepts for each (the token and meta
+    /// bounds `store_pending` enforces): storing the answer then only shrinks them. Readers go
+    /// through the commit marker, which still names the current generation, and the generation
+    /// is tracked in the owned list like any staged one. A renewal that then fails leaves the
+    /// placeholders for its retry, which is for the same generation. A refused reservation puts
+    /// back what it changed and sends nothing.
     fn reserve(&mut self, token_generation: u64) -> Result<(), IdentityStoreError> {
         let old_owned = self.read_owned()?;
         let mut owned = old_owned.clone();
         if !owned.contains(&token_generation) {
             owned.push(token_generation);
+            if owned.len() > MAX_OWNED_GENERATIONS {
+                // A longer list could not be read back; refuse before writing it.
+                return Err(IdentityStoreError::Unavailable);
+            }
             self.write_owned(&owned)?;
         }
-        let mut created = Vec::new();
-        let result = ["access", "refresh", "meta"].into_iter().try_for_each(|suffix| {
+        let mut changed = Vec::new();
+        let result = [("access", MAX_TOKEN_BYTES), ("refresh", MAX_TOKEN_BYTES), ("meta", MAX_META_BYTES)].into_iter().try_for_each(|(suffix, bytes)| {
             let key = Self::generation_key(token_generation, suffix);
-            if self.store.get(&key).map_err(|_| IdentityStoreError::Unavailable)?.is_none() {
-                self.store.set(&key, RESERVED).map_err(|_| IdentityStoreError::Unavailable)?;
-                created.push(key);
-            }
+            let previous = self.store.get(&key).map_err(|_| IdentityStoreError::Unavailable)?;
+            self.store.set(&key, &RESERVED.repeat(bytes)).map_err(|_| IdentityStoreError::Unavailable)?;
+            changed.push((key, previous));
             Ok(())
         });
         if result.is_err() {
             let mut cleared = true;
-            for key in created {
-                cleared &= self.store.delete(&key).is_ok();
+            for (key, previous) in changed {
+                cleared &= match previous {
+                    // What an interrupted earlier attempt left; smaller than the placeholder.
+                    Some(value) => self.store.set(&key, &value).is_ok(),
+                    None => self.store.delete(&key).is_ok(),
+                };
             }
-            // Keep the generation tracked unless every placeholder is confirmed gone.
+            // Keep the generation tracked unless everything is confirmed as it was.
             if cleared && owned != old_owned {
                 let _ = self.write_owned(&old_owned);
             }

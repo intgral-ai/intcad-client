@@ -177,6 +177,7 @@ fn store_failure(state: &mut SessionState, error: CredentialError) -> Credential
             solidcraft_engine::note!("account: the credential store refused a request ({:?}); account credentials are closed for this run", error.code);
         }
         state.locked = true;
+        state.refused.store(true, Ordering::SeqCst);
     }
     error
 }
@@ -535,6 +536,8 @@ pub struct CredentialSession {
     /// Monotonic revocation epoch. A reader that captured it before waiting for the session lock
     /// must not return authority after it changes, even if a newer cleanup cleared the boolean.
     epoch: Arc<AtomicU64>,
+    /// See [`SessionState::refused`].
+    refused: Arc<AtomicBool>,
 }
 
 struct SessionState {
@@ -556,6 +559,10 @@ struct SessionState {
     /// Only a fresh verified login can replace a failed session: revoke the old commit first,
     /// then unlock only after the new commit succeeds.
     locked: bool,
+    /// `locked` after a refusal, readable without this state's lock. Set when a store request
+    /// failed or a replacement could not be completed, cleared when a sign-in completes. The
+    /// short `locked` hold while a sign-in is being written is not mirrored.
+    refused: Arc<AtomicBool>,
 }
 
 /// A prepared login. Until the matching commit is written, even a fresh reader
@@ -589,8 +596,11 @@ impl StagedLogin {
 
 impl CredentialSession {
     pub fn new(store: Box<dyn CredentialStore + Send>) -> Self {
+        let refused = Arc::new(AtomicBool::new(false));
         Self {
+            refused: Arc::clone(&refused),
             inner: Arc::new(Mutex::new(SessionState {
+                refused,
                 store,
                 index: BTreeSet::new(),
                 index_order: Vec::new(),
@@ -745,9 +755,11 @@ impl CredentialSession {
         Ok(())
     }
 
-    /// Whether a failed store write closed this session's credentials for the process.
+    /// Whether a refused store request closed this session's credentials. Nothing reopens them
+    /// in this process short of a completed sign-in. Reads an atomic: a caller on the window's
+    /// thread never waits for a worker that holds the session lock across store IO.
     pub fn storage_failed(&self) -> bool {
-        self.inner.lock().map_or(true, |state| state.locked)
+        self.refused.load(Ordering::SeqCst)
     }
 
     /// Delete the stored proof and settlement credential of one operation, and a bounded number
@@ -1232,6 +1244,7 @@ impl CredentialSession {
             Err(error) => {
                 // This process stays closed even if the initial revocation write itself failed.
                 state.locked = true;
+                state.refused.store(true, Ordering::SeqCst);
                 Err(error)
             }
         }
@@ -1263,6 +1276,7 @@ impl CredentialSession {
         // not invalidate a fully committed login.
         discard_stage(&mut state);
         state.locked = false;
+        state.refused.store(false, Ordering::SeqCst);
         Ok(ProductLogin { account_id: staged.account.clone() })
     }
 
@@ -1373,10 +1387,12 @@ impl CredentialSession {
         match result {
             Ok(()) => {
                 state.locked = false;
+                state.refused.store(false, Ordering::SeqCst);
                 Ok(ProductLogin { account_id: account })
             }
             Err(error) => {
                 state.locked = true;
+                state.refused.store(true, Ordering::SeqCst);
                 Err(error)
             }
         }
@@ -1471,6 +1487,8 @@ fn clear_authority(state: &mut SessionState) -> Result<(), CredentialError> {
     let result = clear_authority_inner(state);
     if result.is_ok() {
         state.locked = was_locked;
+    } else {
+        state.refused.store(true, Ordering::SeqCst);
     }
     result
 }
@@ -2086,9 +2104,11 @@ fn adopt_persisted_account(state: &mut SessionState) -> Option<()> {
 fn remove_first_installation(state: &mut SessionState) {
     if state.store.delete(INSTALLATION_ID_KEY).is_err() {
         state.locked = true;
+        state.refused.store(true, Ordering::SeqCst);
     }
     if state.store.delete(INSTALLATION_CREDENTIAL_KEY).is_err() {
         state.locked = true;
+        state.refused.store(true, Ordering::SeqCst);
     }
     state.installation = None;
 }
