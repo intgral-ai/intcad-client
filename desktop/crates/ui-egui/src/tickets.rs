@@ -2320,8 +2320,9 @@ fn work_items_measured_chain(tools: &[String]) -> Option<String> {
     let integrate = find("work_item_integrate")?;
     let publish = find("work_item_integrate_publish")?;
     let gate = find("work_item_gate")?;
+    let check = find("work_item_check")?;
     Some(format!(
-        "Work Items turn: `{measure}`, `{inspect}` and `expect` on `{execute}`/`{batch}` are not available here — do not call or retry them. Read sizes with `{execute}` `parameters.list` and change geometry with `{set_parameter}` (or `parameters.change` / timeline edits) in your own contribution copy. After editing, call `{save}` with `{{}}`. Then for the copy → ticket: `{integrate}` with `{{\"item\":\"<ticket>\"}}`, then `{publish}` with `{{}}`. Then for ticket → goal: `{integrate}` with `{{\"item\":\"<ticket>\"}}`, then `{publish}` with `{{}}`. Then call `{integrate}` with `{{}}` for the goal review, and `{gate}` with `{{}}`: it returns the app's verdict for each requirement (pass or not yet, measured by the app) and any open decisions, not measured numbers — compute expected sizes from the parameters you set. Repeat until the gate passes. You cannot confirm requirements, accept or deliver: when the gate passes, tell the person the goal is ready for review."
+        "Work Items turn: `{measure}`, `{inspect}` and `expect` on `{execute}`/`{batch}` are not available here — do not call or retry them. Read sizes with `{execute}` `parameters.list` and change geometry with `{set_parameter}` (or `parameters.change` / timeline edits) in your own contribution copy. After editing, call `{save}` with `{{}}`. Then for the copy → ticket: `{integrate}` with `{{\"item\":\"<ticket>\"}}`, then `{publish}` with `{{}}`. Then for ticket → goal: `{integrate}` with `{{\"item\":\"<ticket>\"}}`, then `{publish}` with `{{}}`. Then call `{integrate}` with `{{}}` for the goal review, and `{gate}` with `{{}}`: it returns the app's verdict for each requirement (pass or not yet, measured by the app) and any open decisions, not measured numbers — compute expected sizes from the parameters you set. A verdict of `uncovered` comes with a `reason`, and no tool call changes it — do not call `{check}`, edit links or repeat the chain for it. If the reason says the requirement has no measurable limit, the person checks it themselves. Any other reason means the app could not measure this design for that limit: stop and tell the person which requirement the app could not measure and that they need to change it or decide about it, and do not say the goal is ready for review. Repeat the chain only while a requirement the app measures is not yet met. You cannot confirm requirements, accept or deliver: only when `current` is true, `openDecisions` and `unintegratedTickets` are both empty, and every requirement is `pass`, `waived`, `pending`, or `uncovered` for having no measurable limit, stop and tell the person the goal is ready for review, naming the requirements they must check themselves. Any other verdict (`miss`, `not_in_candidate`, `missing_task_branch`) is not ready."
     ))
 }
 
@@ -5167,6 +5168,12 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsHandoffPartial", "ui.work_items_handoff_partial"),
         ("workItemsHandoffFinish", "ui.work_items_handoff_finish"),
         ("workItemsHandoffRecheck", "ui.work_items_handoff_recheck"),
+        ("workItemsHandoffChecks", "ui.work_items_handoff_checks"),
+        ("workItemsHandoffChecksHint", "ui.work_items_handoff_checks_hint"),
+        ("workItemsHandoffVolumeInvalid", "ui.work_items_handoff_volume_invalid"),
+        ("workItemsHandoffEnvelopeInvalid", "ui.work_items_handoff_envelope_invalid"),
+        ("workItemsHandoffLimitTooLarge", "ui.work_items_handoff_limit_too_large"),
+        ("workItemsHandoffLimitsCleared", "ui.work_items_handoff_limits_cleared"),
         ("workItemsActivity", "ui.work_items_activity"),
         ("workItemsComment", "ui.work_items_comment"),
         ("workItemsCancel", "ui.work_items_cancel"),

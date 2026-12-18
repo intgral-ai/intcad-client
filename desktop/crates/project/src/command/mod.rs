@@ -193,6 +193,24 @@ pub fn window_create_refusal(host: &Host, params: &Value, enclosing: &str) -> Op
     work_items::window_create_refusal(host, params, enclosing)
 }
 
+/// Why the project cannot use the parameters of another bound-window write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowWriteRefusal {
+    /// A check was given reported `inputs` together with repository `paths` or `requirements`.
+    CheckInputsAndFiles,
+    /// Any other parameter the write rejects before it opens the project.
+    Invalid,
+}
+
+/// Whether [`execute_window_write`] would refuse these parameters before it opens the project,
+/// so before any write could start. It reads and writes nothing, and it runs the very check the
+/// command runs first, so it never refuses a call the command would have taken. `None` does not
+/// promise the write succeeds, and is also the answer for a command whose parameters cannot be
+/// judged without the project: every such check still runs in the command itself.
+pub fn window_write_refusal(host: &Host, id: &str, params: &Value) -> Option<WindowWriteRefusal> {
+    work_items::window_write_refusal(host, resolve_id(id)?, params)
+}
+
 /// Keep the native assistant's edit restrictions out of the ordinary project command.
 pub fn execute_window_edit(
     session: &Session, host: &Host, params: &Value, admit: &crate::work_items::action::WriteAdmission,
