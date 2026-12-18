@@ -3704,6 +3704,129 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
     }
 }
 
+/// What a `ticket_work_items_*` message from the Tickets page does to the window, as far as the
+/// Assistant's running turn is concerned.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanelEffect {
+    /// The person only looks: the handler writes nothing to the project, confirms or approves
+    /// nothing, prepares no review a confirmation could be bound to, and changes no account,
+    /// project or design. The loaded page stays the one a turn was admitted on (`goal::viewed`).
+    View,
+    /// Anything else, and anything not proven to be a view. Where the shared dispatch revokes
+    /// the page's reviews for such a message, it replaces the admission too (`goal::invalidate`).
+    Change,
+}
+
+/// Every `ticket_work_items_*` message the page can post, each classified once. A name that is
+/// not here is a [`PanelEffect::Change`]: a new message can never be treated as a view by
+/// omission, and the host test `every_tickets_panel_message_is_classified` fails until it is
+/// listed.
+#[cfg(not(target_arch = "wasm32"))]
+const WORK_ITEMS_MESSAGES: &[(&str, PanelEffect)] = {
+    use PanelEffect::{Change, View};
+    &[
+        ("ticket_work_items_accept_decline", Change),
+        ("ticket_work_items_accept_deliver", Change),
+        ("ticket_work_items_accept_later", Change),
+        ("ticket_work_items_close", View),
+        ("ticket_work_items_comment", Change),
+        ("ticket_work_items_compare", Change),
+        ("ticket_work_items_compare_cancel", Change),
+        ("ticket_work_items_compare_choose", Change),
+        ("ticket_work_items_compare_prepare", Change),
+        ("ticket_work_items_compare_preview", Change),
+        ("ticket_work_items_compare_publish", Change),
+        ("ticket_work_items_continue_goal", Change),
+        ("ticket_work_items_contribution_open", Change),
+        ("ticket_work_items_contribution_plan", Change),
+        ("ticket_work_items_contribution_start", Change),
+        ("ticket_work_items_create", Change),
+        ("ticket_work_items_create_project", Change),
+        ("ticket_work_items_decision_choose", Change),
+        ("ticket_work_items_decision_close", Change),
+        ("ticket_work_items_delegate_goal", Change),
+        ("ticket_work_items_delegate_goal_check", Change),
+        ("ticket_work_items_delivery_change_close", Change),
+        ("ticket_work_items_delivery_change_confirm", Change),
+        ("ticket_work_items_delivery_change_preview", Change),
+        ("ticket_work_items_delivery_confirm", Change),
+        ("ticket_work_items_delivery_open", Change),
+        ("ticket_work_items_edit", Change),
+        ("ticket_work_items_goal_acceptance_camera", Change),
+        ("ticket_work_items_goal_accept_review", Change),
+        ("ticket_work_items_goal_close", Change),
+        ("ticket_work_items_goal_confirm", Change),
+        ("ticket_work_items_goal_history", Change),
+        ("ticket_work_items_goal_review", Change),
+        ("ticket_work_items_history_close", Change),
+        ("ticket_work_items_history_read", Change),
+        ("ticket_work_items_history_targets", Change),
+        ("ticket_work_items_identity", Change),
+        ("ticket_work_items_lock_recover", Change),
+        ("ticket_work_items_notice_dismiss", Change),
+        ("ticket_work_items_open", View),
+        ("ticket_work_items_preview_close", Change),
+        ("ticket_work_items_preview_open", Change),
+        ("ticket_work_items_preview_orbit", Change),
+        ("ticket_work_items_preview_pan", Change),
+        ("ticket_work_items_preview_reset", Change),
+        ("ticket_work_items_preview_zoom", Change),
+        ("ticket_work_items_read_retry", Change),
+        ("ticket_work_items_record_inspect", Change),
+        ("ticket_work_items_record_now", Change),
+        ("ticket_work_items_record_retry", Change),
+        ("ticket_work_items_recovery_discard", Change),
+        ("ticket_work_items_recovery_force", Change),
+        ("ticket_work_items_recovery_keep", Change),
+        ("ticket_work_items_recovery_restore", Change),
+        ("ticket_work_items_recovery_run", Change),
+        ("ticket_work_items_refresh", Change),
+        ("ticket_work_items_request_open", Change),
+        ("ticket_work_items_request_respond", Change),
+        ("ticket_work_items_requirement_add", Change),
+        ("ticket_work_items_requirement_write", Change),
+        ("ticket_work_items_result_close", Change),
+        ("ticket_work_items_result_model", Change),
+        ("ticket_work_items_result_open", Change),
+        ("ticket_work_items_resume_goal", Change),
+        ("ticket_work_items_return_to_main", Change),
+        ("ticket_work_items_review_open", Change),
+        ("ticket_work_items_set_destination", Change),
+        ("ticket_work_items_setup", Change),
+        ("ticket_work_items_sign_in", Change),
+        ("ticket_work_items_snapshot_camera", Change),
+        ("ticket_work_items_snapshot_close", Change),
+        ("ticket_work_items_snapshot_model", Change),
+        ("ticket_work_items_snapshot_open", Change),
+        ("ticket_work_items_third_cancel", Change),
+        ("ticket_work_items_third_import", Change),
+        ("ticket_work_items_third_open", Change),
+    ]
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+fn work_items_message_effect(kind: &str) -> PanelEffect {
+    WORK_ITEMS_MESSAGES.iter().find(|(name, _)| *name == kind).map_or(PanelEffect::Change, |(_, effect)| *effect)
+}
+
+/// Host tests: every classified message, whether it is a view, and whether the page's request
+/// boundary admits it signed out as a read (`None`: the boundary does not know the name).
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_work_items_messages() -> Vec<(&'static str, bool, Option<bool>)> {
+    WORK_ITEMS_MESSAGES.iter().map(|(name, effect)| {
+        (*name, *effect == PanelEffect::View, page_message_access(name).map(|access| access == PageMessageAccess::Read))
+    }).collect()
+}
+
+/// Host tests: how a message name is treated, listed or not.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_work_items_message_is_view(kind: &str) -> bool {
+    work_items_message_effect(kind) == PanelEffect::View
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn page_sign_in_refusal(app: &mut SolveApp) -> String {
     app.tickets.error = None;
@@ -3918,12 +4041,11 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     if kind.starts_with("ticket_work_items_") && kind != "ticket_work_items_refresh"
         && action.get("context").and_then(serde_json::Value::as_str) == Some(app.tickets.work_items.context().as_str())
     {
-        if matches!(kind, "ticket_work_items_open" | "ticket_work_items_close") {
-            // Opening or closing an item only changes what the person reads. The reviews go as
-            // they always did; the loaded page stays the one the Assistant's turn was admitted on.
-            goal::viewed(&mut app.tickets);
-        } else {
-            goal::invalidate(&mut app.tickets);
+        match work_items_message_effect(kind) {
+            // The person only looks. The reviews go as they always did; the loaded page stays
+            // the one the Assistant's turn was admitted on.
+            PanelEffect::View => goal::viewed(&mut app.tickets),
+            PanelEffect::Change => goal::invalidate(&mut app.tickets),
         }
     }
     app.tickets.error = None;

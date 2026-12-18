@@ -10776,6 +10776,207 @@ fn what_ends_a_turns_work_items_tools_still_ends_them_after_the_person_views_the
     }
 }
 
+/// Every Tickets panel message that only shows the person something, with the payload the page
+/// sends for it on this fixture. The window's own table must classify exactly these as views.
+fn view_only_messages(usable: &mut Goal) -> Vec<Value> {
+    let state = usable.state();
+    let (context, page) = (state["workItemsContext"].clone(), state["workItemsGoalPage"].clone());
+    let main = usable.git.resolve("refs/heads/main").unwrap();
+    let tip = usable.tip.clone();
+    let motion = json!({"kind":"orbit","dx":4.0,"dy":2.0});
+    let mut messages = vec![
+        json!({"type":"ticket_work_items_open","id":"goal"}),
+        json!({"type":"ticket_work_items_close"}),
+        json!({"type":"ticket_work_items_refresh"}),
+        json!({"type":"ticket_work_items_read_retry","comparison":""}),
+        json!({"type":"ticket_work_items_history_targets","item":"goal"}),
+        json!({"type":"ticket_work_items_history_read","item":"goal","target":"refs/heads/main","tip":main}),
+        json!({"type":"ticket_work_items_history_close"}),
+        json!({"type":"ticket_work_items_compare_preview","comparison":"none","path":"Box.sc","stage":2}),
+        json!({"type":"ticket_work_items_notice_dismiss","root":usable.root,"commit":main,"at":0}),
+        json!({"type":"ticket_work_items_sign_in"}),
+        json!({"type":"ticket_work_items_review_open","open":true}),
+        json!({"type":"ticket_work_items_request_open","goal":"goal","item":"limit","request":"view-request"}),
+        json!({"type":"ticket_work_items_decision_close","goal":"goal","item":"limit"}),
+        json!({"type":"ticket_work_items_preview_open","goal":"goal","item":"limit","option":"a"}),
+        json!({"type":"ticket_work_items_preview_orbit","goal":"goal","item":"limit","option":"a","dx":4.0,"dy":2.0}),
+        json!({"type":"ticket_work_items_preview_pan","goal":"goal","item":"limit","option":"a","dx":4.0,"dy":2.0}),
+        json!({"type":"ticket_work_items_preview_zoom","goal":"goal","item":"limit","option":"a","factor":1.1}),
+        json!({"type":"ticket_work_items_preview_reset","goal":"goal","item":"limit","option":"a"}),
+        json!({"type":"ticket_work_items_preview_close","goal":"goal","item":"limit","option":"a"}),
+        json!({"type":"ticket_work_items_snapshot_open","item":"goal","request":"view-snapshot","target":"refs/heads/main","tip":main}),
+        json!({"type":"ticket_work_items_snapshot_model","request":"view-snapshot-model","snapshot":"view-snapshot","path":"Box.sc"}),
+        json!({"type":"ticket_work_items_snapshot_camera","snapshot":"view-snapshot","model":"Box.sc","motion":motion}),
+        json!({"type":"ticket_work_items_snapshot_close","snapshot":"view-snapshot"}),
+        json!({"type":"ticket_work_items_result_open","request":"view-result","generation":"1","commit":main}),
+        json!({"type":"ticket_work_items_result_model","request":"view-result-model","result":"view-result","path":"Box.sc"}),
+        json!({"type":"ticket_work_items_result_close","result":"view-result"}),
+        json!({"type":"ticket_work_items_goal_history","item":"goal","tip":tip,"request":"view-history"}),
+        json!({"type":"ticket_work_items_goal_close","item":"goal","tip":tip,"request":"view-history"}),
+        json!({"type":"ticket_work_items_goal_acceptance_camera","item":"goal","tip":tip,"review":"none","motion":motion}),
+        json!({"type":"ticket_work_items_delivery_change_close","item":"goal","tip":tip,"request":"view-change"}),
+    ];
+    for message in &mut messages {
+        message["context"] = context.clone();
+        message["page"] = page.clone();
+    }
+    messages
+}
+
+fn message_kind(message: &Value) -> String {
+    message["type"].as_str().expect("a message type").to_owned()
+}
+
+/// Send one page message and run the frames in which the window reads what it now shows.
+fn settle_panel_message(usable: &mut Goal, message: Value) -> Result<(), String> {
+    let sent = usable.send(message);
+    usable.settle_read();
+    for _ in 0..40 {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    settle_ready_window(usable);
+    sent
+}
+
+#[test]
+fn every_view_only_tickets_message_keeps_the_running_turns_work_items_tools() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let classified: std::collections::BTreeSet<String> = ui::tickets::test_work_items_messages().into_iter()
+        .filter(|(_, view, _)| *view).map(|(name, _, _)| name.to_owned()).collect();
+    let kinds: Vec<String> = view_only_messages(&mut Goal::new()).iter().map(message_kind).collect();
+    let mut wrong = Vec::new();
+    // The window's table and this list name the same views: a view added to one without the
+    // other, or a view the window still treats as a change, fails here.
+    let listed: std::collections::BTreeSet<String> = kinds.iter().cloned().collect();
+    for kind in listed.symmetric_difference(&classified) {
+        wrong.push(format!("{kind}: {}", if classified.contains(kind) { "a view with no payload in this test" } else { "not classified as a view" }));
+    }
+    for (index, kind) in kinds.iter().enumerate() {
+        let mut usable = Goal::new();
+        bind_window_goal_on_copy(&mut usable);
+        let (_billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+        settle_ready_window(&mut usable);
+        let pinned = ui::tickets::pin_readiness_generation(&mut usable.app);
+        assert_ne!(pinned, 0, "{kind}: the turn starts on a ready window");
+        let message = view_only_messages(&mut usable).remove(index);
+        let sent = settle_panel_message(&mut usable, message);
+        eprintln!("view message {kind}: handler answered {sent:?}");
+        if usable.state()["workItemsReady"] != true {
+            wrong.push(format!("{kind}: the window is no longer ready"));
+            continue;
+        }
+        let live = ui::tickets::test_readiness_generation(&usable.app);
+        if live != pinned {
+            wrong.push(format!("{kind}: minted admission {live}, the turn pinned {pinned}"));
+            continue;
+        }
+        let listed = packaged_list(&mut usable, &scope);
+        if listed["result"]["isError"] == true || !listed["result"]["structuredContent"]["items"].is_array() {
+            wrong.push(format!("{kind}: the same turn's read was refused: {listed}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} view message(s) ended the turn's Work Items tools:\n  {}", wrong.len(), wrong.join("\n  "));
+}
+
+#[test]
+fn a_tickets_message_that_changes_something_still_ends_the_turns_work_items_tools() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    for kind in [
+        "ticket_work_items_comment", "ticket_work_items_compare", "ticket_work_items_delivery_open",
+        "ticket_work_items_compare_cancel", "ticket_work_items_setup",
+    ] {
+        assert!(!ui::tickets::test_work_items_message_is_view(kind), "{kind} is a change");
+        let mut usable = Goal::new();
+        bind_window_goal_on_copy(&mut usable);
+        let (billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+        settle_ready_window(&mut usable);
+        let pinned = ui::tickets::pin_readiness_generation(&mut usable.app);
+        let state = usable.state();
+        let main = usable.git.resolve("refs/heads/main").unwrap();
+        let message = json!({"type":kind, "context":state["workItemsContext"],
+            "page":state["workItemsGoalPage"], "id":"goal", "tip":usable.tip, "request":"change-1",
+            "text":"From the person", "source":"refs/heads/main", "target":"refs/heads/main", "targetTip":main,
+            "comparison":"none"});
+        let _ = settle_panel_message(&mut usable, message);
+        assert_ne!(ui::tickets::test_readiness_generation(&usable.app), pinned,
+            "{kind}: the admission the turn pinned is still the live one");
+        assert_eq!(ui::tickets::test_expected_readiness(&usable.app), pinned, "{kind}: the turn was re-pinned");
+        let before = usable.git.text(&["show-ref"]).unwrap();
+        let began = billing.began();
+        let document = usable.app.session.document_stamp();
+        for (name, arguments) in [
+            ("work_item_list", json!({})),
+            ("work_item_create", json!({"kind":"ticket","title":"After the person's change"})),
+        ] {
+            let request = ui::agent_chat::test_packaged_cad_tool(&mut usable.app, scope.clone(), document.clone(), name, arguments);
+            let refused = super::work_items_record_tests::settle_bridge_tool(&mut usable.app, &usable.ctx, request, None);
+            assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE",
+                "{kind}: {name} is refused as it was before: {refused}");
+        }
+        assert_eq!(billing.began(), began, "{kind}: a refused call opened no billing operation");
+        assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "{kind}: a refused call wrote nothing");
+    }
+}
+
+/// Every `ticket_work_items_<name>` a source text spells out in full (a trailing `_` is a prefix).
+fn work_items_message_names(text: &str, names: &mut std::collections::BTreeSet<String>) {
+    const PREFIX: &str = "ticket_work_items_";
+    let mut rest = text;
+    while let Some(at) = rest.find(PREFIX) {
+        let tail = &rest[at + PREFIX.len()..];
+        let length = tail.find(|c: char| !(c.is_ascii_lowercase() || c == '_')).unwrap_or(tail.len());
+        if length > 0 && !tail[..length].ends_with('_') {
+            names.insert(format!("{PREFIX}{}", &tail[..length]));
+        }
+        rest = &tail[length..];
+    }
+}
+
+fn source_texts(directory: &std::path::Path, texts: &mut Vec<String>) {
+    for entry in std::fs::read_dir(directory).unwrap_or_else(|error| panic!("{}: {error}", directory.display())) {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            source_texts(&path, texts);
+        } else if path.extension().is_some_and(|extension| extension == "rs" || extension == "ts" || extension == "tsx") {
+            texts.push(std::fs::read_to_string(&path).unwrap());
+        }
+    }
+}
+
+#[test]
+fn every_tickets_panel_message_is_classified() {
+    let desktop = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // What the page can post, and what the window receives.
+    let mut texts = vec![std::fs::read_to_string(desktop.join("crates/ui-egui/src/tickets.rs")).unwrap()];
+    source_texts(&desktop.join("crates/ui-egui/src/tickets"), &mut texts);
+    source_texts(&desktop.join("packages/assistant-web/src"), &mut texts);
+    let mut named = std::collections::BTreeSet::new();
+    for text in &texts {
+        work_items_message_names(text, &mut named);
+    }
+    assert!(named.len() >= 76, "the sources were not read: {named:?}");
+    let table = ui::tickets::test_work_items_messages();
+    let classified: std::collections::BTreeSet<String> = table.iter().map(|(name, _, _)| (*name).to_owned()).collect();
+    assert_eq!(classified.len(), table.len(), "a message is classified twice");
+    let unclassified: Vec<&String> = named.difference(&classified).collect();
+    assert!(unclassified.is_empty(),
+        "classify these Tickets messages as a view or a change in `WORK_ITEMS_MESSAGES`: {unclassified:?}");
+    let gone: Vec<&String> = classified.difference(&named).collect();
+    assert!(gone.is_empty(), "classified messages no source names any more: {gone:?}");
+    for (name, view, read) in &table {
+        // A message the request boundary treats as a write can never be a view.
+        assert!(read.is_some(), "{name} is classified but the page's request boundary does not know it");
+        assert!(!*view || *read == Some(true), "{name} is classified as a view but is not a read at the request boundary");
+    }
+    // Anything the table does not name is a change.
+    for unknown in ["ticket_work_items_added_later", "ticket_work_items_", "ticket_open", ""] {
+        assert!(!ui::tickets::test_work_items_message_is_view(unknown), "{unknown:?} was treated as a view");
+    }
+}
+
 #[test]
 fn a_packaged_work_item_call_after_sign_out_writes_nothing() {
     use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
