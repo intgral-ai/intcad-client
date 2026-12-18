@@ -72,6 +72,7 @@ import package_assemble_fanout
 import package_assemble_native
 import package_inputs
 import package_tools
+import release_rehearsal as rehearsal
 import native_package_workflow as native_workflow
 import build_info_record
 
@@ -491,11 +492,12 @@ def verify_input_upload(reader, context, document, destination, *, now,
              and 0 < upload["artifactId"] < 10**20
              and intake._matches(intake.SHA, upload["digest"]),
              f"invalid trusted {lane} inputs upload identity")
+    purpose = context.get("purpose", "release")
     records = package_inputs._artifact_listing(reader, context["run_id"])
     record = package_inputs._located_artifact(
         records, upload["artifactName"], artifact_id=upload["artifactId"],
         digest=upload["digest"], run_id=context["run_id"],
-        workflow_sha=context["workflow_sha"])
+        workflow_sha=context["workflow_sha"], purpose=purpose)
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     _, actual = package_inputs._download_checked(
@@ -539,8 +541,18 @@ def _trusted_context(environ):
     workflow_sha = _pattern_env(environ, "GITHUB_WORKFLOW_SHA", re.compile(
         intake.COMMIT))
     _require(attempt == 1, "package inputs require the first attempt")
-    _require(environ.get("GITHUB_WORKFLOW_REF") == CALLER_WORKFLOW_REF,
+    caller_ref = environ.get("GITHUB_WORKFLOW_REF")
+    _require(caller_ref in (CALLER_WORKFLOW_REF, rehearsal.REHEARSAL_CALLER_REF),
              "package inputs require the protected release caller")
+    try:
+        caller = rehearsal.purpose_from_environ(environ)
+    except ValueError as error:
+        raise Refused(str(error)) from None
+    lane_env = environ.get(LANE_ENV)
+    if caller["purpose"] == "rehearsal" and lane_env:
+        _require(lane_env in ("linux", "msi", "dmg")
+                 and lane_env == caller["lane"],
+                 "package inputs lane differs from the rehearsal lane")
     _require(environ.get("GITHUB_EVENT_NAME") in (
         "workflow_dispatch", "workflow_call"),
         "package inputs require a protected dispatch or call")
@@ -556,7 +568,8 @@ def _trusted_context(environ):
     _require(environ.get(POLICY_ENV) == "true",
              "the versioned packaging policy is not enabled")
     return {"run_id": run_id, "attempt": attempt,
-            "workflow_sha": workflow_sha}
+            "workflow_sha": workflow_sha,
+            "purpose": caller["purpose"], "lane": caller["lane"]}
 
 
 def _path_env(environ, name, label):
@@ -1232,10 +1245,15 @@ def assemble_from_environment(environ=None, *, reader=None, opener=None,
             token_value, run_id=context["run_id"],
             reuse_run_id=None if reuse is None else reuse["sourceRunId"])
     root = _work_root(env, lane, create=True)
+    if context["purpose"] == "rehearsal" and context["lane"] != lane:
+        raise Refused("package inputs lane differs from the rehearsal lane")
+    now, min_lifetime = package_inputs._sampled_time_for_purpose(
+        now, context["purpose"])
     lane_input = package_inputs.load_inputs(
         context["run_id"], reader, root / "lane-inputs",
         control=control, trusted_control_sha=workflow_sha, lane=lane,
-        locators=locators, now=now, reuse=reuse, candidate=repository)
+        locators=locators, now=now, min_lifetime=min_lifetime,
+        reuse=reuse, candidate=repository, purpose=context["purpose"])
     if reuse is not None:
         import payload_reuse
         _require(payload_reuse.matches_locator(lane_input.reuse, reuse),

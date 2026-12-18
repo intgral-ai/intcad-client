@@ -1682,13 +1682,17 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
         "needs.linux_tar_policy.result == 'success'",
         "needs.linux_tar_policy.outputs.enabled == 'true'",
         "(github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call')",
-        "github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
+        "(github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main')",
         "github.repository == 'intgral-ai/intcad-client'",
         "github.repository_id == '1472230509'",
-        "github.ref == 'refs/heads/main' && github.ref_protected",
+        "github.ref == 'refs/heads/main'",
+        "github.ref_protected",
         "github.actor_id == '61653609'",
         "github.run_attempt == '1'",
-        "((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped'))",
+        "(inputs.lane == '' || inputs.lane == 'linux')",
+        "((needs.linux_build_payload.result == 'success'",
+        "needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success'",
+        "needs.linux_build_payload.result == 'skipped'))",
         "needs.release_admission.result == 'success'",
         "(needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true'",
         "needs.release_admission.outputs.approved == 'true'",
@@ -1834,9 +1838,13 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
             self.assertNotIn(token, upload)
         self.assertIn("id: zsync_upload\n", upload)
         self.assertIn("uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", upload)
-        self.assertIn("name: intcad-linux-appimage-zsync", upload)
+        self.assertIn(
+            "name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, "
+            "'intcad-linux-appimage-zsync') }}", upload)
         self.assertIn("path: ${{ steps.zsync.outputs.package }}", upload)
-        self.assertIn("retention-days: 90", upload)
+        self.assertIn(
+            "retention-days: ${{ needs.release_admission.outputs.retention_90 }}",
+            upload)
         self.assertIn("compression-level: 0", upload)
         self.assertIn("if-no-files-found: error", upload)
         for output in ("verified", "artifact_id", "archive_sha256",

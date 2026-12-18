@@ -92,6 +92,7 @@ from zipfile import BadZipFile, ZipFile
 import zlib
 
 import linux_build_payload as payload
+import release_rehearsal as rehearsal
 from linux_build_payload import build_info_record
 from verify_release_bytes import Blocked, check_zip_members
 
@@ -448,7 +449,7 @@ def _check_receipt_zip(stream, receipt_raw):
 
 
 def _download_receipt(reader, artifact_id, receipt_raw, directory,
-                      metadata, pins):
+                      metadata, pins, *, name=RECEIPT_ARTIFACT_NAME):
     with tempfile.TemporaryFile(mode="w+b", dir=directory) as stream:
         reader.download(_zip_path(artifact_id), MAX_RECEIPT_ZIP_BYTES, stream)
         stream.flush()
@@ -458,7 +459,7 @@ def _download_receipt(reader, artifact_id, receipt_raw, directory,
         stream.seek(0)
         digest = _sha256_stream(stream)
         _validate_artifact_record(
-            metadata, artifact_id=artifact_id, name=RECEIPT_ARTIFACT_NAME,
+            metadata, artifact_id=artifact_id, name=name,
             size=size, digest=digest, pins=pins,
         )
         stream.seek(0)
@@ -600,6 +601,14 @@ def _verify_from_environment(environ):
     expected = _expected_build_info(environ, pins)
     receipt_artifact_id = _receipt_artifact_id(environ)
     _require(receipt_artifact_id != pins.artifact_id)
+    try:
+        caller = rehearsal.purpose_from_environ(environ)
+        payload_name = rehearsal.artifact_name(
+            ARTIFACT_NAME, caller["purpose"])
+        receipt_name = rehearsal.artifact_name(
+            RECEIPT_ARTIFACT_NAME, caller["purpose"])
+    except ValueError as error:
+        raise RuntimeError(_FAILURE) from error
     reader = make_reader(
         gh_path=environ.get("INTCAD_LINUX_BUILD_GH_PATH"),
         token=environ.get("INTCAD_LINUX_BUILD_GH_TOKEN"),
@@ -609,24 +618,25 @@ def _verify_from_environment(environ):
         size = payload_metadata.get("size_in_bytes")
         _require(type(size) is int and 0 < size <= MAX_PAYLOAD_BYTES)
         _validate_artifact_record(
-            payload_metadata, artifact_id=pins.artifact_id, name=ARTIFACT_NAME,
+            payload_metadata, artifact_id=pins.artifact_id, name=payload_name,
             size=size, digest=pins.archive_sha256, pins=pins,
         )
         receipt_metadata = _fetch_metadata(reader, receipt_artifact_id)
         _validate_artifact_record(
             receipt_metadata, artifact_id=receipt_artifact_id,
-            name=RECEIPT_ARTIFACT_NAME, size=None, digest=None, pins=pins,
+            name=receipt_name, size=None, digest=None, pins=pins,
         )
         raw_archive, inventory_raw = _download_payload(
             reader, pins, size, directory,
         )
         _download_receipt(
             reader, receipt_artifact_id, receipt_raw, directory,
-            receipt_metadata, pins,
+            receipt_metadata, pins, name=receipt_name,
         )
     facts = payload.verify_linux_build_payload(
         artifact=payload_metadata, producer=receipt,
         raw_archive=raw_archive, inventory_raw=inventory_raw, pins=pins,
+        expected_name=payload_name,
     )
     payload.verify_linux_build_info(raw_archive=raw_archive, pins=pins, expected=expected)
     output_path = environ.get("INTCAD_LINUX_BUILD_FACTS_OUTPUT")

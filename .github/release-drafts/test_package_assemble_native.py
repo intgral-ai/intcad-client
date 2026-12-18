@@ -10,6 +10,7 @@ table, cabinet, identity and member readback) and the DMG sealing and
 ``wix.exe``, ``hdiutil`` and ``codesign``. No MSI or DMG is built here.
 """
 
+import contextlib
 import dataclasses
 import difflib
 import hashlib
@@ -29,6 +30,7 @@ from xml.sax.saxutils import quoteattr
 from zipfile import ZipFile
 
 import agent_inputs
+import linux_tarball_workflow as intake
 import native_package_readback as native
 import native_package_workflow as workflow
 import package_assemble as assemble_module
@@ -402,7 +404,7 @@ class NativeCase(Case):
         native.verify_installer_tree(kit, approval["kit"])
         return approval, stage, kit
 
-    def lane_stage(self, artifacts, run_dmg=None):
+    def lane_stage(self, artifacts, run_dmg=None, context=CONTEXT):
         """Run the lane's own ``stage`` phase on the assembled approval."""
         kind = artifacts.kind
         work = self.root / f"lane-{kind}-{self.counter}"
@@ -463,11 +465,11 @@ class NativeCase(Case):
                                  return_value=native.SUMMARY_COMPRESSED), \
                     patch.object(native, "embedded_cabinet_directories",
                                  return_value=directories):
-                workflow.stage(kind, env, work, CONTEXT)
+                workflow.stage(kind, env, work, context)
             self.wix_build = builds[0]
         else:
             with patch.object(native, "_run_dmg_tool", side_effect=run_dmg):
-                workflow.stage(kind, env, work, CONTEXT)
+                workflow.stage(kind, env, work, context)
         outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
         return work, outputs
 
@@ -913,6 +915,154 @@ class DmgTests(NativeCase):
         path = self.agent_roots["dmg"] / name
         path.write_bytes(raw)
         path.chmod(mode)
+
+
+@contextlib.contextmanager
+def without_fchmod():
+    """Model a Windows interpreter, where ``os.fchmod`` does not exist."""
+    saved = os.fchmod
+    del os.fchmod
+    try:
+        yield
+    finally:
+        os.fchmod = saved
+
+
+def simulated_dmg_tools():
+    """Stand-ins for ``codesign`` and ``hdiutil``; no Apple program runs."""
+    codesign, created = CodesignStandIn(), {}
+
+    def run(argv, *, work):
+        argv = [str(part) for part in argv]
+        if Path(argv[0]).name == "codesign":
+            return codesign(argv, work=work)
+        if argv[1] == "create":
+            created["source"] = Path(argv[argv.index("-srcfolder") + 1])
+            Path(argv[-1]).write_bytes(b"fixture image")
+        elif argv[1] == "attach":
+            shutil.copytree(created["source"], argv[argv.index("-mountpoint") + 1],
+                            dirs_exist_ok=True)
+
+    return run
+
+
+class NativeRecordPortabilityTests(NativeCase):
+    """The MSI lane runs on windows-2025: no POSIX-only call on its path."""
+
+    def test_private_write_is_exclusive_and_needs_no_fchmod(self):
+        path = self.root / "private-record.json"
+        with without_fchmod():
+            self.assertFalse(hasattr(os, "fchmod"))
+            intake._write_private(path, b'{"record":1}\n')
+            with self.assertRaises(FileExistsError):
+                intake._write_private(path, b"replaced\n")
+            link = self.root / "private-link.json"
+            link.symlink_to(self.root / "elsewhere.json")
+            with self.assertRaises(FileExistsError):
+                intake._write_private(link, b"through a link\n")
+            self.assertFalse((self.root / "elsewhere.json").exists())
+        self.assertEqual(path.read_bytes(), b'{"record":1}\n')
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        # On POSIX the owner-only mode is still enforced with fchmod.
+        calls = []
+        real = os.fchmod
+        with patch.object(os, "fchmod", side_effect=lambda fd, mode: (
+                calls.append(mode), real(fd, mode))):
+            intake._write_private(self.root / "posix-record.json", b"x\n")
+        self.assertEqual(calls, [0o600])
+
+    def test_native_record_writer_needs_no_fchmod(self):
+        with without_fchmod():
+            path = workflow._write_record(self.root / "msi-readback.json",
+                                          {"schemaVersion": 1})
+        self.assertEqual(path.read_bytes(), b'{"schemaVersion":1}\n')
+
+    def test_release_stage_writes_no_rehearsal_record_and_needs_no_fchmod(self):
+        for kind in ("msi", "dmg"):
+            with self.subTest(kind=kind):
+                artifacts = self.native(kind)
+                with without_fchmod():
+                    work, outputs = self.lane_stage(
+                        artifacts, run_dmg=simulated_dmg_tools())
+                self.assertEqual(outputs["name"],
+                                 f"intcad-99.0.0-{workflow.LANES[kind][1]}.{kind}")
+                self.assertNotIn("readback_record", outputs)
+                self.assertFalse((work / f"{kind}-readback.json").exists())
+                self.assertEqual(sorted(path.name for path in work.glob("*-readback.json")), [])
+
+    def test_stage_refuses_a_caller_purpose_other_than_the_binding(self):
+        # The release binding of this fixture under a rehearsal caller of the
+        # same lane: both native lanes refuse before any tool runs.
+        for kind in ("msi", "dmg"):
+            with self.subTest(kind=kind):
+                artifacts = self.native(kind)
+                self.counter += 1
+                context = CONTEXT | {"purpose": "rehearsal", "lane": kind}
+                with patch.object(native, "_run_wix",
+                                  side_effect=AssertionError("no WiX")), \
+                        patch.object(native, "_run_dmg_tool",
+                                     side_effect=AssertionError("no hdiutil")), \
+                        self.assertRaisesRegex((intake.Refused, workflow.Refused), "purpose"):
+                    self.lane_stage(artifacts, context=context)
+
+
+class MsiRuntimeEvidenceTests(NativeCase):
+    """The MSI rehearsal record of the locked VC++ runtime and its placement."""
+
+    def staged(self):
+        artifacts = self.native("msi")
+        approval, stage, _ = self.extract(artifacts)
+        return approval, stage
+
+    def test_runtime_comes_from_the_lock_and_is_measured_beside_both_modules(self):
+        approval, stage = self.staged()
+        record = workflow._msi_runtime_evidence(stage, approval, self.native_lock)
+        tool = self.native_lock.tool("vcruntime140.dll")
+        self.assertEqual(record["receiptSha256"], sha(RECEIPT_RAW))
+        self.assertEqual(len(record["files"]), 1)
+        row = record["files"][0]
+        self.assertEqual(
+            (row["name"], row["version"], row["sha256"], row["bytes"]),
+            ("VCRUNTIME140.dll", tool.version, tool.executable_sha256,
+             tool.executable_bytes))
+        self.assertEqual(row["source"], {
+            "package": tool.url.rsplit("/", 1)[1], "url": tool.url,
+            "packageSha256": tool.sha256, "packageBytes": tool.bytes,
+            "member": tool.executable_path})
+        ids = {path: identity for identity, path in approval["fileIds"].items()}
+        self.assertEqual(row["deployments"], [
+            {"path": "mastra-agent/" + AST_GREP + "VCRUNTIME140.dll",
+             "fileId": ids["mastra-agent/" + AST_GREP + "VCRUNTIME140.dll"],
+             "besideNativeModules": [
+                 "mastra-agent/" + AST_GREP + "ast-grep-napi.win32-x64-msvc.node"],
+             "measured": {"sha256": sha(DLL), "bytes": len(DLL)},
+             "result": "MATCH"},
+            {"path": "mastra-agent/" + LIBSQL + "VCRUNTIME140.dll",
+             "fileId": ids["mastra-agent/" + LIBSQL + "VCRUNTIME140.dll"],
+             "besideNativeModules": ["mastra-agent/" + LIBSQL + "index.node"],
+             "measured": {"sha256": sha(DLL), "bytes": len(DLL)},
+             "result": "MATCH"},
+        ])
+
+    def test_runtime_measurement_refuses_drift_from_the_lock_or_placement(self):
+        approval, stage = self.staged()
+        dll = stage / "mastra-agent" / LIBSQL / "VCRUNTIME140.dll"
+        original = dll.read_bytes()
+        dll.write_bytes(original + b"!")
+        with self.assertRaisesRegex(intake.Refused, "staged"):
+            workflow._msi_runtime_evidence(stage, approval, self.native_lock)
+        dll.write_bytes(original)
+        module = stage / "mastra-agent" / AST_GREP / "ast-grep-napi.win32-x64-msvc.node"
+        moved = {name: row for name, row in approval["files"].items()
+                 if not name.endswith("ast-grep-napi.win32-x64-msvc.node")}
+        with self.assertRaisesRegex(intake.Refused, "native module"):
+            workflow._msi_runtime_evidence(
+                stage, approval | {"files": moved}, self.native_lock)
+        self.assertTrue(module.is_file())
+        other = self.lock_with(**{"vcruntime140.dll": runtime_row(
+            version="9.9.9.9")[0]})
+        with self.assertRaisesRegex(intake.Refused, "lock"):
+            workflow._msi_runtime_evidence(stage, approval, other)
 
 
 class NativeDeterminismTests(NativeCase):

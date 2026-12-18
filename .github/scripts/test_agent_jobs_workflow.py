@@ -88,8 +88,10 @@ class AgentJobTests(unittest.TestCase):
                 for forbidden in ("secrets.", "GH_TOKEN", "GITHUB_TOKEN",
                                   "id-token", "vars.", "AWS_",
                                   "PLATFORM_EVIDENCE_TOKEN", "sccache", "desktop_build_cache",
-                                  "continue-on-error", "ENVIRONMENT_PIN", "inputs."):
+                                  "continue-on-error", "ENVIRONMENT_PIN", "inputs.reuse_run_id"):
                     self.assertNotIn(forbidden, block, forbidden)
+                self.assertLessEqual(
+                    set(re.findall(r"inputs\.([a-z0-9_]+)", block)), {"lane"})
                 timeout = int(self.scalar(job, "timeout-minutes"))
                 self.assertTrue(10 <= timeout <= 60, timeout)
 
@@ -110,13 +112,17 @@ class AgentJobTests(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertEqual(self.sequence(job, "needs"),
                                  ["admit", "release_admission", "linux_tar_policy"])
-        gates = {self.gate(job) for job in BUILDS}
-        self.assertEqual(len(gates), 1)
-        gate = gates.pop()
-        self.assertNotIn("cancelled()", gate)
-        self.assertNotIn("always()", gate)
-        self.assertEqual(gate.count("||"), 1)
-        self.assertTrue(gate.startswith(EVENTS + " && "))
+        gates = [self.gate(job) for job in BUILDS]
+        self.assertEqual(len(set(gates)), 3)
+        for job, gate in zip(BUILDS, gates):
+            lane = {"agent_linux": "linux", "agent_windows": "msi",
+                    "agent_macos": "dmg"}[job]
+            with self.subTest(job=job):
+                self.assertNotIn("cancelled()", gate)
+                self.assertNotIn("always()", gate)
+                self.assertEqual(gate.count("||"), 3)
+                self.assertTrue(gate.startswith(EVENTS + " && "))
+                self.assertIn(f"(inputs.lane == '' || inputs.lane == '{lane}')", gate)
 
         def contexts(**change):
             github = {"event_name": "workflow_dispatch", "workflow_ref": CALLER_REF,
@@ -138,7 +144,8 @@ class AgentJobTests(unittest.TestCase):
                     needs[key] = value
             return github, needs
 
-        self.assertTrue(evaluate(gate, *contexts()))
+        for gate in gates:
+            self.assertTrue(evaluate(gate, *contexts()))
         refusals = {
             "direct build dispatch": {"workflow_ref": BUILD_REF},
             "second attempt": {"run_attempt": "2"},
@@ -164,7 +171,8 @@ class AgentJobTests(unittest.TestCase):
         }
         for label, change in refusals.items():
             with self.subTest(label):
-                self.assertFalse(evaluate(gate, *contexts(**change)))
+                for gate in gates:
+                    self.assertFalse(evaluate(gate, *contexts(**change)))
 
     def test_packaging_stays_disabled(self):
         policy = json.loads((GITHUB / "release-drafts/linux_tarball_policy.json").read_text())
@@ -201,10 +209,14 @@ class AgentJobTests(unittest.TestCase):
                 self.assertEqual(len(uploads), 1)
                 options = {key: self.doc.get(uploads[0]["with"].path + (key,)).text
                            for key in self.doc.children(uploads[0]["with"].path)}
-                self.assertEqual(options["name"],
-                                 "intcad-agent-tree-${{ env.INTCAD_AGENT_PLATFORM }}")
+                self.assertEqual(
+                    options["name"],
+                    "${{ format('{0}{1}{2}', needs.release_admission.outputs.artifact_prefix, "
+                    "'intcad-agent-tree-', env.INTCAD_AGENT_PLATFORM) }}")
                 self.assertEqual(options["if-no-files-found"], "error")
-                self.assertEqual(options["retention-days"], "90")
+                self.assertEqual(
+                    options["retention-days"],
+                    "${{ needs.release_admission.outputs.retention_90 }}")
                 self.assertEqual(options["compression-level"], "0")
                 self.assertEqual(
                     sorted(line.strip() for line in options["path"].splitlines() if line.strip()),
@@ -238,7 +250,7 @@ class AgentJobTests(unittest.TestCase):
                     self.assertIn(required, gate)
                 for forbidden in ("cancelled()", "always()", "failure()"):
                     self.assertNotIn(forbidden, gate)
-                self.assertEqual(gate.count("||"), 1)
+                self.assertEqual(gate.count("||"), 3)
                 self.assertTrue(gate.startswith(EVENTS + " && "))
                 steps = self.steps(job)
                 kinds = [step["uses"].text if "uses" in step else "run" for step in steps]
@@ -285,9 +297,11 @@ class AgentJobTests(unittest.TestCase):
                 upload = {key: self.doc.get(steps[4]["with"].path + (key,)).text
                           for key in self.doc.children(steps[4]["with"].path)}
                 self.assertEqual(upload, {
-                    "name": "intcad-agent-smoke-${{ env.INTCAD_AGENT_PLATFORM }}",
+                    "name": "${{ format('{0}{1}{2}', needs.release_admission.outputs.artifact_prefix, "
+                            "'intcad-agent-smoke-', env.INTCAD_AGENT_PLATFORM) }}",
                     "path": "${{ runner.temp }}/intcad-agent-smoke/agent-smoke.json",
-                    "retention-days": "90", "if-no-files-found": "error"})
+                    "retention-days": "${{ needs.release_admission.outputs.retention_90 }}",
+                    "if-no-files-found": "error"})
                 self.assertEqual(
                     {key: self.scalar(job, "outputs", key)
                      for key in self.doc.children(("jobs", job, "outputs"))},
@@ -310,7 +324,8 @@ class AgentJobTests(unittest.TestCase):
         # jobs; T8c.2's macos_dmg also consumes the macOS lane and smoke
         # directly for its same-run assembly.
         input_jobs = {"inputs_linux", "inputs_windows", "inputs_macos",
-                      "flatpak_runtime_check", "inputs_flatpak"}
+                      "flatpak_runtime_check", "inputs_flatpak",
+                      "rehearsal_evidence"}
         for name, block in self.blocks.items():
             if name in set(JOBS) | input_jobs:
                 continue

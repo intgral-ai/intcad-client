@@ -153,6 +153,8 @@ class FakeGitHub:
         self.asset_mutations = {}
         self.corrupt_asset_bytes = {}
         self.deleted = []
+        self.deleted_tags = []
+        self.draft_creates_tag = False
 
     def add_published(self, release_id, tag, body=b"notes\n"):
         release = {
@@ -243,6 +245,14 @@ class FakeGitHub:
                 "ref": f"refs/tags/{tag}",
                 "object": {"type": entry["type"], "sha": entry["sha"]},
             })
+        refs_prefix = f"repos/{DIST_REPO}/git/refs/tags/"
+        if method == "DELETE" and route.startswith(refs_prefix):
+            tag = unquote(route[len(refs_prefix):])
+            if tag not in self.tags:
+                return TransportResponse(404, b'{"message":"Not Found"}')
+            del self.tags[tag]
+            self.deleted_tags.append(tag)
+            return TransportResponse(204, b"")
         if method == "GET" and route == f"repos/{DIST_REPO}/releases/latest":
             release = self._release_by_id(self.latest_release_id)
             if release is None or release["draft"]:
@@ -251,7 +261,12 @@ class FakeGitHub:
         if method == "GET" and route.startswith(f"repos/{DIST_REPO}/releases?"):
             query = parse_qs(urlsplit(route).query)
             page = int(query.get("page", ["1"])[0])
-            rows = ([self._release_json(r) for r in self.releases]
+            # GitHub lists draft releases only to callers with push access.
+            if headers.get("Authorization") is None:
+                visible = [r for r in self.releases if r["draft"] is not True]
+            else:
+                visible = list(self.releases)
+            rows = ([self._release_json(r) for r in visible]
                     if page == 1 else [])
             return self._json(200, rows)
         if method == "POST" and route == f"repos/{DIST_REPO}/releases":
@@ -272,6 +287,10 @@ class FakeGitHub:
             }
             self.releases.append(release)
             self.assets_by_release[release_id] = []
+            if (release["draft"] is True and self.draft_creates_tag
+                    and release["tag_name"] not in self.tags):
+                self.tags[release["tag_name"]] = {
+                    "type": "commit", "sha": "d" * 40}
             return self._json(201, self._release_json(release))
         release_prefix = f"repos/{DIST_REPO}/releases/"
         if method == "GET" and route.startswith(release_prefix) \
@@ -855,6 +874,8 @@ class PreflightTests(ReleasePublishFixture):
             "version=0.1.4\n"
             "latest_release_tag=v0.1.3\n"
             "immutable_releases=unknown\n"
+            "release_listing_response_bytes="
+            + str(result["release_listing_response_bytes"]) + "\n"
         ))
         # Distribution reads are anonymous; the Client environment check uses
         # github.token; preflight never calls the installation or immutable API.

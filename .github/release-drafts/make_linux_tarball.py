@@ -158,8 +158,12 @@ def _json(path, limit, expected_sha=None):
 
 
 def _validate_binding(binding):
-    _require(_fields(binding, (*BINDING_INTS, *BINDING_COMMITS, *BINDING_DIGESTS, "version", "sourceRef")),
-             "invalid binding fields")
+    fields = (*BINDING_INTS, *BINDING_COMMITS, *BINDING_DIGESTS, "version", "sourceRef")
+    if type(binding) is dict and "purpose" in binding:
+        _require(binding["purpose"] == "rehearsal" and type(binding["purpose"]) is str,
+                 "invalid binding purpose")
+        fields = (*fields, "purpose")
+    _require(_fields(binding, fields), "invalid binding fields")
     _require(all(type(binding[key]) is int and binding[key] > 0 for key in BINDING_INTS)
              and binding["repositoryId"] == 1472230509, "invalid binding run or repository")
     _require(all(_matches(COMMIT, binding[key]) for key in BINDING_COMMITS)

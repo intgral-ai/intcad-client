@@ -265,15 +265,15 @@ class DesktopReleaseAdmissionWorkflowTests(unittest.TestCase):
                 suffix = {"build": "linux_x64", "windows": "windows_x64", "macos": "macos_arm64"}[ordinary]
                 package_gate = ", linux_tar_policy" if ordinary != "build" else ""
                 self.assertIn(f"needs: [admit, release_admission, cache_restore_{suffix}{package_gate}]\n", lanes[ordinary])
-                if ordinary == "build":
-                    self.assertIn("if: &build_gate >-", lanes[ordinary])
-                    self.assertIn("needs.release_admission.result == 'success'", lanes[ordinary])
-                    self.assertIn("needs.release_admission.outputs.approved == 'true'", lanes[ordinary])
-                    self.assertIn("github.workflow_ref == "
-                                  "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
-                                  lanes[ordinary])
-                else:
-                    self.assertIn("if: *build_gate", lanes[ordinary])
+                self.assertIn("if: >-", lanes[ordinary])
+                self.assertNotIn("if: *build_gate", lanes[ordinary])
+                self.assertIn("needs.release_admission.result == 'success'", lanes[ordinary])
+                self.assertIn("needs.release_admission.outputs.approved == 'true'", lanes[ordinary])
+                self.assertIn("github.workflow_ref == "
+                              "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
+                              lanes[ordinary])
+                self.assertIn("desktop-rehearsal.yml@refs/heads/main", lanes[ordinary])
+                self.assertIn("inputs.lane == ''", lanes[ordinary])
                 self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", lanes[ordinary])
         self.assertIn(
             "secrets:\n"

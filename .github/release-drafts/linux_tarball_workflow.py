@@ -113,6 +113,7 @@ _SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 import desktop_build_policy as build_policy
+import release_rehearsal as rehearsal
 import linux_tar_smoke_host as smoke_host
 import verify_linux_fanout as fanout
 
@@ -350,9 +351,25 @@ def _json(raw, label):
 
 
 def _write_private(path, raw):
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    os.fchmod(descriptor, 0o600)
-    with os.fdopen(descriptor, "wb") as output:
+    """Create ``path`` exclusively and write ``raw`` to it, owner-only on POSIX.
+
+    ``O_CREAT | O_EXCL`` refuses an existing file or link at ``path`` on every
+    platform. POSIX runners set the owner-only mode again with ``fchmod``
+    against the umask. The MSI lane runs on Windows, where ``os.fchmod`` may
+    not exist and POSIX mode bits do not apply, so it is not called there;
+    ``O_BINARY`` keeps Windows from translating the bytes written.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    descriptor = os.open(path, flags, 0o600)
+    try:
+        fchmod = getattr(os, "fchmod", None)
+        if os.name == "posix" and fchmod is not None:
+            fchmod(descriptor, 0o600)
+        output = os.fdopen(descriptor, "wb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    with output:
         output.write(raw)
         output.flush()
         os.fsync(output.fileno())
@@ -460,10 +477,19 @@ def _current_context(environ):
     _require(environ.get("GITHUB_REPOSITORY") == REPOSITORY, "wrong repository")
     _require(repository_id == REPOSITORY_ID, "wrong repository ID")
     _require(attempt == 1, "tarball staging requires the first attempt")
+    try:
+        caller = rehearsal.purpose_from_environ(environ)
+    except ValueError as error:
+        raise Refused(str(error)) from None
+    # ``lane`` is the strictly validated rehearsal dispatch input (None for a
+    # release); the lanes compare it with the package they produce.
     context = {"run_id": run_id, "attempt": attempt,
-               "workflow_sha": workflow_sha}
+               "workflow_sha": workflow_sha,
+               "purpose": caller["purpose"], "lane": caller["lane"]}
     reuse = reuse_download_context(environ)
     if reuse is not None:
+        _require(caller["purpose"] == "release",
+                 "rehearsal runs do not reuse payload records")
         context["reuse"] = reuse
     return context
 
@@ -483,9 +509,39 @@ def _load_policy(environ, *, require_enabled):
              and document["kind"] == POLICY_KIND,
              "invalid tarball policy header")
     _require(type(document["enabled"]) is bool, "invalid tarball policy switch")
-    if require_enabled and not document["enabled"]:
-        raise Held(POLICY_HELD)
+    caller_purpose, admitted = _caller_and_admitted_purpose(environ)
+    if require_enabled:
+        if caller_purpose == "rehearsal":
+            # The rehearsal enables packaging for itself, never the switch.
+            _require(admitted == "rehearsal",
+                     "rehearsal packaging requires the admitted rehearsal purpose")
+        elif not document["enabled"]:
+            raise Held(POLICY_HELD)
     return raw, document
+
+
+ADMITTED_PURPOSE_ENV = "RELEASE_PURPOSE"
+
+
+def _caller_and_admitted_purpose(environ):
+    """Return the caller's purpose and the protected admission's, if given.
+
+    The caller purpose comes from the protected workflow ref and dispatch
+    input. ``RELEASE_PURPOSE`` is ``needs.release_admission.outputs.purpose``,
+    derived from the admitted binding. When present it must equal the
+    caller's; a rehearsal enables packaging for itself only when it is
+    present and says ``rehearsal``.
+    """
+    try:
+        caller = rehearsal.purpose_from_environ(environ)
+    except ValueError as error:
+        raise Refused(str(error)) from None
+    admitted = environ.get(ADMITTED_PURPOSE_ENV)
+    if admitted is not None:
+        _require(type(admitted) is str and admitted in rehearsal.PURPOSES
+                 and admitted == caller["purpose"],
+                 "release admission purpose differs from the caller")
+    return caller["purpose"], admitted
 
 
 def _format_kind(format_name):
@@ -752,9 +808,14 @@ def _metadata(reader, artifact_id):
 def _artifact_record(reader, artifact_id, expected_name, expected_digest, limit, *,
                      same_run=None, expected_size=None):
     record = _metadata(reader, artifact_id)
+    purpose = "release" if same_run is None else same_run.get("purpose", "release")
+    try:
+        actual_name = rehearsal.artifact_name(expected_name, purpose)
+    except ValueError as error:
+        raise Refused(str(error)) from None
     _require(type(record.get("id")) is int and record["id"] == artifact_id,
              "artifact identity mismatch")
-    _require(record.get("name") == expected_name, "artifact name mismatch")
+    _require(record.get("name") == actual_name, "artifact name mismatch")
     _require(record.get("expired") is False, "artifact is expired")
     size = record.get("size_in_bytes")
     _require(type(size) is int and 0 < size <= limit, "artifact size is out of bounds")
@@ -1014,8 +1075,21 @@ def _validate_admission(raw_binding, raw_admission, *, binding_sha256, context,
                         expected):
     _require(_sha(raw_binding) == binding_sha256, "admission binding digest mismatch")
     admission = _json(raw_admission, "release admission")
-    _require(type(admission) is dict and set(admission) == ADMISSION_FIELDS,
+    binding = _json(raw_binding, "release binding")
+    try:
+        producer._validate_binding(binding)
+        purpose = rehearsal.binding_purpose(binding)
+    except (producer.Refused, ValueError) as error:
+        raise Refused(str(error)) from None
+    _require(purpose == context.get("purpose", "release"),
+             "release binding purpose differs from the caller")
+    expected_fields = set(ADMISSION_FIELDS)
+    if purpose == "rehearsal":
+        expected_fields.add("purpose")
+    _require(type(admission) is dict and set(admission) == expected_fields,
              "invalid release admission fields")
+    _require(purpose != "rehearsal" or admission.get("purpose") == "rehearsal",
+             "release admission purpose differs from its binding")
     _require(type(admission["schemaVersion"]) is int and admission["schemaVersion"] == 1
              and admission["kind"] == "intcad-client-release-admission",
              "invalid release admission header")
@@ -1207,12 +1281,22 @@ def _work(environ, *, create):
 
 
 def policy_from_environment(environ=None):
-    """Read the versioned default-closed policy without token or artifact I/O."""
+    """Read the versioned default-closed policy without token or artifact I/O.
+
+    A rehearsal binding enables packaging only for itself: the checked-in
+    switch remains false and an ordinary release still reads it unchanged.
+    """
     environ = os.environ if environ is None else environ
     try:
         _, document = _load_policy(environ, require_enabled=False)
-        _write_output(environ, {"enabled": "true" if document["enabled"] else "false"})
-        return document["enabled"]
+        caller_purpose, admitted = _caller_and_admitted_purpose(environ)
+        local = caller_purpose == "rehearsal"
+        if local:
+            _require(admitted == "rehearsal",
+                     "rehearsal packaging requires the admitted rehearsal purpose")
+        effective = document["enabled"] or local
+        _write_output(environ, {"enabled": "true" if effective else "false"})
+        return effective
     except (Held, Refused):
         raise
     except Exception:
@@ -1387,8 +1471,8 @@ def acquire_from_environment(environ=None, *, format_name=TARBALL_FORMAT,
             "lane": "linux", "run": pin["run"], "upload": pin["upload"],
             "members": pin["members"],
         }
-        sampled, min_lifetime = package_inputs._sampled_time(
-            now, package_inputs.MIN_LIFETIME)
+        sampled, min_lifetime = package_inputs._sampled_time_for_purpose(
+            now, context.get("purpose", "release"))
         input_workflow.verify_input_upload(
             reader, context, upload_document, outer_zip,
             now=sampled, min_lifetime=min_lifetime,

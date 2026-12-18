@@ -284,10 +284,11 @@ class PayloadRecordJobTests(unittest.TestCase):
         options = {key: self.doc.get(upload["with"].path + (key,)).text
                    for key in self.doc.children(upload["with"].path)}
         self.assertEqual(options, {
-            "name": record.ARTIFACT_NAME,
+            "name": "${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, "
+                    + repr(record.ARTIFACT_NAME) + ") }}",
             "path": "${{ steps.assemble.outputs.publish }}/"
                     + record.RECORD_MEMBER,
-            "retention-days": "90",
+            "retention-days": "${{ needs.release_admission.outputs.retention_90 }}",
             "compression-level": "0",
             "if-no-files-found": "error"})
         pins = next(step for step in steps if step.get("id")

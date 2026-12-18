@@ -245,14 +245,14 @@ def _validate_receipt(producer, pins):
              "producer receipt digest mismatch")
 
 
-def _validate_artifact(artifact, pins):
+def _validate_artifact(artifact, pins, expected_name=ARTIFACT_NAME):
     # The by-ID REST record links the artifact to its run, repository, branch
     # and controller revision. It cannot independently establish the attempt or
     # the uploading job; those remain the caller's authenticated receipt.
     _require(type(artifact) is dict, "invalid artifact metadata")
     _require(type(artifact.get("id")) is int and artifact["id"] == pins.artifact_id,
              "artifact metadata ID mismatch")
-    _require(type(artifact.get("name")) is str and artifact["name"] == ARTIFACT_NAME,
+    _require(type(artifact.get("name")) is str and artifact["name"] == expected_name,
              "artifact metadata name mismatch")
     _require(artifact.get("expired") is False, "artifact metadata is expired")
     size = artifact.get("size_in_bytes")
@@ -496,7 +496,8 @@ def _validate_inventory(document, pins, by_name):
     _validate_artifact_document(document["artifact"])
 
 
-def verify_linux_build_payload(*, artifact, producer, raw_archive, inventory_raw, pins):
+def verify_linux_build_payload(*, artifact, producer, raw_archive, inventory_raw, pins,
+                               expected_name=ARTIFACT_NAME):
     """Return small verified payload facts or raise on refusal.
 
     The caller must authenticate ``artifact`` and ``producer``, supply the exact
@@ -507,7 +508,7 @@ def verify_linux_build_payload(*, artifact, producer, raw_archive, inventory_raw
     """
     by_name = _validated_binaries(pins)
     _validate_receipt(producer, pins)
-    archive_bytes = _validate_artifact(artifact, pins)
+    archive_bytes = _validate_artifact(artifact, pins, expected_name)
     _validate_inventory_bytes(inventory_raw, pins)
     _validate_archive(raw_archive, pins, archive_bytes)
     _inspect_zip(raw_archive, pins, by_name, pins.inventory_bytes)

@@ -20,6 +20,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ".github/workflows/desktop-build.yml"
 CALLER = ".github/workflows/desktop-release.yml"
+REHEARSAL = ".github/workflows/desktop-rehearsal.yml"
 MESSAGE = ('unexpected key "queue" for "concurrency" section. '
            'expected one of "cancel-in-progress", "group"')
 ACTIONLINT_VERSION = "1.7.12"
@@ -33,7 +34,7 @@ def _fail(message):
 
 
 def _queue_lines():
-    for relative in (BUILD, CALLER):
+    for relative in (BUILD, CALLER, REHEARSAL):
         if not (ROOT / relative).is_file():
             raise ValueError(f"missing workflow {relative}")
     try:
@@ -110,7 +111,8 @@ def main():
 
     try:
         lint = subprocess.run(
-            ["actionlint", "-shellcheck", str(shellcheck), "-format", "{{json .}}", BUILD, CALLER],
+            ["actionlint", "-shellcheck", str(shellcheck), "-format", "{{json .}}",
+             BUILD, CALLER, REHEARSAL],
             cwd=ROOT, text=True, capture_output=True, check=False,
         )
     except OSError as error:
@@ -146,7 +148,7 @@ def main():
             return _fail("actionlint diagnostic is not the known queue syntax error")
     except (KeyError, TypeError, ValueError):
         return _fail("actionlint diagnostic is not the known queue syntax error")
-    print("PASS: both workflows checked; only the known actionlint 1.7.12 queue diagnostic was accepted.")
+    print("PASS: protected caller workflows checked; only the known actionlint 1.7.12 queue diagnostic was accepted.")
     return 0
 
 

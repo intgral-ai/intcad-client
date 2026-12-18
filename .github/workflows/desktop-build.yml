@@ -9,6 +9,11 @@ on:
         required: false
         type: string
         default: ''
+      lane:
+        description: Single rehearsal lane (linux, msi or dmg); empty for a release or direct build
+        required: false
+        type: string
+        default: ''
     secrets:
       PLATFORM_EVIDENCE_TOKEN:
         description: Read-only Platform evidence credential
@@ -104,7 +109,7 @@ jobs:
     # both admitted event names are accepted only with the exact caller root.
     if: >-
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
@@ -133,6 +138,10 @@ jobs:
       # Git object by control code before any candidate code runs.
       version: ${{ steps.admission.outputs.version }}
       source_date_epoch: ${{ steps.admission.outputs.source_date_epoch }}
+      purpose: ${{ steps.admission.outputs.purpose }}
+      artifact_prefix: ${{ steps.admission.outputs.artifact_prefix }}
+      retention_90: ${{ steps.admission.outputs.retention_90 }}
+      retention_7: ${{ steps.admission.outputs.retention_7 }}
     steps:
       - *control
       - name: Check out the admitted candidate commit
@@ -153,17 +162,18 @@ jobs:
           RELEASE_CANDIDATE: candidate
           RELEASE_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
           CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
+          INTCAD_REHEARSAL_LANE: ${{ inputs.lane }}
         run: python3 -B control/.github/release-drafts/release_admission.py
 
       - name: Upload only the private release admission
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-release-admission
+          name: ${{ format('{0}{1}', steps.admission.outputs.artifact_prefix, 'intcad-release-admission') }}
           path: |
             ${{ runner.temp }}/intcad-release-admission/binding.json
             ${{ runner.temp }}/intcad-release-admission/admission.json
-          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
+          retention-days: ${{ steps.admission.outputs.retention_90 }}
           if-no-files-found: error
 
   cache_restore_linux_x64:
@@ -337,22 +347,20 @@ jobs:
     # admission never starts a builder. The status function keeps the direct
     # path running past the skipped release-only job without overriding an
     # actual cancellation, and each builder remains an independent sibling.
-    if: &build_gate >-
+    if: >-
       !cancelled() &&
       inputs.reuse_run_id == '' &&
+      (inputs.lane == '' || inputs.lane == 'linux') &&
       needs.admit.result == 'success' &&
       github.run_attempt == '1' &&
-      (
-        (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main' &&
-         needs.release_admission.result == 'skipped') ||
-        (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
-         needs.release_admission.result == 'success' &&
-         needs.release_admission.outputs.approved == 'true' &&
-         needs.release_admission.outputs.run_id == github.run_id &&
-         needs.release_admission.outputs.run_attempt == github.run_attempt &&
-         needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
-         needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit)
-      )
+      ( (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main' &&
+      needs.release_admission.result == 'skipped') || ((github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit) )
     runs-on: ubuntu-22.04
     # Sized for a cold release build. The sandbox limits alone take up to
     # 138 minutes: dependency fetch 900 s, cargo metadata 180 s and cargo
@@ -435,12 +443,12 @@ jobs:
         id: evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-desktop-build-jammy-x86_64
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-desktop-build-jammy-x86_64') }}
           path: |
             ${{ runner.temp }}/intcad-desktop-evidence/intcad
             ${{ runner.temp }}/intcad-desktop-evidence/intcad-cli
             ${{ runner.temp }}/intcad-desktop-evidence/inventory.json
-          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
+          retention-days: ${{ needs.release_admission.outputs.retention_90 || needs.release_admission.outputs.retention_7 || 7 }}
           if-no-files-found: error
 
       # Bind the exact uploaded evidence to this protected run. The receipt
@@ -515,9 +523,9 @@ jobs:
         id: receipt_upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-desktop-build-jammy-x86_64-upload-receipt
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-desktop-build-jammy-x86_64-upload-receipt') }}
           path: ${{ runner.temp }}/intcad-desktop-upload-receipt/receipt.json
-          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
+          retention-days: ${{ needs.release_admission.outputs.retention_90 || needs.release_admission.outputs.retention_7 || 7 }}
           if-no-files-found: error
 
       # Credential-free local packaging, direct dispatch only. Only a
@@ -549,7 +557,20 @@ jobs:
     needs: [admit, release_admission, cache_restore_windows_x64, linux_tar_policy]
     # Same shared gate as the Jammy builder; this lane still starts
     # independently of the other two siblings.
-    if: *build_gate
+    if: >-
+      !cancelled() &&
+      inputs.reuse_run_id == '' &&
+      (inputs.lane == '' || inputs.lane == 'msi') &&
+      needs.admit.result == 'success' &&
+      github.run_attempt == '1' &&
+      ( (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main' &&
+      needs.release_admission.result == 'skipped') || ((github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit) )
     runs-on: windows-2025
     # Sized for a cold release build: design W, section 4 estimates about 100
     # minutes (a local 8 vCPU VM took 1,409 s); the rehearsal (T12) measures it.
@@ -616,9 +637,9 @@ jobs:
         id: native_receipt
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-desktop-native-${{ env.INTCAD_NATIVE_LABEL }}
+          name: ${{ format('{0}{1}{2}', needs.release_admission.outputs.artifact_prefix, 'intcad-desktop-native-', env.INTCAD_NATIVE_LABEL) }}
           path: ${{ runner.temp }}/intcad-desktop-native/receipt.json
-          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
+          retention-days: ${{ needs.release_admission.outputs.retention_90 || needs.release_admission.outputs.retention_7 || 7 }}
           if-no-files-found: error
       - &native-payload-upload
         name: Upload only the private, measured native packaging binaries
@@ -626,9 +647,9 @@ jobs:
         if: needs.linux_tar_policy.result == 'success' && needs.linux_tar_policy.outputs.enabled == 'true' && steps.build.outputs.package_binary_pins != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-native-package-payload-${{ env.INTCAD_NATIVE_LABEL }}
+          name: ${{ format('{0}{1}{2}', needs.release_admission.outputs.artifact_prefix, 'intcad-native-package-payload-', env.INTCAD_NATIVE_LABEL) }}
           path: ${{ runner.temp }}/intcad-desktop-native/package-payload/
-          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
+          retention-days: ${{ needs.release_admission.outputs.retention_90 || needs.release_admission.outputs.retention_7 || 7 }}
           if-no-files-found: error
       - name: Package the local sccache snapshot
         id: cache_package
@@ -654,7 +675,20 @@ jobs:
     needs: [admit, release_admission, cache_restore_macos_arm64, linux_tar_policy]
     # Same shared gate as the Jammy builder; this lane still starts
     # independently of the other two siblings.
-    if: *build_gate
+    if: >-
+      !cancelled() &&
+      inputs.reuse_run_id == '' &&
+      (inputs.lane == '' || inputs.lane == 'dmg') &&
+      needs.admit.result == 'success' &&
+      github.run_attempt == '1' &&
+      ( (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main' &&
+      needs.release_admission.result == 'skipped') || ((github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit) )
     runs-on: macos-15
     # Sized for a cold release build: design W, section 4 estimates about 70
     # minutes; the rehearsal (T12) measures it.
@@ -982,7 +1016,7 @@ jobs:
     needs: [admit, release_admission]
     if: >-
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
@@ -1008,6 +1042,9 @@ jobs:
         id: policy
         env:
           INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+          # The admitted binding's purpose: a rehearsal enables packaging for
+          # itself only when the protected admission says rehearsal too.
+          RELEASE_PURPOSE: ${{ needs.release_admission.outputs.purpose }}
         run: |
           INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
           python3 -B control/.github/release-drafts/linux_tarball_workflow.py policy
@@ -1031,8 +1068,11 @@ jobs:
       github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
+      inputs.lane == '' &&
       inputs.reuse_run_id != '' &&
       needs.admit.result == 'success' &&
       needs.admit.outputs.source_commit != '' &&
@@ -1144,13 +1184,16 @@ jobs:
   agent_linux:
     name: Build, check and smoke the Linux agent
     needs: [admit, release_admission, linux_tar_policy]
-    if: &agent_gate >-
+    if: >-
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
+      (inputs.lane == '' || inputs.lane == 'linux') &&
       needs.admit.result == 'success' &&
       needs.admit.outputs.source_commit != '' &&
       needs.release_admission.result == 'success' &&
@@ -1201,11 +1244,11 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-agent-tree-${{ env.INTCAD_AGENT_PLATFORM }}
+          name: ${{ format('{0}{1}{2}', needs.release_admission.outputs.artifact_prefix, 'intcad-agent-tree-', env.INTCAD_AGENT_PLATFORM) }}
           path: |
             ${{ runner.temp }}/intcad-agent-tree/agent-tree.zip
             ${{ runner.temp }}/intcad-agent-tree/agent-record.json
-          retention-days: 90
+          retention-days: ${{ needs.release_admission.outputs.retention_90 }}
           compression-level: 0
           if-no-files-found: error
 
@@ -1215,7 +1258,26 @@ jobs:
     # tool lock's measured file from Microsoft's package server; no Windows
     # job exports it.
     needs: [admit, release_admission, linux_tar_policy]
-    if: *agent_gate
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
+      (inputs.lane == '' || inputs.lane == 'msi') &&
+      needs.admit.result == 'success' &&
+      needs.admit.outputs.source_commit != '' &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
+      needs.linux_tar_policy.result == 'success' &&
+      needs.linux_tar_policy.outputs.enabled == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     permissions:
@@ -1234,7 +1296,26 @@ jobs:
     # Built on Jammy with the pinned macOS Node, as the Windows agent is
     # (owner decision 2026-12-15): macOS minutes go only to the smoke.
     needs: [admit, release_admission, linux_tar_policy]
-    if: *agent_gate
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
+      (inputs.lane == '' || inputs.lane == 'dmg') &&
+      needs.admit.result == 'success' &&
+      needs.admit.outputs.source_commit != '' &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
+      needs.linux_tar_policy.result == 'success' &&
+      needs.linux_tar_policy.outputs.enabled == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     permissions:
@@ -1256,11 +1337,14 @@ jobs:
     needs: [admit, release_admission, agent_windows]
     if: >-
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
+      (inputs.lane == '' || inputs.lane == 'msi') &&
       needs.admit.result == 'success' &&
       needs.admit.outputs.source_commit != '' &&
       needs.release_admission.result == 'success' &&
@@ -1314,9 +1398,9 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-agent-smoke-${{ env.INTCAD_AGENT_PLATFORM }}
+          name: ${{ format('{0}{1}{2}', needs.release_admission.outputs.artifact_prefix, 'intcad-agent-smoke-', env.INTCAD_AGENT_PLATFORM) }}
           path: ${{ runner.temp }}/intcad-agent-smoke/agent-smoke.json
-          retention-days: 90
+          retention-days: ${{ needs.release_admission.outputs.retention_90 }}
           if-no-files-found: error
 
   agent_macos_smoke:
@@ -1325,11 +1409,14 @@ jobs:
     needs: [admit, release_admission, agent_macos]
     if: >-
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
+      (inputs.lane == '' || inputs.lane == 'dmg') &&
       needs.admit.result == 'success' &&
       needs.admit.outputs.source_commit != '' &&
       needs.release_admission.result == 'success' &&
@@ -1377,11 +1464,14 @@ jobs:
     if: >-
       !cancelled() &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
+      (inputs.lane == '' || inputs.lane == 'linux') &&
       needs.admit.result == 'success' &&
       needs.admit.outputs.source_commit != '' &&
       needs.release_admission.result == 'success' &&
@@ -1393,7 +1483,9 @@ jobs:
       needs.release_admission.outputs.source_date_epoch != '' &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
-      ((needs.build.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.build.result == 'skipped')) &&
+      ((needs.build.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.build.result == 'skipped')) &&
       (needs.build.outputs.run_id || needs.reuse_payloads.outputs.build_run_id) == github.run_id &&
       (needs.build.outputs.run_attempt || needs.reuse_payloads.outputs.build_run_attempt) == github.run_attempt &&
       (needs.build.outputs.workflow_sha || needs.reuse_payloads.outputs.build_workflow_sha) == github.workflow_sha &&
@@ -1407,7 +1499,9 @@ jobs:
       (needs.build.outputs.intcad_bytes || needs.reuse_payloads.outputs.build_intcad_bytes) != '' &&
       (needs.build.outputs.intcad_cli_sha256 || needs.reuse_payloads.outputs.build_intcad_cli_sha256) != '' &&
       (needs.build.outputs.intcad_cli_bytes || needs.reuse_payloads.outputs.build_intcad_cli_bytes) != '' &&
-      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
+      ((needs.linux_build_payload.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.linux_build_payload.result == 'skipped')) &&
       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
       (needs.linux_build_payload.outputs.artifact_id || needs.reuse_payloads.outputs.linux_artifact_id) != '' &&
       (needs.linux_build_payload.outputs.archive_sha256 || needs.reuse_payloads.outputs.linux_archive_sha256) != '' &&
@@ -1513,7 +1607,7 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-package-inputs-linux
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-package-inputs-linux') }}
           path: |
             ${{ steps.assemble.outputs.publish }}/approval-appimage.zip
             ${{ steps.assemble.outputs.publish }}/approval-arch.zip
@@ -1546,7 +1640,7 @@ jobs:
             ${{ steps.assemble.outputs.publish }}/inventory-deb.json
             ${{ steps.assemble.outputs.publish }}/inventory-rpm.json
             ${{ steps.assemble.outputs.publish }}/inventory-tar.json
-          retention-days: 90
+          retention-days: ${{ needs.release_admission.outputs.retention_90 }}
           compression-level: 0
           if-no-files-found: error
       - name: Validate the upload identity and emit the per-lane pins
@@ -1563,11 +1657,14 @@ jobs:
     if: >-
       !cancelled() &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
+      (inputs.lane == '' || inputs.lane == 'msi') &&
       needs.admit.result == 'success' &&
       needs.admit.outputs.source_commit != '' &&
       needs.release_admission.result == 'success' &&
@@ -1579,7 +1676,9 @@ jobs:
       needs.release_admission.outputs.source_date_epoch != '' &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
-      ((needs.windows.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.windows.result == 'skipped')) &&
+      ((needs.windows.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.windows.result == 'skipped')) &&
       (needs.windows.outputs.package_payload_id || needs.reuse_payloads.outputs.windows_package_payload_id) != '' &&
       (needs.windows.outputs.package_payload_sha256 || needs.reuse_payloads.outputs.windows_package_payload_sha256) != '' &&
       (needs.windows.outputs.package_binary_pins || needs.reuse_payloads.outputs.windows_package_binary_pins) != '' &&
@@ -1661,7 +1760,7 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-package-inputs-msi
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-package-inputs-msi') }}
           path: |
             ${{ steps.assemble.outputs.publish }}/approval-msi.zip
             ${{ steps.assemble.outputs.publish }}/evidence-msi-agentDisposition.json
@@ -1670,7 +1769,7 @@ jobs:
             ${{ steps.assemble.outputs.publish }}/evidence-msi-releasePlatform.json
             ${{ steps.assemble.outputs.publish }}/evidence-msi-toolchain.json
             ${{ steps.assemble.outputs.publish }}/inventory-msi.json
-          retention-days: 90
+          retention-days: ${{ needs.release_admission.outputs.retention_90 }}
           compression-level: 0
           if-no-files-found: error
       - name: Validate the upload identity and emit the per-lane pins
@@ -1687,11 +1786,14 @@ jobs:
     if: >-
       !cancelled() &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
+      (inputs.lane == '' || inputs.lane == 'dmg') &&
       needs.admit.result == 'success' &&
       needs.admit.outputs.source_commit != '' &&
       needs.release_admission.result == 'success' &&
@@ -1703,7 +1805,9 @@ jobs:
       needs.release_admission.outputs.source_date_epoch != '' &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
-      ((needs.macos.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.macos.result == 'skipped')) &&
+      ((needs.macos.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.macos.result == 'skipped')) &&
       (needs.macos.outputs.package_payload_id || needs.reuse_payloads.outputs.macos_package_payload_id) != '' &&
       (needs.macos.outputs.package_payload_sha256 || needs.reuse_payloads.outputs.macos_package_payload_sha256) != '' &&
       (needs.macos.outputs.package_binary_pins || needs.reuse_payloads.outputs.macos_package_binary_pins) != '' &&
@@ -1785,10 +1889,10 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-package-inputs-dmg
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-package-inputs-dmg') }}
           path: |
             ${{ steps.assemble.outputs.publish }}/stage-manifest.json
-          retention-days: 90
+          retention-days: ${{ needs.release_admission.outputs.retention_90 }}
           compression-level: 0
           if-no-files-found: error
       - name: Validate the upload identity and emit the per-lane pins
@@ -1808,8 +1912,11 @@ jobs:
       github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
+      inputs.lane == '' &&
       needs.admit.result == 'success' &&
       needs.admit.outputs.source_commit != '' &&
       needs.release_admission.result == 'success' &&
@@ -1821,7 +1928,9 @@ jobs:
       needs.release_admission.outputs.source_date_epoch != '' &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
-      ((needs.build.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.build.result == 'skipped')) &&
+      ((needs.build.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.build.result == 'skipped')) &&
       (needs.build.outputs.run_id || needs.reuse_payloads.outputs.build_run_id) == github.run_id &&
       (needs.build.outputs.run_attempt || needs.reuse_payloads.outputs.build_run_attempt) == github.run_attempt &&
       (needs.build.outputs.workflow_sha || needs.reuse_payloads.outputs.build_workflow_sha) == github.workflow_sha &&
@@ -1835,7 +1944,9 @@ jobs:
       (needs.build.outputs.intcad_bytes || needs.reuse_payloads.outputs.build_intcad_bytes) != '' &&
       (needs.build.outputs.intcad_cli_sha256 || needs.reuse_payloads.outputs.build_intcad_cli_sha256) != '' &&
       (needs.build.outputs.intcad_cli_bytes || needs.reuse_payloads.outputs.build_intcad_cli_bytes) != '' &&
-      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
+      ((needs.linux_build_payload.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.linux_build_payload.result == 'skipped')) &&
       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
       (needs.linux_build_payload.outputs.artifact_id || needs.reuse_payloads.outputs.linux_artifact_id) != '' &&
       (needs.linux_build_payload.outputs.archive_sha256 || needs.reuse_payloads.outputs.linux_archive_sha256) != '' &&
@@ -1843,13 +1954,17 @@ jobs:
       (needs.linux_build_payload.outputs.inventory_bytes || needs.reuse_payloads.outputs.linux_inventory_bytes) != '' &&
       (needs.linux_build_payload.outputs.intcad_sha256 || needs.reuse_payloads.outputs.linux_intcad_sha256) != '' &&
       (needs.linux_build_payload.outputs.intcad_cli_sha256 || needs.reuse_payloads.outputs.linux_intcad_cli_sha256) != '' &&
-      ((needs.windows.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.windows.result == 'skipped')) &&
+      ((needs.windows.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.windows.result == 'skipped')) &&
       (needs.windows.outputs.package_payload_id || needs.reuse_payloads.outputs.windows_package_payload_id) != '' &&
       (needs.windows.outputs.package_payload_sha256 || needs.reuse_payloads.outputs.windows_package_payload_sha256) != '' &&
       (needs.windows.outputs.package_binary_pins || needs.reuse_payloads.outputs.windows_package_binary_pins) != '' &&
       (needs.windows.outputs.receipt_artifact_id || needs.reuse_payloads.outputs.windows_receipt_artifact_id) != '' &&
       (needs.windows.outputs.receipt_artifact_digest || needs.reuse_payloads.outputs.windows_receipt_artifact_digest) != '' &&
-      ((needs.macos.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.macos.result == 'skipped')) &&
+      ((needs.macos.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.macos.result == 'skipped')) &&
       (needs.macos.outputs.package_payload_id || needs.reuse_payloads.outputs.macos_package_payload_id) != '' &&
       (needs.macos.outputs.package_payload_sha256 || needs.reuse_payloads.outputs.macos_package_payload_sha256) != '' &&
       (needs.macos.outputs.package_binary_pins || needs.reuse_payloads.outputs.macos_package_binary_pins) != '' &&
@@ -1962,9 +2077,9 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-payload-record
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-payload-record') }}
           path: ${{ steps.assemble.outputs.publish }}/payload-record.json
-          retention-days: 90
+          retention-days: ${{ needs.release_admission.outputs.retention_90 }}
           compression-level: 0
           if-no-files-found: error
       - name: Validate the upload identity and emit separate record outputs
@@ -1981,11 +2096,14 @@ jobs:
     if: >-
       !cancelled() &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
+      (inputs.lane == '' || inputs.lane == 'linux') &&
       needs.admit.result == 'success' &&
       needs.admit.outputs.source_commit != '' &&
       needs.release_admission.result == 'success' &&
@@ -1997,7 +2115,9 @@ jobs:
       needs.release_admission.outputs.source_date_epoch != '' &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
-      ((needs.build.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.build.result == 'skipped')) &&
+      ((needs.build.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.build.result == 'skipped')) &&
       (needs.build.outputs.run_id || needs.reuse_payloads.outputs.build_run_id) == github.run_id &&
       (needs.build.outputs.run_attempt || needs.reuse_payloads.outputs.build_run_attempt) == github.run_attempt &&
       (needs.build.outputs.workflow_sha || needs.reuse_payloads.outputs.build_workflow_sha) == github.workflow_sha &&
@@ -2011,7 +2131,9 @@ jobs:
       (needs.build.outputs.intcad_bytes || needs.reuse_payloads.outputs.build_intcad_bytes) != '' &&
       (needs.build.outputs.intcad_cli_sha256 || needs.reuse_payloads.outputs.build_intcad_cli_sha256) != '' &&
       (needs.build.outputs.intcad_cli_bytes || needs.reuse_payloads.outputs.build_intcad_cli_bytes) != '' &&
-      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
+      ((needs.linux_build_payload.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.linux_build_payload.result == 'skipped')) &&
       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
       (needs.linux_build_payload.outputs.artifact_id || needs.reuse_payloads.outputs.linux_artifact_id) != '' &&
       (needs.linux_build_payload.outputs.archive_sha256 || needs.reuse_payloads.outputs.linux_archive_sha256) != '' &&
@@ -2127,11 +2249,11 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-flatpak-runtime-check
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-flatpak-runtime-check') }}
           path: |
             ${{ steps.runtime.outputs.publish }}/runtime.json
             ${{ steps.runtime.outputs.publish }}/extra.tar
-          retention-days: 90
+          retention-days: ${{ needs.release_admission.outputs.retention_90 }}
           compression-level: 0
           if-no-files-found: error
 
@@ -2141,11 +2263,14 @@ jobs:
     if: >-
       !cancelled() &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
+      (inputs.lane == '' || inputs.lane == 'linux') &&
       needs.admit.result == 'success' &&
       needs.admit.outputs.source_commit != '' &&
       needs.release_admission.result == 'success' &&
@@ -2157,7 +2282,9 @@ jobs:
       needs.release_admission.outputs.source_date_epoch != '' &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
-      ((needs.build.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.build.result == 'skipped')) &&
+      ((needs.build.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.build.result == 'skipped')) &&
       (needs.build.outputs.run_id || needs.reuse_payloads.outputs.build_run_id) == github.run_id &&
       (needs.build.outputs.run_attempt || needs.reuse_payloads.outputs.build_run_attempt) == github.run_attempt &&
       (needs.build.outputs.workflow_sha || needs.reuse_payloads.outputs.build_workflow_sha) == github.workflow_sha &&
@@ -2171,7 +2298,9 @@ jobs:
       (needs.build.outputs.intcad_bytes || needs.reuse_payloads.outputs.build_intcad_bytes) != '' &&
       (needs.build.outputs.intcad_cli_sha256 || needs.reuse_payloads.outputs.build_intcad_cli_sha256) != '' &&
       (needs.build.outputs.intcad_cli_bytes || needs.reuse_payloads.outputs.build_intcad_cli_bytes) != '' &&
-      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
+      ((needs.linux_build_payload.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.linux_build_payload.result == 'skipped')) &&
       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
       (needs.linux_build_payload.outputs.artifact_id || needs.reuse_payloads.outputs.linux_artifact_id) != '' &&
       (needs.linux_build_payload.outputs.archive_sha256 || needs.reuse_payloads.outputs.linux_archive_sha256) != '' &&
@@ -2286,21 +2415,21 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-package-inputs-flatpak
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-package-inputs-flatpak') }}
           path: |
             ${{ steps.assemble.outputs.publish }}/approval-flatpak.zip
             ${{ steps.assemble.outputs.publish }}/evidence-flatpak-runtimeAbi.json
             ${{ steps.assemble.outputs.publish }}/evidence-flatpak-toolchain.json
-          retention-days: 90
+          retention-days: ${{ needs.release_admission.outputs.retention_90 }}
           compression-level: 0
           if-no-files-found: error
       - name: Upload only the pinned Git corresponding-source archive
         id: upload_git_source
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-git-source
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-git-source') }}
           path: ${{ steps.assemble.outputs.publish_git_source }}/git-2.56.1.tar.xz
-          retention-days: 90
+          retention-days: ${{ needs.release_admission.outputs.retention_90 }}
           compression-level: 0
           if-no-files-found: error
       - name: Validate both upload identities and emit the Flatpak pins
@@ -2325,13 +2454,17 @@ jobs:
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
       github.actor_id == '61653609' &&
       github.run_attempt == '1' &&
-      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
+      (inputs.lane == '' || inputs.lane == 'linux') &&
+      ((needs.linux_build_payload.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.linux_build_payload.result == 'skipped')) &&
       needs.release_admission.result == 'success' &&
       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
       needs.release_admission.outputs.approved == 'true' &&
@@ -2359,6 +2492,8 @@ jobs:
     permissions:
       actions: read
       contents: read
+    env:
+      RELEASE_PURPOSE: ${{ needs.release_admission.outputs.purpose }}
     outputs:
       verified: ${{ steps.readback.outputs.verified }}
       artifact_id: ${{ steps.readback.outputs.artifact_id }}
@@ -2464,11 +2599,11 @@ jobs:
         if: steps.stage.outputs.tarball_sha256 != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-client-linux-tarball-x86_64
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-client-linux-tarball-x86_64') }}
           path: |
             ${{ steps.stage.outputs.tarball }}
             ${{ steps.stage.outputs.handoff }}
-          retention-days: 7
+          retention-days: ${{ needs.release_admission.outputs.retention_7 }}
           if-no-files-found: error
 
       # Separate scoped token use: download the exact uploaded artifact by ID,
@@ -2502,13 +2637,17 @@ jobs:
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
       github.actor_id == '61653609' &&
       github.run_attempt == '1' &&
-      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
+      (inputs.lane == '' || inputs.lane == 'linux') &&
+      ((needs.linux_build_payload.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.linux_build_payload.result == 'skipped')) &&
       needs.release_admission.result == 'success' &&
       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
       needs.release_admission.outputs.approved == 'true' &&
@@ -2536,6 +2675,8 @@ jobs:
     permissions:
       actions: read
       contents: read
+    env:
+      RELEASE_PURPOSE: ${{ needs.release_admission.outputs.purpose }}
     outputs:
       verified: ${{ steps.readback.outputs.verified }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
@@ -2631,9 +2772,9 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-client-linux-deb-x86_64
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-client-linux-deb-x86_64') }}
           path: ${{ steps.stage.outputs.package }}
-          retention-days: 7
+          retention-days: ${{ needs.release_admission.outputs.retention_7 }}
           if-no-files-found: error
 
       - name: Read back the uploaded DEB bytes by ID
@@ -2659,13 +2800,17 @@ jobs:
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
       github.actor_id == '61653609' &&
       github.run_attempt == '1' &&
-      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
+      (inputs.lane == '' || inputs.lane == 'linux') &&
+      ((needs.linux_build_payload.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.linux_build_payload.result == 'skipped')) &&
       needs.release_admission.result == 'success' &&
       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
       needs.release_admission.outputs.approved == 'true' &&
@@ -2693,6 +2838,8 @@ jobs:
     permissions:
       actions: read
       contents: read
+    env:
+      RELEASE_PURPOSE: ${{ needs.release_admission.outputs.purpose }}
     outputs:
       verified: ${{ steps.readback.outputs.verified }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
@@ -2788,9 +2935,9 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-client-linux-rpm-x86_64
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-client-linux-rpm-x86_64') }}
           path: ${{ steps.stage.outputs.package }}
-          retention-days: 7
+          retention-days: ${{ needs.release_admission.outputs.retention_7 }}
           if-no-files-found: error
 
       - name: Read back the uploaded RPM bytes by ID
@@ -2816,13 +2963,17 @@ jobs:
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
       github.actor_id == '61653609' &&
       github.run_attempt == '1' &&
-      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
+      (inputs.lane == '' || inputs.lane == 'linux') &&
+      ((needs.linux_build_payload.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.linux_build_payload.result == 'skipped')) &&
       needs.release_admission.result == 'success' &&
       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
       needs.release_admission.outputs.approved == 'true' &&
@@ -2850,6 +3001,8 @@ jobs:
     permissions:
       actions: read
       contents: read
+    env:
+      RELEASE_PURPOSE: ${{ needs.release_admission.outputs.purpose }}
     outputs:
       verified: ${{ steps.readback.outputs.verified }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
@@ -2948,9 +3101,9 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-client-linux-appimage-x86_64
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-client-linux-appimage-x86_64') }}
           path: ${{ steps.stage.outputs.package }}
-          retention-days: 7
+          retention-days: ${{ needs.release_admission.outputs.retention_7 }}
           if-no-files-found: error
 
       - name: Read back the uploaded AppImage bytes by ID
@@ -2985,9 +3138,9 @@ jobs:
         id: zsync_upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-linux-appimage-zsync
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-linux-appimage-zsync') }}
           path: ${{ steps.zsync.outputs.package }}
-          retention-days: 90
+          retention-days: ${{ needs.release_admission.outputs.retention_90 }}
           compression-level: 0
           if-no-files-found: error
 
@@ -3000,11 +3153,14 @@ jobs:
     needs: [linux_tar_input, release_admission]
     if: >-
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
+      (inputs.lane == '' || inputs.lane == 'linux') &&
       needs.linux_tar_input.result == 'success' &&
       needs.release_admission.result == 'success' &&
       needs.linux_tar_input.outputs.verified == 'true' &&
@@ -3051,6 +3207,7 @@ jobs:
       INTCAD_LINUX_TAR_BINDING_SHA256: ${{ needs.linux_tar_input.outputs.binding_sha256 }}
       RELEASE_APPROVED: ${{ needs.release_admission.outputs.approved }}
       RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+      RELEASE_PURPOSE: ${{ needs.release_admission.outputs.purpose }}
       RELEASE_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
       RELEASE_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
       RELEASE_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
@@ -3128,9 +3285,9 @@ jobs:
         id: smoke_upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-linux-tar-smoke
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-linux-tar-smoke') }}
           path: ${{ steps.smoke.outputs.evidence }}
-          retention-days: 7
+          retention-days: ${{ needs.release_admission.outputs.retention_7 }}
           if-no-files-found: error
 
   linux_arch:
@@ -3138,11 +3295,14 @@ jobs:
     needs: [linux_tar_input, release_admission, inputs_linux]
     if: >-
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
+      (inputs.lane == '' || inputs.lane == 'linux') &&
       needs.linux_tar_input.result == 'success' &&
       needs.release_admission.result == 'success' &&
       needs.linux_tar_input.outputs.verified == 'true' &&
@@ -3219,9 +3379,9 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-private-arch
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-private-arch') }}
           path: ${{ steps.produce.outputs.package }}
-          retention-days: 7
+          retention-days: ${{ needs.release_admission.outputs.retention_7 }}
           if-no-files-found: error
 
       - name: Read back the private format package by ID
@@ -3241,11 +3401,14 @@ jobs:
     needs: [linux_tar_input, release_admission, inputs_flatpak]
     if: >-
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
+      (inputs.lane == '' || inputs.lane == 'linux') &&
       needs.linux_tar_input.result == 'success' &&
       needs.release_admission.result == 'success' &&
       needs.linux_tar_input.outputs.verified == 'true' &&
@@ -3325,9 +3488,9 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-private-flatpak
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-private-flatpak') }}
           path: ${{ steps.produce.outputs.package }}
-          retention-days: 7
+          retention-days: ${{ needs.release_admission.outputs.retention_7 }}
           if-no-files-found: error
 
       - name: Read back the private format package by ID
@@ -3347,6 +3510,8 @@ jobs:
     needs: [linux_tar_policy, release_admission, windows, inputs_windows, reuse_payloads]
     if: >-
       !cancelled() &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
+      (inputs.lane == '' || inputs.lane == 'msi') &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
       needs.release_admission.result == 'success' &&
@@ -3355,7 +3520,9 @@ jobs:
       needs.release_admission.outputs.run_attempt == github.run_attempt &&
       needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
       needs.release_admission.outputs.source_date_epoch != '' &&
-      ((needs.windows.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.windows.result == 'skipped')) &&
+      ((needs.windows.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.windows.result == 'skipped')) &&
       (needs.windows.outputs.package_payload_id || needs.reuse_payloads.outputs.windows_package_payload_id) != '' &&
       (needs.windows.outputs.package_binary_pins || needs.reuse_payloads.outputs.windows_package_binary_pins) != '' &&
       needs.inputs_windows.result == 'success' &&
@@ -3368,6 +3535,7 @@ jobs:
     env:
       INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
       RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+      RELEASE_PURPOSE: ${{ needs.release_admission.outputs.purpose }}
       ADMISSION_ID: ${{ needs.release_admission.outputs.artifact_id }}
       ADMISSION_SHA256: ${{ format('sha256:{0}', needs.release_admission.outputs.artifact_digest) }}
       PAYLOAD_ID: ${{ (needs.windows.outputs.package_payload_id || needs.reuse_payloads.outputs.windows_package_payload_id) }}
@@ -3401,9 +3569,9 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-private-msi
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-private-msi') }}
           path: ${{ steps.stage.outputs.package }}
-          retention-days: 7
+          retention-days: ${{ needs.release_admission.outputs.retention_7 }}
           if-no-files-found: error
       - name: Read back the private installer by ID and digest
         id: readback
@@ -3416,12 +3584,23 @@ jobs:
           PACKAGE_SHA256: ${{ steps.stage.outputs.sha256 }}
           PACKAGE_BYTES: ${{ steps.stage.outputs.bytes }}
         run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python -B control/.github/release-drafts/native_package_workflow.py msi readback
+      - name: Upload the MSI readback record for rehearsal evidence
+        id: rehearsal_record_upload
+        if: inputs.lane != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-wix-readback') }}
+          path: ${{ steps.stage.outputs.readback_record }}
+          retention-days: ${{ needs.release_admission.outputs.retention_7 }}
+          if-no-files-found: error
 
   macos_dmg:
     name: Produce and verify private DMG
     needs: [linux_tar_policy, release_admission, macos, inputs_macos, agent_macos, agent_macos_smoke, admit, reuse_payloads]
     if: >-
       !cancelled() &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
+      (inputs.lane == '' || inputs.lane == 'dmg') &&
       needs.admit.result == 'success' &&
       needs.linux_tar_policy.result == 'success' &&
       needs.linux_tar_policy.outputs.enabled == 'true' &&
@@ -3431,7 +3610,9 @@ jobs:
       needs.release_admission.outputs.run_attempt == github.run_attempt &&
       needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
       needs.release_admission.outputs.source_date_epoch != '' &&
-      ((needs.macos.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.macos.result == 'skipped')) &&
+      ((needs.macos.result == 'success' &&
+      needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' &&
+      needs.macos.result == 'skipped')) &&
       (needs.macos.outputs.package_payload_id || needs.reuse_payloads.outputs.macos_package_payload_id) != '' &&
       (needs.macos.outputs.package_binary_pins || needs.reuse_payloads.outputs.macos_package_binary_pins) != '' &&
       needs.inputs_macos.result == 'success' &&
@@ -3448,6 +3629,7 @@ jobs:
       INTCAD_NATIVE_CONTROL: ${{ github.workspace }}/control
       INTCAD_NATIVE_REPOSITORY: ${{ github.workspace }}/candidate
       RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+      RELEASE_PURPOSE: ${{ needs.release_admission.outputs.purpose }}
       ADMISSION_ID: ${{ needs.release_admission.outputs.artifact_id }}
       ADMISSION_SHA256: ${{ format('sha256:{0}', needs.release_admission.outputs.artifact_digest) }}
       PAYLOAD_ID: ${{ (needs.macos.outputs.package_payload_id || needs.reuse_payloads.outputs.macos_package_payload_id) }}
@@ -3514,9 +3696,9 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-private-dmg
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-private-dmg') }}
           path: ${{ steps.stage.outputs.package }}
-          retention-days: 7
+          retention-days: ${{ needs.release_admission.outputs.retention_7 }}
           if-no-files-found: error
       - name: Read back the private installer by ID and digest
         id: readback
@@ -3529,6 +3711,15 @@ jobs:
           PACKAGE_SHA256: ${{ steps.stage.outputs.sha256 }}
           PACKAGE_BYTES: ${{ steps.stage.outputs.bytes }}
         run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/native_package_workflow.py dmg readback
+      - name: Upload the DMG readback record for rehearsal evidence
+        id: rehearsal_record_upload
+        if: inputs.lane != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-dmg-readback') }}
+          path: ${{ steps.stage.outputs.readback_record }}
+          retention-days: ${{ needs.release_admission.outputs.retention_7 }}
+          if-no-files-found: error
 
   release_stage:
     name: Stage and verify the exact release files
@@ -3536,11 +3727,13 @@ jobs:
     if: >-
       !cancelled() &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
-      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main') &&
       github.repository == 'intgral-ai/intcad-client' &&
       github.repository_id == '1472230509' &&
-      github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.actor_id == '61653609' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
       needs.admit.result == 'success' &&
       needs.admit.outputs.source_commit != '' &&
       needs.release_admission.result == 'success' &&
@@ -3609,6 +3802,10 @@ jobs:
       needs.linux_flatpak.outputs.package_sha256 != '' &&
       needs.linux_flatpak.outputs.package_bytes != '' &&
       needs.linux_flatpak.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
+      needs.inputs_flatpak.result == 'success' &&
+      needs.inputs_flatpak.outputs.pins != '' &&
+      ((github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      inputs.lane == '' &&
       needs.windows_msi.result == 'success' &&
       needs.windows_msi.outputs.verified == 'true' &&
       needs.windows_msi.outputs.artifact_id != '' &&
@@ -3622,9 +3819,8 @@ jobs:
       needs.macos_dmg.outputs.archive_sha256 != '' &&
       needs.macos_dmg.outputs.package_sha256 != '' &&
       needs.macos_dmg.outputs.package_bytes != '' &&
-      needs.macos_dmg.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
-      needs.inputs_flatpak.result == 'success' &&
-      needs.inputs_flatpak.outputs.pins != ''
+      needs.macos_dmg.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256) || (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main' &&
+      inputs.lane == 'linux'))
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     # Control code only. The token reaches only the staging step and is
@@ -3727,12 +3923,96 @@ jobs:
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: intcad-release-manifest
+          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-release-manifest') }}
           path: |
             ${{ steps.stage.outputs.manifest }}
             ${{ steps.stage.outputs.sums }}
             ${{ steps.stage.outputs.sums_txt }}
             ${{ steps.stage.outputs.notes }}
-          retention-days: 90
+          retention-days: ${{ needs.release_admission.outputs.retention_90 }}
+          compression-level: 0
+          if-no-files-found: error
+  rehearsal_evidence:
+    name: Collect the single-lane rehearsal evidence
+    needs: [admit, release_admission, linux_tar_policy, build, linux_build_payload, agent_linux, inputs_linux, flatpak_runtime_check, inputs_flatpak, linux_tar_input, linux_tar, linux_deb, linux_rpm, linux_appimage, linux_arch, linux_flatpak, release_stage, windows, agent_windows, agent_windows_smoke, inputs_windows, windows_msi, macos, agent_macos, agent_macos_smoke, inputs_macos, macos_dmg]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'workflow_dispatch' &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.actor_id == '61653609' &&
+      github.run_attempt == '1' &&
+      needs.admit.result == 'success' &&
+      needs.admit.outputs.source_commit != '' &&
+      needs.release_admission.result == 'success' &&
+      needs.release_admission.outputs.approved == 'true' &&
+      needs.release_admission.outputs.purpose == 'rehearsal' &&
+      needs.release_admission.outputs.artifact_prefix == 'rehearsal-' &&
+      needs.release_admission.outputs.run_id == github.run_id &&
+      needs.release_admission.outputs.run_attempt == github.run_attempt &&
+      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
+      needs.linux_tar_policy.result == 'success' &&
+      ((inputs.lane == 'linux' &&
+      needs.build.result == 'success' &&
+      needs.linux_build_payload.result == 'success' &&
+      needs.agent_linux.result == 'success' &&
+      needs.inputs_linux.result == 'success' &&
+      needs.flatpak_runtime_check.result == 'success' &&
+      needs.inputs_flatpak.result == 'success' &&
+      needs.linux_tar_input.result == 'success' &&
+      needs.linux_tar.result == 'success' &&
+      needs.linux_deb.result == 'success' &&
+      needs.linux_rpm.result == 'success' &&
+      needs.linux_appimage.result == 'success' &&
+      needs.linux_arch.result == 'success' &&
+      needs.linux_flatpak.result == 'success' &&
+      needs.release_stage.result == 'success' &&
+      needs.release_stage.outputs.artifact_id != '') || (inputs.lane == 'msi' &&
+      needs.windows.result == 'success' &&
+      needs.agent_windows.result == 'success' &&
+      needs.agent_windows_smoke.result == 'success' &&
+      needs.inputs_windows.result == 'success' &&
+      needs.windows_msi.result == 'success' &&
+      needs.windows_msi.outputs.verified == 'true') || (inputs.lane == 'dmg' &&
+      needs.macos.result == 'success' &&
+      needs.agent_macos.result == 'success' &&
+      needs.agent_macos_smoke.result == 'success' &&
+      needs.inputs_macos.result == 'success' &&
+      needs.macos_dmg.result == 'success' &&
+      needs.macos_dmg.outputs.verified == 'true'))
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - *control
+      - name: Collect the rehearsal evidence from the jobs API and artifacts
+        id: collect
+        env:
+          INTCAD_REHEARSAL_EVIDENCE_TOKEN: ${{ github.token }}
+          INTCAD_REHEARSAL_EVIDENCE_LANE: ${{ inputs.lane }}
+          INTCAD_REHEARSAL_EVIDENCE_RUN_ID: ${{ github.run_id }}
+          INTCAD_REHEARSAL_EVIDENCE_RUN_ATTEMPT: ${{ github.run_attempt }}
+          INTCAD_REHEARSAL_EVIDENCE_WORKFLOW_SHA: ${{ github.workflow_sha }}
+          INTCAD_REHEARSAL_EVIDENCE_WORKFLOW_REF: ${{ github.workflow_ref }}
+          INTCAD_REHEARSAL_EVIDENCE_REPOSITORY: ${{ github.repository }}
+          INTCAD_REHEARSAL_EVIDENCE_REPOSITORY_ID: ${{ github.repository_id }}
+          INTCAD_REHEARSAL_EVIDENCE_REF: ${{ github.ref }}
+          INTCAD_REHEARSAL_EVIDENCE_REF_PROTECTED: ${{ github.ref_protected }}
+          INTCAD_REHEARSAL_EVIDENCE_ACTOR_ID: ${{ github.actor_id }}
+          INTCAD_REHEARSAL_EVIDENCE_EVENT_NAME: ${{ github.event_name }}
+        run: python3 -B control/.github/release-drafts/rehearsal_evidence.py collect
+      - name: Upload the rehearsal evidence summary
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rehearsal-evidence
+          path: ${{ steps.collect.outputs.evidence }}
+          retention-days: 3
           compression-level: 0
           if-no-files-found: error

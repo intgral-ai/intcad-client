@@ -329,11 +329,11 @@ class FlatpakInputJobTests(unittest.TestCase):
             line.strip() for line in options["path"].splitlines()
             if line.strip())
         self.assertEqual({**options, "path": upload_path}, {
-            "name": flatpak.RUNTIME_ARTIFACT_NAME,
+            "name": "${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-flatpak-runtime-check') }}",
             "path": "\n".join([
                 "${{ steps.runtime.outputs.publish }}/runtime.json",
                 "${{ steps.runtime.outputs.publish }}/extra.tar"]),
-            "retention-days": "90",
+            "retention-days": "${{ needs.release_admission.outputs.retention_90 }}",
             "compression-level": "0",
             "if-no-files-found": "error"})
 
@@ -345,32 +345,35 @@ class FlatpakInputJobTests(unittest.TestCase):
         uploads = [step for step in control
                    if "uses" in step and step["uses"].text == UPLOAD]
         self.assertEqual(len(uploads), 2)
+        def upload_name(value):
+            return ("${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, "
+                    + repr(value) + ") }}")
         flatpak_upload = next(step for step in uploads
                               if self.doc.get(step["with"].path + ("name",)).text
-                              == flatpak.ARTIFACT_NAME)
+                              == upload_name(flatpak.ARTIFACT_NAME))
         git_upload = next(step for step in uploads
                           if self.doc.get(step["with"].path + ("name",)).text
-                          == flatpak.GIT_SOURCE_ARTIFACT_NAME)
+                          == upload_name(flatpak.GIT_SOURCE_ARTIFACT_NAME))
         options = {key: self.doc.get(flatpak_upload["with"].path + (key,)).text
                    for key in self.doc.children(flatpak_upload["with"].path)}
         upload_path = "\n".join(
             line.strip() for line in options["path"].splitlines()
             if line.strip())
         self.assertEqual({**options, "path": upload_path}, {
-            "name": flatpak.ARTIFACT_NAME,
+            "name": upload_name(flatpak.ARTIFACT_NAME),
             "path": "\n".join(
                 f"${{{{ steps.assemble.outputs.publish }}}}/{member}"
                 for member in sorted(flatpak.FLATPAK_MEMBERS)),
-            "retention-days": "90",
+            "retention-days": "${{ needs.release_admission.outputs.retention_90 }}",
             "compression-level": "0",
             "if-no-files-found": "error"})
         options = {key: self.doc.get(git_upload["with"].path + (key,)).text
                    for key in self.doc.children(git_upload["with"].path)}
         self.assertEqual(options, {
-            "name": flatpak.GIT_SOURCE_ARTIFACT_NAME,
+            "name": upload_name(flatpak.GIT_SOURCE_ARTIFACT_NAME),
             "path": "${{ steps.assemble.outputs.publish_git_source }}/"
                     + flatpak.GIT_SOURCE_MEMBER,
-            "retention-days": "90",
+            "retention-days": "${{ needs.release_admission.outputs.retention_90 }}",
             "compression-level": "0",
             "if-no-files-found": "error"})
         pins = next(step for step in control if step.get("id")

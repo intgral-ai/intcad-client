@@ -25,6 +25,15 @@ Commands:
   release, latest release and tag, and writes the release record.
 - ``cleanup`` deletes only the draft recorded by this job and only while it is
   still a draft.
+- ``probe`` signs a throwaway file with the locked minisign 0.12 entry, verifies
+  it against the trusted control key and checks the exact probe comment.
+- ``draft-rehearsal`` runs the publication preflight with drafts included,
+  creates a draft release tagged ``rehearsal-<run_id>`` with a fixed small
+  asset set whose checksum list is signed with the trusted comment
+  ``Intcad rehearsal-<run_id>``, reads the draft and its assets back, verifies
+  the signature again, and deletes the draft and its tag. It never publishes.
+- ``draft-cleanup`` deletes only the rehearsal draft and tag recorded by this
+  job, while the release is still a draft.
 
 Network calls retry three times with backoff on timeouts and 5xx responses,
 never on 4xx responses or digest mismatches.
@@ -67,6 +76,7 @@ from native_package_workflow import ClientArtifactRedirect  # noqa: E402
 import package_inputs  # noqa: E402
 import package_inputs_workflow as inputs_flow  # noqa: E402
 import package_tools  # noqa: E402
+import release_rehearsal as rehearsal  # noqa: E402
 import release_stage  # noqa: E402
 
 
@@ -81,6 +91,8 @@ REPOSITORY = payload.REPOSITORY
 REPOSITORY_ID = payload.REPOSITORY_ID
 DIST_REPO = "intgral-ai/intcad-releases"
 CALLER_WORKFLOW_REF = release_stage.CALLER_WORKFLOW_REF
+VERIFY_WORKFLOW_REF = (
+    f"{REPOSITORY}/.github/workflows/verify-release-secrets.yml@refs/heads/main")
 CONTROL_ENV = "INTCAD_RELEASE_PUBLISH_CONTROL"
 CANDIDATE_ENV = "INTCAD_RELEASE_PUBLISH_CANDIDATE"
 CLIENT_TOKEN_ENV = "INTCAD_RELEASE_PUBLISH_CLIENT_TOKEN"
@@ -92,6 +104,7 @@ SOURCE_REVISION_ENV = "INTCAD_RELEASE_PUBLISH_SOURCE_REVISION"
 MANIFEST_ARTIFACT_ID_ENV = "INTCAD_RELEASE_PUBLISH_MANIFEST_ARTIFACT_ID"
 MANIFEST_ARCHIVE_SHA256_ENV = "INTCAD_RELEASE_PUBLISH_MANIFEST_ARCHIVE_SHA256"
 MANIFEST_SHA256_ENV = "INTCAD_RELEASE_PUBLISH_MANIFEST_SHA256"
+DRAFT_REHEARSAL_ENV = "INTCAD_RELEASE_DRAFT_REHEARSAL"
 MINISIGN_SECRET_KEY = "MINISIGN_SECRET_KEY"
 MINISIGN_PASSWORD = "MINISIGN_PASSWORD"
 _SENSITIVE_NAMES = (
@@ -111,6 +124,19 @@ SUMS_TXT_NAME = "SHA256SUMS.txt"
 SIGNATURE_NAME = "SHA256SUMS.txt.minisig"
 TAR_HANDOFF_NAME = "tar-handoff.json"
 WORK_NAME = "intcad-release-publish"
+PROBE_WORK_NAME = "intcad-release-probe"
+DRAFT_REHEARSAL_WORK_NAME = "intcad-release-draft-rehearsal"
+DRAFT_REHEARSAL_STATE_NAME = "rehearsal-draft.json"
+DRAFT_REHEARSAL_KIND = "intcad-client-release-draft-rehearsal"
+REHEARSAL_TAG_PREFIX = "rehearsal-"
+REHEARSAL_TRUSTED_PREFIX = "Intcad rehearsal-"
+PROBE_TRUSTED_PREFIX = "Intcad probe-"
+REHEARSAL_PROBE_NAME = "rehearsal.txt"
+REHEARSAL_ASSET_NAMES = (
+    SUMS_TXT_NAME, SIGNATURE_NAME, REHEARSAL_PROBE_NAME)
+REHEARSAL_DRAFT_BODY = (
+    "Intcad draft release rehearsal; safe to delete.\n")
+MAX_REHEARSAL_ASSET_BYTES = 1024 * 1024
 TOOL_NAME = "minisign"
 TOOL_VERSION = "0.12"
 
@@ -125,6 +151,8 @@ MAX_KEY_BYTES = 4096
 MAX_PAGES = 20
 MAX_RELEASES = 1000
 MAX_ASSETS = 100
+RELEASES_PAGE_SIZE = 100
+RELEASES_RESPONSE_LIMIT = 4 * 1024 * 1024
 U64_MAX = (1 << 64) - 1
 MAX_ATTEMPTS = 4  # initial request plus three retries
 BACKOFF_SECONDS = (1.0, 2.0, 4.0)
@@ -150,6 +178,16 @@ PUBLISH_PASS = "PASS: release published and recorded."
 CLEANUP_REFUSED = "Release cleanup refused."
 CLEANUP_FAILED = "Release cleanup failed."
 CLEANUP_PASS = "PASS: release cleanup complete."
+PROBE_REFUSED = "Release key probe refused."
+PROBE_FAILED = "Release key probe failed: unexpected control error."
+PROBE_PASS = "PASS: the migrated key signs for the embedded release key."
+DRAFT_REHEARSAL_REFUSED = "Draft rehearsal refused."
+DRAFT_REHEARSAL_FAILED = "Draft rehearsal failed: unexpected control error."
+DRAFT_REHEARSAL_PASS = "PASS: draft rehearsal created, verified and deleted."
+DRAFT_REHEARSAL_CLEANUP_REFUSED = "Draft rehearsal cleanup refused."
+DRAFT_REHEARSAL_CLEANUP_FAILED = "Draft rehearsal cleanup failed."
+DRAFT_REHEARSAL_CLEANUP_PASS = (
+    "PASS: draft rehearsal cleanup complete.")
 
 _USER_AGENT = "intcad-client-release-publish"
 _STABLE_VERSION = re.compile(
@@ -163,6 +201,7 @@ _PUBLIC_KEY = re.compile(r"[A-Za-z0-9+/]{56}")
 _TAG = re.compile(r"v[0-9A-Za-z.-]+")
 _ID = r"[1-9][0-9]{0,19}"
 _PAGE = r"[1-9][0-9]{0,2}"
+_REHEARSAL_TAG = rf"rehearsal-{_ID}"
 _ACTIONS_ROUTE = (
     rf"repos/{re.escape(REPOSITORY)}/actions/")
 _CLIENT_ROUTE = rf"repos/{re.escape(REPOSITORY)}"
@@ -182,9 +221,9 @@ _GET_API_ROUTES = (
     re.compile(
         rf"{_CLIENT_ROUTE}/environments/release-signing/"
         rf"deployment-branch-policies\?per_page=100&page={_PAGE}"),
-    re.compile(rf"{_DIST_ROUTE}/git/ref/tags/v[0-9A-Za-z.%-]+"),
+    re.compile(rf"{_DIST_ROUTE}/git/ref/tags/(?:v[0-9A-Za-z.%-]+|{_REHEARSAL_TAG})"),
     re.compile(rf"{_DIST_ROUTE}/releases/latest"),
-    re.compile(rf"{_DIST_ROUTE}/releases\?per_page=100&page={_PAGE}"),
+    re.compile(rf"{_DIST_ROUTE}/releases\?per_page={RELEASES_PAGE_SIZE}&page={_PAGE}"),
     re.compile(rf"{_DIST_ROUTE}/releases/{_ID}"),
     re.compile(rf"{_DIST_ROUTE}/releases/{_ID}/assets\?per_page=100&page={_PAGE}"),
     re.compile(rf"{_DIST_ROUTE}/releases/assets/{_ID}"),
@@ -198,10 +237,29 @@ _PATCH_API_ROUTES = (
 )
 _DELETE_API_ROUTES = (
     re.compile(rf"{_DIST_ROUTE}/releases/{_ID}"),
+    re.compile(rf"{_DIST_ROUTE}/git/refs/tags/{_REHEARSAL_TAG}"),
 )
 _POST_UPLOAD_ROUTES = (
     re.compile(rf"{_DIST_ROUTE}/releases/{_ID}/assets\?name=[A-Za-z0-9%._~-]+"),
 )
+
+
+class ResponseTooLarge(Refused):
+    """A GitHub response exceeded the byte limit its caller set."""
+
+
+# The fixed category of an over-cap intcad-releases release listing. It names
+# no route, token or response content, and both CLIs print it as it is.
+RELEASE_LISTING_REFUSED = (
+    "Release listing refused: the intcad-releases release listing exceeds "
+    "its fixed response, page or entry cap; refusing to truncate.")
+
+
+class ReleaseListingOverCap(Refused):
+    """The release listing exceeded RELEASES_RESPONSE_LIMIT or its page cap."""
+
+    def __init__(self):
+        super().__init__(RELEASE_LISTING_REFUSED)
 
 
 class StaleDraftRefused(Refused):
@@ -259,10 +317,10 @@ def _new_directory(path):
     return path
 
 
-def _work_root(environ, *, create):
+def _work_root(environ, *, create, name=WORK_NAME):
     runner_temp = inputs_flow._path_env(
         environ, "RUNNER_TEMP", "runner temporary")
-    root = runner_temp / WORK_NAME
+    root = runner_temp / name
     _require(not root.is_symlink(), "release publish work directory is a link")
     if create:
         try:
@@ -282,10 +340,10 @@ def _work_root(environ, *, create):
     return root
 
 
-def _optional_work_root(environ):
+def _optional_work_root(environ, *, name=WORK_NAME):
     runner_temp = inputs_flow._path_env(
         environ, "RUNNER_TEMP", "runner temporary")
-    root = runner_temp / WORK_NAME
+    root = runner_temp / name
     if not os.path.lexists(root):
         return None
     _require(root.is_dir() and not root.is_symlink(),
@@ -335,8 +393,13 @@ def _trusted_context(environ):
     attempt = _env_number(environ, "GITHUB_RUN_ATTEMPT")
     workflow_sha = _env_text(environ, "GITHUB_WORKFLOW_SHA", COMMIT)
     _require(attempt == 1, "release publication requires the first attempt")
-    _require(environ.get("GITHUB_WORKFLOW_REF") == CALLER_WORKFLOW_REF,
+    caller_ref = environ.get("GITHUB_WORKFLOW_REF")
+    _require(caller_ref in (CALLER_WORKFLOW_REF, rehearsal.REHEARSAL_CALLER_REF),
              "release publication requires the protected release caller")
+    try:
+        caller = rehearsal.purpose_from_environ(environ)
+    except ValueError as error:
+        raise Refused(str(error)) from None
     _require(environ.get("GITHUB_EVENT_NAME") in (
         "workflow_dispatch", "workflow_call"),
         "release publication requires a protected dispatch or call")
@@ -351,7 +414,43 @@ def _trusted_context(environ):
     return {
         "run_id": run_id, "attempt": attempt,
         "workflow_sha": workflow_sha,
+        "purpose": caller["purpose"], "lane": caller["lane"],
     }
+
+
+def _require_release_context(context, operation="publication"):
+    _require(context.get("purpose", "release") != "rehearsal",
+             f"release {operation} refuses a rehearsal binding")
+    return context
+
+
+def _verify_context(environ):
+    run_id = _env_number(environ, "GITHUB_RUN_ID")
+    attempt = _env_number(environ, "GITHUB_RUN_ATTEMPT")
+    workflow_sha = _env_text(environ, "GITHUB_WORKFLOW_SHA", COMMIT)
+    _require(attempt == 1, "release verification requires the first attempt")
+    _require(environ.get("GITHUB_WORKFLOW_REF") == VERIFY_WORKFLOW_REF,
+             "release verification requires the protected verify caller")
+    _require(environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch",
+             "release verification requires a protected manual dispatch")
+    _require(environ.get("GITHUB_REPOSITORY") == REPOSITORY
+             and _env_number(environ, "GITHUB_REPOSITORY_ID") == REPOSITORY_ID,
+             "wrong release verification repository")
+    _require(environ.get("GITHUB_REF") == "refs/heads/main"
+             and environ.get("GITHUB_REF_PROTECTED") == "true",
+             "release verification requires protected main")
+    _require(_env_number(environ, "GITHUB_ACTOR_ID") == payload.ACTOR_ID,
+             "wrong release verification actor")
+    return {
+        "run_id": run_id, "attempt": attempt, "workflow_sha": workflow_sha,
+    }
+
+
+def _draft_rehearsal_context(environ):
+    context = _verify_context(environ)
+    _require(environ.get(DRAFT_REHEARSAL_ENV) == "true",
+             "draft rehearsal requires the explicit manual input")
+    return context
 
 
 def _stable_version(value):
@@ -495,11 +594,22 @@ def _parse_public_key(value, label="release public key"):
     return decoded[2:10]
 
 
-def validate_signature(signature, *, public_key, version):
+def validate_signature(signature, *, public_key, version=None,
+                       trusted_comment=None):
     """Validate minisign format, key ID and trusted comment in pure Python."""
     _require(type(signature) is bytes and 0 < len(signature) <= MAX_SIGNATURE_BYTES,
              "invalid release signature")
-    _require(_stable_version(version), "invalid release version")
+    if trusted_comment is None:
+        _require(version is not None, "invalid release version")
+        _require(_stable_version(version), "invalid release version")
+        trusted = f"Intcad v{version}"
+    else:
+        _require(version is None, "invalid release version")
+        _require(type(trusted_comment) is str and bool(trusted_comment)
+                 and "\n" not in trusted_comment
+                 and "\r" not in trusted_comment,
+                 "invalid release signature trusted comment")
+        trusted = trusted_comment
     key_id = _parse_public_key(public_key)
     _require(b"\r" not in signature and signature.endswith(b"\n"),
              "invalid release signature encoding")
@@ -514,7 +624,6 @@ def validate_signature(signature, *, public_key, version):
     _require(lines[0].startswith("untrusted comment: ")
              and len(lines[0]) > len("untrusted comment: "),
              "invalid release signature comment")
-    trusted = f"Intcad v{version}"
     _require(lines[2] == f"trusted comment: {trusted}",
              "release signature trusted comment differs")
     try:
@@ -700,14 +809,14 @@ class UrllibTransport:
                         if limit is not None:
                             read_limit = min(read_limit, limit - total + 1)
                         if read_limit <= 0:
-                            raise Refused(
+                            raise ResponseTooLarge(
                                 "GitHub response exceeds its byte limit")
                         chunk = response.read(read_limit)
                         if not chunk:
                             break
                         total += len(chunk)
                         if limit is not None and total > limit:
-                            raise Refused(
+                            raise ResponseTooLarge(
                                 "GitHub response exceeds its byte limit")
                         chunks.append(chunk)
                     return TransportResponse(response.status, b"".join(chunks))
@@ -718,7 +827,7 @@ class UrllibTransport:
                         break
                     total += len(chunk)
                     if limit is not None and total > limit:
-                        raise Refused(
+                        raise ResponseTooLarge(
                             "GitHub response exceeds its byte limit")
                     sink.write(chunk)
                 return TransportResponse(response.status, b"")
@@ -740,8 +849,8 @@ class _LimitedSink:
         _require(type(chunk) in (bytes, bytearray),
                  "invalid GitHub response chunk")
         self.count += len(chunk)
-        _require(self.count <= self.limit,
-                 "GitHub response exceeds its byte limit")
+        if self.count > self.limit:
+            raise ResponseTooLarge("GitHub response exceeds its byte limit")
         return self.sink.write(chunk)
 
 
@@ -858,8 +967,9 @@ class ApiClient:
             raw = getattr(response, "body", b"")
             _require(type(raw) is bytes,
                      "invalid GitHub API response body")
-            _require(len(raw) <= limit,
-                     "GitHub API response exceeds its byte limit")
+            if len(raw) > limit:
+                raise ResponseTooLarge(
+                    "GitHub API response exceeds its byte limit")
             return status, raw
         raise Refused("GitHub API request failed")
 
@@ -871,6 +981,16 @@ class ApiClient:
         if status != 200:
             return status, None
         return status, intake._json(raw, "GitHub API response")
+
+    def get_json_measured(self, method, route, *, allowed=(200,),
+                          limit=MAX_JSON_BYTES, timeout=None):
+        """Like get_json but return the exact response byte length too."""
+        _require(method == "GET", "invalid GitHub API method")
+        status, raw = self.request_bytes(
+            method, route, allowed=allowed, limit=limit, timeout=timeout)
+        if status != 200:
+            return status, None, len(raw)
+        return status, intake._json(raw, "GitHub API response"), len(raw)
 
     def request_json(self, method, route, *, body=None, body_file=None,
                      allowed=(200,), limit=MAX_JSON_BYTES, timeout=None,
@@ -996,16 +1116,35 @@ def _load_tools_lock(control, workflow_sha):
         raise Refused(str(error)) from None
 
 
-def _load_trusted_release(control, workflow_sha, run_id):
+def require_publication_binding(binding, *, operation="publication"):
+    """Return the binding purpose only for a publishable release binding.
+
+    T13 repackaging and the publication phases use this single guard; a
+    rehearsal binding is refused before any signing, upload or publication
+    step. Rehearsal evidence is built by a separate draft-only path.
+    """
+    try:
+        purpose = rehearsal.binding_purpose(binding)
+    except ValueError:
+        raise Refused("trusted release binding is invalid") from None
+    if purpose == "rehearsal":
+        raise Refused(
+            f"release {operation} refuses a rehearsal binding")
+    return purpose
+
+
+def _load_trusted_release(control, workflow_sha, run_id, *, purpose="release"):
     try:
         result = package_inputs._approved_release(
-            control, workflow_sha, run_id=run_id, workflow_sha=workflow_sha)
+            control, workflow_sha, run_id=run_id, workflow_sha=workflow_sha,
+            purpose=purpose)
     except Refused:
         raise
     except Exception:
         raise Refused("trusted release admission is unavailable") from None
     approved = result.get("approved") if type(result) is dict else None
     binding = result.get("binding") if type(result) is dict else None
+    require_publication_binding(binding)
     _require(type(binding) is dict and set(binding) == {
         "repositoryId", "runId", "runAttempt", "workflowSha", "version",
         "sourceRef", "sourceRevision", "sourceTree", "lockSha256",
@@ -1446,15 +1585,29 @@ def _tag_exists(api, tag):
     return True
 
 
-def _list_releases(api):
+def _list_releases(api, *, measured=None):
     releases = []
     complete = False
     for page in range(1, MAX_PAGES + 1):
-        _status, document = api.get_json(
-            "GET", f"repos/{DIST_REPO}/releases?per_page=100&page={page}",
-            allowed=(200,))
+        route = (f"repos/{DIST_REPO}/releases"
+                 f"?per_page={RELEASES_PAGE_SIZE}&page={page}")
+        try:
+            if hasattr(api, "get_json_measured"):
+                _status, document, response_bytes = api.get_json_measured(
+                    "GET", route, allowed=(200,),
+                    limit=RELEASES_RESPONSE_LIMIT)
+            else:
+                _status, document = api.get_json(
+                    "GET", route, allowed=(200,),
+                    limit=RELEASES_RESPONSE_LIMIT)
+                response_bytes = None
+        except ResponseTooLarge:
+            raise ReleaseListingOverCap() from None
+        if measured is not None and type(response_bytes) is int:
+            measured.append({"page": page, "bytes": response_bytes})
         _require(type(document) is list, "distribution release listing is invalid")
-        _require(len(document) <= 100, "distribution release page is oversized")
+        _require(len(document) <= RELEASES_PAGE_SIZE,
+                 "distribution release page is oversized")
         for row in document:
             _require(type(row) is dict
                      and type(row.get("id")) is int
@@ -1466,11 +1619,13 @@ def _list_releases(api):
                      and type(row.get("prerelease")) is bool,
                      "distribution release entry is invalid")
             releases.append(row)
-            _require(len(releases) <= MAX_RELEASES,
-                     "distribution release listing is too large")
-        if len(document) < 100:
+            if len(releases) > MAX_RELEASES:
+                raise ReleaseListingOverCap()
+        if len(document) < RELEASES_PAGE_SIZE:
             complete = True
             break
+        if page == MAX_PAGES:
+            raise ReleaseListingOverCap()
     _require(complete, "distribution release listing is incomplete")
     return releases
 
@@ -1494,6 +1649,21 @@ def _latest_release(api, *, required=True):
     return document
 
 
+def _preflight_release_listing(dist_api, *, include_drafts):
+    release_pages = []
+    releases = _list_releases(dist_api, measured=release_pages)
+    drafts = [row for row in releases if row["draft"]] if include_drafts else []
+    return releases, release_pages, drafts
+
+
+def _refuse_stale_drafts(drafts, *, operation="Release publication"):
+    if drafts:
+        named = ", ".join(
+            f"{row['id']} (tag {row['tag_name']})" for row in drafts)
+        raise StaleDraftRefused(
+            f"{operation} refused: stale draft release {named} exists.")
+
+
 def _run_preflight(dist_api, client_api, version, *, include_drafts):
     _require(_stable_version(version), "invalid release version")
     _check_repository(dist_api)
@@ -1501,26 +1671,54 @@ def _run_preflight(dist_api, client_api, version, *, include_drafts):
     tag = "v" + version
     _require(not _tag_exists(dist_api, tag),
              "distribution tag already exists")
-    releases = _list_releases(dist_api)
-    drafts = []
+    releases, release_pages, drafts = _preflight_release_listing(
+        dist_api, include_drafts=include_drafts)
     for row in releases:
         if row["draft"]:
-            if include_drafts:
-                drafts.append(row)
             continue
         _require(row["tag_name"] != tag,
                  "distribution release already exists")
-    if include_drafts and drafts:
-        named = ", ".join(
-            f"{row['id']} (tag {row['tag_name']})" for row in drafts)
-        raise StaleDraftRefused(
-            f"Release publication refused: stale draft release {named} exists.")
+    _refuse_stale_drafts(drafts)
     latest = _latest_release(dist_api, required=True)
     _require(is_newer("v" + version, latest["tag_name"]),
              "release version is not newer than releases/latest")
     return {
         "latest_release_tag": latest["tag_name"],
         "immutable_releases": "unknown",
+        "release_listing_pages": release_pages,
+        "release_listing_response_bytes": sum(
+            row["bytes"] for row in release_pages),
+        "release_listing_page_size": RELEASES_PAGE_SIZE,
+        "release_listing_response_limit": RELEASES_RESPONSE_LIMIT,
+    }
+
+
+def _run_draft_rehearsal_preflight(dist_api, client_api, run_id):
+    _require(type(run_id) is int and 0 < run_id < 10 ** 20,
+             "invalid draft rehearsal run")
+    tag = f"{REHEARSAL_TAG_PREFIX}{run_id}"
+    _check_repository(dist_api)
+    _check_branch_policy(client_api)
+    _require(not _tag_exists(dist_api, tag),
+             "distribution rehearsal tag already exists")
+    releases, release_pages, drafts = _preflight_release_listing(
+        dist_api, include_drafts=True)
+    for row in releases:
+        if row["draft"]:
+            continue
+        _require(row["tag_name"] != tag,
+                 "distribution rehearsal release already exists")
+    _refuse_stale_drafts(drafts, operation="Draft rehearsal")
+    latest = _latest_release(dist_api, required=True)
+    return {
+        "tag": tag,
+        "latest_release_tag": latest["tag_name"],
+        "immutable_releases": "unknown",
+        "release_listing_pages": release_pages,
+        "release_listing_response_bytes": sum(
+            row["bytes"] for row in release_pages),
+        "release_listing_page_size": RELEASES_PAGE_SIZE,
+        "release_listing_response_limit": RELEASES_RESPONSE_LIMIT,
     }
 
 
@@ -1533,10 +1731,12 @@ def preflight_from_environment(environ=None, *, transport=None, sleep=None):
     token = secrets.get(CLIENT_TOKEN_ENV)
     _require(type(token) is str and bool(token),
              "missing release client token")
-    context = _trusted_context(env)
+    context = _require_release_context(
+        _trusted_context(env), "preflight")
     control = inputs_flow._path_env(env, CONTROL_ENV, "control checkout")
     _approved, binding, _binding_sha = _load_trusted_release(
-        control, context["workflow_sha"], context["run_id"])
+        control, context["workflow_sha"], context["run_id"],
+        purpose=context["purpose"])
     version = binding["version"]
     _require(_stable_version(version), "invalid release version")
     transport_object = UrllibTransport() if transport is None else transport
@@ -1550,12 +1750,19 @@ def preflight_from_environment(environ=None, *, transport=None, sleep=None):
         "latest_release_tag": checks["latest_release_tag"],
         "immutable_releases": "unknown",
         "immutable_warning": True,
+        "release_listing_pages": checks["release_listing_pages"],
+        "release_listing_response_bytes":
+            checks["release_listing_response_bytes"],
+        "release_listing_page_size": RELEASES_PAGE_SIZE,
+        "release_listing_response_limit": RELEASES_RESPONSE_LIMIT,
     }
     inputs_flow._write_outputs(env, {
         "passed": "true",
         "version": version,
         "latest_release_tag": result["latest_release_tag"],
         "immutable_releases": "unknown",
+        "release_listing_response_bytes":
+            str(result["release_listing_response_bytes"]),
     })
     return result
 
@@ -1579,7 +1786,8 @@ def prepare_from_environment(environ=None, *, transport=None, sleep=None,
     token = secrets.get(ARTIFACT_TOKEN_ENV)
     _require(type(token) is str and bool(token),
              "missing release artifact token")
-    context = _trusted_context(env)
+    context = _require_release_context(
+        _trusted_context(env), "preparation")
     version = _env_text(env, VERSION_ENV)
     _require(_stable_version(version), "invalid release version")
     source_revision = _env_text(env, SOURCE_REVISION_ENV, COMMIT)
@@ -1590,7 +1798,8 @@ def prepare_from_environment(environ=None, *, transport=None, sleep=None,
     candidate = inputs_flow._path_env(
         env, CANDIDATE_ENV, "candidate checkout")
     _approved, binding, binding_sha = _load_trusted_release(
-        control, context["workflow_sha"], context["run_id"])
+        control, context["workflow_sha"], context["run_id"],
+        purpose=context["purpose"])
     _require(binding["version"] == version
              and binding["sourceRevision"] == source_revision,
              "release inputs differ from the trusted admission")
@@ -1939,12 +2148,17 @@ def _minisign_program(tools_lock, root, injected=None, sleep=None):
     return _verify_executable(program, tool)
 
 
-def _sign_sums(sums_path, signature_path, version, secret_key, password,
-               program, root):
+def _sign_file(sums_path, signature_path, trusted_comment, secret_key,
+               password, program, root):
+    _require(type(trusted_comment) is str and bool(trusted_comment)
+             and "\n" not in trusted_comment
+             and "\r" not in trusted_comment,
+             "invalid minisign trusted comment")
     _require(type(secret_key) is str and bool(secret_key),
              "missing minisign secret key")
-    _require(password is None or type(password) is str,
-             "invalid minisign password")
+    _require(password is None or (
+        type(password) is str and "\n" not in password
+        and "\r" not in password), "invalid minisign password")
     key_path = root / "minisign.key"
     _require(not os.path.lexists(key_path),
              "minisign key file already exists")
@@ -1963,7 +2177,7 @@ def _sign_sums(sums_path, signature_path, version, secret_key, password,
         stdin = (password + "\n").encode("utf-8") if password else b""
         _run_minisign([
             program, "-S", "-s", key_path, "-m", sums_path,
-            "-x", signature_path, "-t", f"Intcad v{version}",
+            "-x", signature_path, "-t", trusted_comment,
         ], input_bytes=stdin, root=root)
         signature_path.chmod(0o600)
     finally:
@@ -1975,8 +2189,16 @@ def _sign_sums(sums_path, signature_path, version, secret_key, password,
             raise Refused("minisign key file cannot be removed") from None
 
 
+def _sign_sums(sums_path, signature_path, version, secret_key, password,
+               program, root):
+    _require(_stable_version(version), "invalid release version")
+    _sign_file(sums_path, signature_path, f"Intcad v{version}",
+               secret_key, password, program, root)
+
+
 def _verify_signature_files(program, sums_path, signature_path, *,
-                            public_key, version, root):
+                            public_key, version=None, trusted_comment=None,
+                            root):
     sums = intake._read_regular(sums_path, MAX_SUMS_BYTES, SUMS_TXT_NAME)
     try:
         raw_signature = intake._read_regular(
@@ -1984,7 +2206,8 @@ def _verify_signature_files(program, sums_path, signature_path, *,
     except FileNotFoundError:
         raise Refused("release signature is missing") from None
     info = validate_signature(
-        raw_signature, public_key=public_key, version=version)
+        raw_signature, public_key=public_key, version=version,
+        trusted_comment=trusted_comment)
     _run_minisign([
         program, "-V", "-P", public_key, "-m", sums_path,
         "-x", signature_path,
@@ -1999,13 +2222,14 @@ def _verify_signature_files(program, sums_path, signature_path, *,
 def sign_from_environment(environ=None, *, minisign_path=None, sleep=None,
                           now=None):
     env, secrets = _take_sensitive(environ)
+    context = _require_release_context(
+        _trusted_context(env), "signing")
     secret_key = secrets.get(MINISIGN_SECRET_KEY)
     password = secrets.get(MINISIGN_PASSWORD)
     _require(type(secret_key) is str and bool(secret_key),
              "missing minisign secret key")
     _require(password is None or type(password) is str,
              "invalid minisign password")
-    context = _trusted_context(env)
     control = inputs_flow._path_env(env, CONTROL_ENV, "control checkout")
     candidate = inputs_flow._path_env(
         env, CANDIDATE_ENV, "candidate checkout")
@@ -2184,7 +2408,8 @@ def publish_from_environment(environ=None, *, transport=None,
              "missing release installation token")
     _require(type(write_token) is str and bool(write_token),
              "missing release write token")
-    context = _trusted_context(env)
+    context = _require_release_context(
+        _trusted_context(env), "publication")
     control = inputs_flow._path_env(env, CONTROL_ENV, "control checkout")
     candidate = inputs_flow._path_env(
         env, CANDIDATE_ENV, "candidate checkout")
@@ -2449,7 +2674,8 @@ def publish_from_environment(environ=None, *, transport=None,
 
 def cleanup_from_environment(environ=None, *, transport=None, sleep=None):
     env, secrets = _take_sensitive(environ)
-    context = _trusted_context(env)
+    context = _require_release_context(
+        _trusted_context(env), "cleanup")
     root = _optional_work_root(env)
     if root is None:
         return {"deleted": False, "draft": None}
@@ -2485,6 +2711,349 @@ def cleanup_from_environment(environ=None, *, transport=None, sleep=None):
 
 
 # ---------------------------------------------------------------------------
+# Release-secret verification probe and draft rehearsal
+
+
+def _validate_rehearsal_release(document, *, release_id, tag, draft,
+                                body=None):
+    _require(type(document) is dict
+             and type(document.get("id")) is int
+             and document["id"] == release_id
+             and type(document.get("tag_name")) is str
+             and document["tag_name"] == tag
+             and type(document.get("name")) is str
+             and document["name"] == tag
+             and type(document.get("target_commitish")) is str
+             and document["target_commitish"] == "main"
+             and type(document.get("draft")) is bool
+             and document["draft"] is draft
+             and type(document.get("prerelease")) is bool
+             and document["prerelease"] is False,
+             "rehearsal release read-back differs from the expected draft")
+    if body is not None:
+        _require(type(document.get("body")) is str
+                 and document["body"] == body,
+                 "rehearsal release read-back body differs")
+
+
+def _write_rehearsal_state(root, context, draft_id, tag):
+    _write_private_json(root / DRAFT_REHEARSAL_STATE_NAME, {
+        "schemaVersion": 1,
+        "kind": DRAFT_REHEARSAL_KIND,
+        "id": draft_id,
+        "tag": tag,
+        "run": {
+            "id": context["run_id"], "attempt": 1,
+            "workflowSha": context["workflow_sha"],
+        },
+    })
+
+
+def _load_rehearsal_draft_state(root, context):
+    path = root / DRAFT_REHEARSAL_STATE_NAME
+    if not os.path.lexists(path):
+        return None
+    document = _read_private_json(
+        path, 4096, "draft rehearsal state")
+    _require(type(document) is dict and set(document) == {
+        "schemaVersion", "kind", "id", "tag", "run"},
+        "draft rehearsal state fields differ")
+    _require(type(document["schemaVersion"]) is int
+             and document["schemaVersion"] == 1
+             and type(document["kind"]) is str
+             and document["kind"] == DRAFT_REHEARSAL_KIND,
+             "draft rehearsal state header is invalid")
+    _require(type(document["id"]) is int
+             and 0 < document["id"] < 10 ** 20
+             and type(document["tag"]) is str
+             and document["tag"] == (
+                 f"{REHEARSAL_TAG_PREFIX}{context['run_id']}"),
+             "draft rehearsal state is invalid")
+    run = document["run"]
+    _require(type(run) is dict and set(run) == {
+        "id", "attempt", "workflowSha"},
+        "draft rehearsal state run is invalid")
+    _require(type(run["id"]) is int
+             and run["id"] == context["run_id"]
+             and type(run["attempt"]) is int and run["attempt"] == 1
+             and type(run["workflowSha"]) is str
+             and run["workflowSha"] == context["workflow_sha"],
+             "draft rehearsal state names another run")
+    return document
+
+
+def _delete_rehearsal_draft(api, draft_id, tag):
+    route = f"repos/{DIST_REPO}/releases/{draft_id}"
+    _status, document = api.get_json("GET", route, allowed=(200, 404))
+    release_deleted = False
+    if document is not None:
+        _require(type(document) is dict
+                 and type(document.get("id")) is int
+                 and document["id"] == draft_id
+                 and type(document.get("tag_name")) is str
+                 and document["tag_name"] == tag
+                 and type(document.get("draft")) is bool,
+                 "rehearsal cleanup identity mismatch")
+        _require(document["draft"] is True,
+                 "rehearsal release is not a draft")
+        api.request_bytes(
+            "DELETE", route, allowed=(204,), timeout=REQUEST_TIMEOUT)
+        release_deleted = True
+        _status, remaining = api.get_json(
+            "GET", route, allowed=(200, 404))
+        _require(remaining is None, "draft rehearsal remains after deletion")
+    tag_route = (
+        f"repos/{DIST_REPO}/git/ref/tags/{quote(tag, safe='')}")
+    delete_tag_route = (
+        f"repos/{DIST_REPO}/git/refs/tags/{quote(tag, safe='')}")
+    _status, tag_document = api.get_json(
+        "GET", tag_route, allowed=(200, 404))
+    tag_deleted = False
+    if tag_document is not None:
+        _require(type(tag_document) is dict
+                 and type(tag_document.get("ref")) is str
+                 and tag_document["ref"] == f"refs/tags/{tag}",
+                 "rehearsal tag read-back is invalid")
+        api.request_bytes(
+            "DELETE", delete_tag_route, allowed=(204,),
+            timeout=REQUEST_TIMEOUT)
+        tag_deleted = True
+        _status, remaining_tag = api.get_json(
+            "GET", tag_route, allowed=(200, 404))
+        _require(remaining_tag is None, "rehearsal tag remains after deletion")
+    return {"releaseDeleted": release_deleted, "tagDeleted": tag_deleted}
+
+
+def probe_from_environment(environ=None, *, minisign_path=None, sleep=None):
+    env, secrets = _take_sensitive(environ)
+    secret_key = secrets.get(MINISIGN_SECRET_KEY)
+    password = secrets.get(MINISIGN_PASSWORD)
+    _require(type(secret_key) is str and bool(secret_key),
+             "missing minisign secret key")
+    _require(password is None or (
+        type(password) is str and "\n" not in password
+        and "\r" not in password), "invalid minisign password")
+    context = _verify_context(env)
+    control = inputs_flow._path_env(env, CONTROL_ENV, "control checkout")
+    root = _work_root(env, create=True, name=PROBE_WORK_NAME)
+    tools_lock = _load_tools_lock(control, context["workflow_sha"])
+    public_key = _control_constant(control, context["workflow_sha"])
+    program = _minisign_program(tools_lock, root, minisign_path, sleep)
+    comment = f"{PROBE_TRUSTED_PREFIX}{context['run_id']}"
+    probe = root / "probe.txt"
+    intake._write_private(probe, (
+        f"intcad release secret probe {context['run_id']}\n").encode("utf-8"))
+    signature = root / "probe.txt.minisig"
+    _sign_file(probe, signature, comment, secret_key, password, program, root)
+    raw_signature = intake._read_regular(
+        signature, MAX_SIGNATURE_BYTES, "release probe signature")
+    info = validate_signature(
+        raw_signature, public_key=public_key, trusted_comment=comment)
+    _run_minisign([
+        program, "-V", "-P", public_key, "-m", probe, "-x", signature,
+    ], input_bytes=b"", root=root)
+    return {
+        "trustedComment": info["trustedComment"],
+        "keyId": info["keyId"],
+    }
+
+
+def draft_rehearsal_from_environment(environ=None, *, transport=None,
+                                     minisign_path=None, sleep=None):
+    env, secrets = _take_sensitive(environ)
+    client_token = secrets.get(CLIENT_TOKEN_ENV)
+    write_token = secrets.get(WRITE_TOKEN_ENV)
+    secret_key = secrets.get(MINISIGN_SECRET_KEY)
+    password = secrets.get(MINISIGN_PASSWORD)
+    _require(type(client_token) is str and bool(client_token),
+             "missing release client token")
+    _require(type(write_token) is str and bool(write_token),
+             "missing release write token")
+    _require(type(secret_key) is str and bool(secret_key),
+             "missing minisign secret key")
+    _require(password is None or (
+        type(password) is str and "\n" not in password
+        and "\r" not in password), "invalid minisign password")
+    context = _draft_rehearsal_context(env)
+    control = inputs_flow._path_env(env, CONTROL_ENV, "control checkout")
+    root = _work_root(env, create=True, name=DRAFT_REHEARSAL_WORK_NAME)
+    run_id = context["run_id"]
+    workflow_sha = context["workflow_sha"]
+    tag = f"{REHEARSAL_TAG_PREFIX}{run_id}"
+    trusted_comment = f"{REHEARSAL_TRUSTED_PREFIX}{run_id}"
+    tools_lock = _load_tools_lock(control, workflow_sha)
+    public_key = _control_constant(control, workflow_sha)
+    program = _minisign_program(tools_lock, root, minisign_path, sleep)
+    transport_object = UrllibTransport() if transport is None else transport
+    client_api = ApiClient(transport_object, client_token, sleep=sleep)
+    api = ApiClient(transport_object, write_token, sleep=sleep)
+    # Mirror publish: the drafts-included distribution preflight uses the
+    # write-token client, because GitHub lists drafts only to push callers.
+    checks = _run_draft_rehearsal_preflight(api, client_api, run_id)
+
+    assets = _new_directory(root / "assets")
+    probe_raw = (
+        f"Intcad publication draft rehearsal run={run_id} "
+        f"workflow={workflow_sha}\n").encode("utf-8")
+    intake._write_private(assets / REHEARSAL_PROBE_NAME, probe_raw)
+    entries = {REHEARSAL_PROBE_NAME: sha256_bytes(probe_raw)}
+    sums_raw = release_stage._build_checksum_list(entries, expected_count=1)
+    intake._write_private(assets / SUMS_TXT_NAME, sums_raw)
+    _sign_file(assets / SUMS_TXT_NAME, assets / SIGNATURE_NAME,
+               trusted_comment, secret_key, password, program, root)
+    info, verified_sums = _verify_signature_files(
+        program, assets / SUMS_TXT_NAME, assets / SIGNATURE_NAME,
+        public_key=public_key, trusted_comment=trusted_comment, root=root)
+    _require(verified_sums == sums_raw
+             and info["trustedComment"] == trusted_comment,
+             "rehearsal signature verification differs")
+    asset_names = sorted(REHEARSAL_ASSET_NAMES)
+    local = {}
+    for name in asset_names:
+        local[name] = intake._hash_path(assets / name)
+
+    body = marked_draft_body(
+        REHEARSAL_DRAFT_BODY, run_id=run_id, workflow_sha=workflow_sha)
+    draft_request = root / "draft-request.json"
+    _write_private_json(draft_request, {
+        "tag_name": tag, "target_commitish": "main",
+        "name": tag, "body": body, "draft": True, "prerelease": False,
+    })
+    draft_id = None
+    cleaned = False
+    try:
+        try:
+            created = api.create_draft_once(
+                f"repos/{DIST_REPO}/releases", draft_request)
+        except _DraftUncertain:
+            draft_id = _reconcile_uncertain_draft(
+                api, tag=tag, expected_name=tag, expected_body=body)
+            _write_rehearsal_state(root, context, draft_id, tag)
+            adopted = api.get_json(
+                "GET", f"repos/{DIST_REPO}/releases/{draft_id}",
+                allowed=(200,))[1]
+            _validate_rehearsal_release(
+                adopted, release_id=draft_id, tag=tag, draft=True, body=body)
+        else:
+            _require(type(created) is dict
+                     and type(created.get("id")) is int
+                     and 0 < created["id"] < 10 ** 20
+                     and type(created.get("tag_name")) is str
+                     and created["tag_name"] == tag,
+                     "GitHub did not return the created rehearsal draft")
+            draft_id = created["id"]
+            _write_rehearsal_state(root, context, draft_id, tag)
+            _validate_rehearsal_release(
+                created, release_id=draft_id, tag=tag, draft=True, body=body)
+        for name in asset_names:
+            _upload_asset(
+                api, draft_id, name, assets / name, UPLOAD_TIMEOUT)
+        release_doc = api.get_json(
+            "GET", f"repos/{DIST_REPO}/releases/{draft_id}",
+            allowed=(200,))[1]
+        _validate_rehearsal_release(
+            release_doc, release_id=draft_id, tag=tag, draft=True, body=body)
+        asset_rows = _list_release_assets(api, draft_id)
+        _require(len(asset_rows) == len(asset_names),
+                 "rehearsal asset metadata count differs")
+        asset_by_name = {}
+        seen_asset_ids = set()
+        for row in asset_rows:
+            name = row["name"]
+            _require(name in local and name not in asset_by_name
+                     and row["id"] not in seen_asset_ids,
+                     "rehearsal asset metadata names or IDs differ")
+            seen_asset_ids.add(row["id"])
+            size, digest = local[name]
+            _require(row["state"] == "uploaded"
+                     and row["size"] == size
+                     and row["digest"] == digest,
+                     f"rehearsal asset metadata differs for {name}")
+            asset_by_name[name] = row
+        _require(sorted(asset_by_name) == asset_names,
+                 "rehearsal asset metadata is incomplete")
+        readback = {}
+        for name in asset_names:
+            row = asset_by_name[name]
+            size, digest = local[name]
+            result = api.download_hash(
+                f"repos/{DIST_REPO}/releases/assets/{row['id']}",
+                max(size, 1), capture_limit=MAX_REHEARSAL_ASSET_BYTES)
+            _require(result["size"] == size and result["digest"] == digest,
+                     f"rehearsal asset bytes differ for {name}")
+            raw = intake._read_regular(
+                assets / name, MAX_REHEARSAL_ASSET_BYTES,
+                f"rehearsal asset {name}")
+            _require(result["data"] == raw,
+                     f"rehearsal asset read-back differs for {name}")
+            readback[name] = result["data"]
+        readback_dir = _new_directory(root / "readback")
+        intake._write_private(
+            readback_dir / SUMS_TXT_NAME, readback[SUMS_TXT_NAME])
+        intake._write_private(
+            readback_dir / SIGNATURE_NAME, readback[SIGNATURE_NAME])
+        read_info, verified_readback = _verify_signature_files(
+            program, readback_dir / SUMS_TXT_NAME,
+            readback_dir / SIGNATURE_NAME, public_key=public_key,
+            trusted_comment=trusted_comment, root=root)
+        _require(
+            verified_readback == readback[SUMS_TXT_NAME]
+            and read_info["trustedComment"] == trusted_comment,
+            "verified read-back rehearsal checksum list differs")
+        deleted = _delete_rehearsal_draft(api, draft_id, tag)
+        cleaned = True
+        return {
+            "schemaVersion": 1,
+            "kind": DRAFT_REHEARSAL_KIND,
+            "tag": tag,
+            "draftId": draft_id,
+            "trustedComment": read_info["trustedComment"],
+            "keyId": read_info["keyId"],
+            "assets": [{
+                "name": name,
+                "id": asset_by_name[name]["id"],
+                "size": asset_by_name[name]["size"],
+                "sha256": asset_by_name[name]["digest"],
+            } for name in asset_names],
+            "preflight": checks,
+            "deleted": {
+                "draftId": draft_id,
+                "tag": tag,
+                "confirmed": True,
+                "releaseDeleted": deleted["releaseDeleted"],
+                "tagDeleted": deleted["tagDeleted"],
+            },
+        }
+    finally:
+        if draft_id is not None and not cleaned:
+            _delete_rehearsal_draft(api, draft_id, tag)
+
+
+def draft_rehearsal_cleanup_from_environment(environ=None, *, transport=None,
+                                              sleep=None):
+    env, secrets = _take_sensitive(environ)
+    context = _draft_rehearsal_context(env)
+    root = _optional_work_root(env, name=DRAFT_REHEARSAL_WORK_NAME)
+    if root is None:
+        return {"deleted": False, "draft": None, "tag": None}
+    draft = _load_rehearsal_draft_state(root, context)
+    if draft is None:
+        return {"deleted": False, "draft": None, "tag": None}
+    token = secrets.get(WRITE_TOKEN_ENV)
+    _require(type(token) is str and bool(token),
+             "missing release write token")
+    api = ApiClient(
+        UrllibTransport() if transport is None else transport,
+        token, sleep=sleep)
+    deleted = _delete_rehearsal_draft(api, draft["id"], draft["tag"])
+    return {
+        "deleted": deleted["releaseDeleted"] or deleted["tagDeleted"],
+        "draft": draft["id"],
+        "tag": draft["tag"],
+    }
+
+
+# ---------------------------------------------------------------------------
 # CLI
 
 
@@ -2493,7 +3062,9 @@ def _cli_main(argv, environ, *, transport=None, minisign_path=None):
     env = dict(source)
     parser = inputs_flow._RefusingArgumentParser(description=__doc__)
     parser.add_argument(
-        "phase", choices=("preflight", "prepare", "sign", "publish", "cleanup"))
+        "phase", choices=(
+            "preflight", "prepare", "sign", "publish", "cleanup",
+            "probe", "draft-rehearsal", "draft-cleanup"))
     phase = "publication"
     try:
         arguments = parser.parse_args(argv)
@@ -2516,17 +3087,34 @@ def _cli_main(argv, environ, *, transport=None, minisign_path=None):
         elif phase == "cleanup":
             cleanup_from_environment(env, transport=transport)
             print(CLEANUP_PASS)
+        elif phase == "probe":
+            probe_from_environment(env, minisign_path=minisign_path)
+            print(PROBE_PASS)
+        elif phase == "draft-rehearsal":
+            draft_rehearsal_from_environment(
+                env, transport=transport, minisign_path=minisign_path)
+            print(DRAFT_REHEARSAL_PASS)
+        elif phase == "draft-cleanup":
+            draft_rehearsal_cleanup_from_environment(
+                env, transport=transport)
+            print(DRAFT_REHEARSAL_CLEANUP_PASS)
         else:
             raise Refused("invalid release publish phase")
         return 0
     except (StaleDraftRefused, DraftCreateRefused) as error:
         print(str(error), file=sys.stderr)
         return 1
+    except ReleaseListingOverCap:
+        print(RELEASE_LISTING_REFUSED, file=sys.stderr)
+        return 1
     except (Refused, SystemExit):
         messages = {
             "preflight": PREFLIGHT_REFUSED, "prepare": PREPARE_REFUSED,
             "sign": SIGN_REFUSED, "publish": PUBLISH_REFUSED,
             "cleanup": CLEANUP_REFUSED,
+            "probe": PROBE_REFUSED,
+            "draft-rehearsal": DRAFT_REHEARSAL_REFUSED,
+            "draft-cleanup": DRAFT_REHEARSAL_CLEANUP_REFUSED,
         }
         print(messages.get(phase, "Release publication refused."),
               file=sys.stderr)
@@ -2536,6 +3124,9 @@ def _cli_main(argv, environ, *, transport=None, minisign_path=None):
             "preflight": PREFLIGHT_FAILED, "prepare": PREPARE_FAILED,
             "sign": SIGN_FAILED, "publish": PUBLISH_FAILED,
             "cleanup": CLEANUP_FAILED,
+            "probe": PROBE_FAILED,
+            "draft-rehearsal": DRAFT_REHEARSAL_FAILED,
+            "draft-cleanup": DRAFT_REHEARSAL_CLEANUP_FAILED,
         }
         print(messages.get(phase, "Release publication failed."),
               file=sys.stderr)

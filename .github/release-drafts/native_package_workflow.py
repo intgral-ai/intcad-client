@@ -12,6 +12,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from zipfile import ZipFile
 
 import linux_tarball_workflow as intake
+import release_rehearsal as rehearsal
 import native_package_readback as native
 from make_linux_tarball import Refused, _regular, _measure, _validate_binding
 
@@ -29,6 +30,9 @@ EMPTY_SHA256 = intake._sha(b"")
 # approved bundle ad hoc before it (native_package_readback.seal_app_bundle).
 DMG_KIT = {"hdiutil", "codesign"}
 INPUT_PINS_ENV = "NATIVE_INPUT_PINS"
+# Where package_tools._vc_place puts the candidate's runtime receipt in the
+# agent folder.
+VC_RUNTIME_RECEIPT = "vc-runtime-receipt.json"
 TOKEN_ENV = "NATIVE_ARTIFACT_TOKEN"
 # package_inputs MAX_RUN_BYTES/MAX_JOBS_BYTES/MAX_ARTIFACT_PAGE_BYTES.
 _RUN_BYTES = 1024 * 1024
@@ -199,12 +203,44 @@ def _take_token(env, token=None):
     return token
 
 
+def _artifact(kind_name, context):
+    return rehearsal.artifact_name(kind_name, context.get("purpose", "release"))
+
+
+def _require_lane(kind, context):
+    """Refuse a rehearsal of another lane before any read or write.
+
+    The caller context carries the strictly validated rehearsal ``lane``; a
+    release context carries none. MSI and DMG are checked the same way in
+    every phase.
+    """
+    intake._require(kind in LANES, "unknown native package lane")
+    purpose = context.get("purpose", "release")
+    if purpose == rehearsal.PURPOSE_REHEARSAL:
+        intake._require(context.get("lane") == kind,
+                        f"{kind.upper()} rehearsal requires the {kind} lane")
+    else:
+        intake._require(purpose == rehearsal.PURPOSE_RELEASE
+                        and context.get("lane") is None,
+                        "a release run has no rehearsal lane")
+
+
+def _require_binding_purpose(binding, context):
+    try:
+        intake._require(rehearsal.binding_purpose(binding)
+                        == context.get("purpose", "release"),
+                        "native binding purpose differs from the caller")
+    except ValueError as error:
+        raise Refused(str(error)) from None
+
+
 def _prepare_msi(env, work, context, *, now=None, token=None):
     import package_inputs
     import package_inputs_workflow as inputs_workflow
     import package_tools
 
     token = _take_token(env, token)
+    _require_lane("msi", context)
 
     policy_path = Path(intake._environment_text(
         env, "INTCAD_LINUX_TAR_POLICY")).resolve()
@@ -234,13 +270,13 @@ def _prepare_msi(env, work, context, *, now=None, token=None):
     intake._require(
         admission["artifactId"] == admission_id
         and admission["digest"] == admission_digest
-        and admission["name"] == intake.ADMISSION_ARTIFACT_NAME,
+        and admission["name"] == _artifact(intake.ADMISSION_ARTIFACT_NAME, context),
         "MSI inputs pins admission differs from the release admission")
     payload_name = "intcad-native-package-payload-" + LANES["msi"][0]
     intake._require(
         payload["artifactId"] == payload_id
         and payload["digest"] == payload_digest
-        and payload["name"] == payload_name,
+        and payload["name"] == _artifact(payload_name, context),
         "MSI inputs pins payload differs from the windows job outputs")
     work.mkdir(mode=0o700)
     reuse = pins.get("reuse")
@@ -256,8 +292,8 @@ def _prepare_msi(env, work, context, *, now=None, token=None):
               if reuse is None else
               Reader(token, listing_run_id=context["run_id"],
                      reuse_run_id=reuse["sourceRunId"]))
-    sampled, min_lifetime = package_inputs._sampled_time(
-        now, package_inputs.MIN_LIFETIME)
+    sampled, min_lifetime = package_inputs._sampled_time_for_purpose(
+        now, context.get("purpose", "release"))
     outer = work / "inputs-upload.zip"
     inputs_workflow.verify_input_upload(
         reader, context, pins, outer, now=sampled, min_lifetime=min_lifetime)
@@ -334,6 +370,7 @@ def _prepare_dmg(env, work, context, *, now=None, image=None, token=None):
     import package_tools
 
     token = _take_token(env, token)
+    _require_lane("dmg", context)
     control = _control_directory(env)
     relative = ".github/release-drafts/package_tools.lock.json"
     tools_lock = package_tools.load_tool_lock(
@@ -361,35 +398,36 @@ def _prepare_dmg(env, work, context, *, now=None, image=None, token=None):
         and re.fullmatch(r"[0-9a-f]{64}", admission["artifact_digest"]) is not None,
         "invalid release admission output artifact_digest")
     artifacts = pins["artifacts"]
+    purpose = context.get("purpose", "release")
     _require_pin(
-        artifacts["admission"], name=intake.ADMISSION_ARTIFACT_NAME,
+        artifacts["admission"], name=_artifact(intake.ADMISSION_ARTIFACT_NAME, context),
         artifact_id=_locator_number(
             admission["artifact_id"], "release admission output artifact_id"),
         digest="sha256:" + admission["artifact_digest"],
         label="admission")
     _require_pin(
         artifacts["payload"],
-        name="intcad-native-package-payload-" + LANES["dmg"][0],
+        name=_artifact("intcad-native-package-payload-" + LANES["dmg"][0], context),
         artifact_id=_locator_number(
             native_outputs["package_payload_id"], "dmg payload output package_payload_id"),
         digest=native_outputs["package_payload_sha256"], label="payload")
     _require_pin(
         artifacts["receipt"],
-        name="intcad-desktop-native-" + LANES["dmg"][0],
+        name=_artifact("intcad-desktop-native-" + LANES["dmg"][0], context),
         artifact_id=_locator_number(
             native_outputs["receipt_artifact_id"], "dmg payload output receipt_artifact_id"),
         digest=native_outputs["receipt_artifact_digest"], label="receipt")
     _require_pin(
         artifacts["agentTree"],
-        name=package_assemble.AGENT_TREE_PREFIX
-        + package_assemble.LANE_PLATFORMS["dmg"][0],
+        name=_artifact(package_assemble.AGENT_TREE_PREFIX
+                       + package_assemble.LANE_PLATFORMS["dmg"][0], context),
         artifact_id=_locator_number(
             agent_outputs["artifact_id"], "agent tree output artifact_id"),
         digest=agent_outputs["artifact_digest"], label="agent tree")
     _require_pin(
         artifacts["agentSmoke"],
-        name=package_assemble.AGENT_SMOKE_PREFIX
-        + package_assemble.LANE_PLATFORMS["dmg"][0],
+        name=_artifact(package_assemble.AGENT_SMOKE_PREFIX
+                       + package_assemble.LANE_PLATFORMS["dmg"][0], context),
         artifact_id=_locator_number(
             smoke_outputs["artifact_id"], "agent smoke output artifact_id"),
         digest=smoke_outputs["artifact_digest"], label="agent smoke")
@@ -409,8 +447,8 @@ def _prepare_dmg(env, work, context, *, now=None, image=None, token=None):
               if reuse is None else
               Reader(token, listing_run_id=context["run_id"],
                      reuse_run_id=reuse["sourceRunId"]))
-    sampled, min_lifetime = package_inputs._sampled_time(
-        now, package_inputs.MIN_LIFETIME)
+    sampled, min_lifetime = package_inputs._sampled_time_for_purpose(
+        now, context.get("purpose", "release"))
     outer = work / "inputs-upload.zip"
     inputs_workflow.verify_input_upload(
         reader, context, pins, outer, now=sampled, min_lifetime=min_lifetime)
@@ -433,7 +471,8 @@ def _prepare_dmg(env, work, context, *, now=None, image=None, token=None):
         control=control, trusted_control_sha=context["workflow_sha"],
         lane="dmg", locators=locators, now=sampled,
         min_lifetime=min_lifetime, reuse=reuse,
-        candidate=_repository_directory(env))
+        candidate=_repository_directory(env),
+        purpose=context.get("purpose", "release"))
     intake._require(lane_input.reuse == reuse,
                     "loaded DMG reuse provenance differs from the request")
     agent_inputs_value = agent_inputs.load_agent_inputs(
@@ -462,6 +501,7 @@ def _prepare_dmg(env, work, context, *, now=None, image=None, token=None):
 
 def prepare(kind, env, work, context, *, now=None, image=None, token=None):
     token = _take_token(env, token)
+    _require_lane(kind, context)
     if kind == "msi":
         return _prepare_msi(env, work, context, now=now, token=token)
     return _prepare_dmg(env, work, context, now=now, image=image,
@@ -489,10 +529,35 @@ def _finish_dmg_stage(env, work, binding, approval, root, kit, approval_sha):
                        approval["kit"]["hdiutil"]["sha256"], package)
     with _regular(package) as disk:
         size, digest = _measure(disk, byte_limit=ZIP_LIMIT)
-    intake._write_output(env, {
+    outputs = {
         "package": str(package), "name": name, "bytes": size,
         "sha256": digest, "sealed_inventory": str(record),
-        "sealed_inventory_sha256": intake._sha(record.read_bytes())})
+        "sealed_inventory_sha256": intake._sha(record.read_bytes())}
+    if _rehearsal_binding(binding):
+        outputs["readback_record"] = str(_write_record(
+            work / "dmg-readback.json", {
+                "schemaVersion": 1,
+                "kind": "intcad-client-rehearsal-dmg-record",
+                "purpose": "rehearsal",
+                "version": binding["version"],
+                "buildInfo": "PASS",
+                "tools": {
+                    "hdiutil": dict(approval["kit"]["hdiutil"]),
+                    "codesign": dict(approval["kit"]["codesign"]),
+                },
+                "sealing": {
+                    "signed": signed["signed"],
+                    "added": sorted(signed["added"]),
+                },
+                "readback": {
+                    "sealedFiles": len(sealed),
+                    "sealedInventorySha256": intake._sha(record.read_bytes()),
+                    "packageSha256": digest,
+                    "packageBytes": size,
+                    "mountedReadback": "PASS",
+                },
+            }))
+    intake._write_output(env, outputs)
 
 
 def _stage_prepared_dmg(env, work, context):
@@ -509,6 +574,7 @@ def _stage_prepared_dmg(env, work, context):
                     "native binding digest mismatch")
     binding = intake._json(raw, "release binding")
     _validate_binding(binding)
+    _require_binding_purpose(binding, context)
     intake._require(
         (binding["runId"], binding["runAttempt"], binding["workflowSha"]) ==
         (context["run_id"], context["attempt"], context["workflow_sha"]),
@@ -561,7 +627,138 @@ def _stage_prepared_dmg(env, work, context):
                       env["NATIVE_APPROVAL_SHA256"])
 
 
+def _rehearsal_binding(binding):
+    """Report whether an already validated binding is a rehearsal binding.
+
+    The lane writes its readback record for rehearsal evidence only under a
+    rehearsal binding; a release run writes no extra file.
+    """
+    try:
+        return rehearsal.binding_purpose(binding) == rehearsal.PURPOSE_REHEARSAL
+    except ValueError as error:
+        raise Refused(str(error)) from None
+
+
+def _msi_runtime_evidence(root, approval, tools_lock):
+    """Measure the agent's Visual C++ runtime in the staged MSI tree.
+
+    No Windows job exports the runtime (design W, section 5): ``build_agent``
+    takes ``VCRUNTIME140.dll`` from the Visual Studio package the tool lock
+    pins and places it beside the native modules its receipt names. This
+    reads that approved receipt from the staged tree, resolves every file in
+    the trusted tool lock (version, length, digest and source package) and
+    measures each placement in the tree the MSI is built from. The result
+    names the MSI File ID of each placement; ``produce_msi`` reads the
+    cabinet back against the same approval.
+    """
+    import package_tools
+
+    prefix = AGENT_PREFIXES["msi"]
+    files = approval["files"]
+    receipt_name = prefix + VC_RUNTIME_RECEIPT
+    pinned = files.get(receipt_name)
+    intake._require(type(pinned) is dict,
+                    "the staged agent carries no Visual C++ runtime receipt")
+    raw = intake._read_regular(
+        root.joinpath(*receipt_name.split("/")), 1024 * 1024,
+        "staged Visual C++ runtime receipt")
+    intake._require(intake._sha(raw) == pinned["sha256"]
+                    and len(raw) == pinned["size"],
+                    "staged Visual C++ runtime receipt differs from its approval")
+    receipt = intake._json(raw, "staged Visual C++ runtime receipt")
+    intake._require(type(receipt) is dict and type(receipt.get("files")) is list
+                    and bool(receipt["files"]),
+                    "invalid staged Visual C++ runtime receipt")
+    file_ids = {path: identity for identity, path in approval["fileIds"].items()}
+    rows = []
+    for file in receipt["files"]:
+        intake._require(
+            type(file) is dict
+            and all(type(file.get(key)) is str and bool(file[key])
+                    for key in ("name", "version", "productVersion", "sha256"))
+            and type(file.get("targets")) is list and bool(file["targets"]),
+            "invalid staged Visual C++ runtime receipt")
+        tool = tools_lock.tool(file["name"].lower())
+        digest, size = package_tools._runtime_pin(tool)
+        intake._require(
+            digest == "sha256:" + file["sha256"] and tool.version == file["version"]
+            and type(size) is int and size > 0,
+            "the trusted tool lock and the staged runtime receipt name "
+            "different runtime bytes or versions")
+        url = tool.url
+        intake._require(
+            type(url) is str and urlsplit(url).scheme == "https"
+            and PurePosixPath(urlsplit(url).path).suffix == ".vsix"
+            and type(tool.executable_path) is str
+            and intake._matches(intake.SHA, tool.sha256)
+            and type(tool.bytes) is int and tool.bytes > 0,
+            "the trusted tool lock names no Visual Studio package for the runtime")
+        deployments = []
+        for target in file["targets"]:
+            intake._require(
+                type(target) is str and target.startswith(prefix)
+                and target in files and target in file_ids,
+                "a runtime placement is not an approved MSI member")
+            intake._require(
+                files[target]["sha256"] == digest and files[target]["size"] == size,
+                "an approved runtime placement differs from the tool lock")
+            try:
+                measured_size, measured = package_tools._file_digest(
+                    root.joinpath(*target.split("/")), package_tools.MAX_TOOL_BYTES)
+            except (OSError, intake.Refused):
+                raise Refused("a staged runtime placement cannot be measured") from None
+            intake._require((measured, measured_size) == (digest, size),
+                            "a staged runtime placement differs from the tool lock")
+            directory = target.rsplit("/", 1)[0] + "/"
+            modules = sorted(
+                name for name in files
+                if name.startswith(directory) and name.endswith(".node")
+                and "/" not in name[len(directory):])
+            intake._require(bool(modules),
+                            "a runtime placement is not beside a native module")
+            deployments.append({
+                "path": target, "fileId": file_ids[target],
+                "besideNativeModules": modules,
+                "measured": {"sha256": measured, "bytes": measured_size},
+                "result": "MATCH",
+            })
+        rows.append({
+            "name": file["name"], "version": tool.version,
+            "productVersion": file["productVersion"],
+            "sha256": digest, "bytes": size,
+            "source": {
+                "package": PurePosixPath(urlsplit(url).path).name, "url": url,
+                "packageSha256": tool.sha256, "packageBytes": tool.bytes,
+                "member": tool.executable_path,
+            },
+            "deployments": sorted(deployments, key=lambda row: row["path"]),
+        })
+    return {"receiptSha256": intake._sha(raw), "files": rows}
+
+
+def _trusted_tool_lock(env, context):
+    import package_tools
+
+    control = _control_directory(env)
+    relative = ".github/release-drafts/package_tools.lock.json"
+    return package_tools.load_tool_lock(
+        control / relative, control=control,
+        workflow_sha=context["workflow_sha"], relative=relative)
+
+
+def _write_record(path, document):
+    raw = (json.dumps(document, sort_keys=True, separators=(",", ":"))
+           + "\n").encode("utf-8")
+    intake._require(0 < len(raw) <= 1024 * 1024,
+                    "native rehearsal record exceeds its size limit")
+    intake._write_private(path, raw)
+    intake._require(intake._sha(raw) == intake._sha(path.read_bytes()),
+                    "native rehearsal record changed after writing")
+    return path
+
+
 def stage(kind, env, work, context):
+    _require_lane(kind, context)
     if kind == "dmg":
         return _stage_prepared_dmg(env, work, context)
     archive = work / "admission.zip"
@@ -573,6 +770,7 @@ def stage(kind, env, work, context):
     intake._require(intake._sha(raw) == env["RELEASE_BINDING_SHA256"], "native binding digest mismatch")
     binding = intake._json(raw, "release binding")
     _validate_binding(binding)
+    _require_binding_purpose(binding, context)
     intake._require((binding["runId"], binding["runAttempt"], binding["workflowSha"]) ==
                     (context["run_id"], context["attempt"], context["workflow_sha"]),
                     "native binding is not for this attempt")
@@ -586,18 +784,54 @@ def stage(kind, env, work, context):
     # The staged desktop program must carry this release's build-info record.
     native.check_build_info(kind, root, native.release_build_info(
         binding, env.get("RELEASE_SOURCE_DATE_EPOCH")))
+    runtime = None
+    if _rehearsal_binding(binding):
+        runtime = _msi_runtime_evidence(
+            root, approval, _trusted_tool_lock(env, context))
     name = f"intcad-{binding['version']}-{LANES[kind][1]}.{kind}"
     package = work / name
+    stats = {}
     native.produce_msi(root, approval["files"], approval["fileIds"],
-                       kit, approval["kit"], binding["version"], package)
+                       kit, approval["kit"], binding["version"], package,
+                       stats=stats)
     with _regular(package) as disk:
         size, digest = _measure(disk, byte_limit=ZIP_LIMIT)
-    intake._write_output(env, {"package": str(package), "name": name, "bytes": size,
-                               "sha256": digest})
+    outputs = {"package": str(package), "name": name, "bytes": size,
+               "sha256": digest}
+    if runtime is not None:
+        outputs["readback_record"] = str(_write_record(
+            work / "msi-readback.json", {
+                "schemaVersion": 1,
+                "kind": "intcad-client-rehearsal-msi-record",
+                "purpose": "rehearsal",
+                "version": binding["version"],
+                "buildInfo": "PASS",
+                # stage_native_payload refused any desktop executable that
+                # imports or delay-loads a Visual C++ runtime DLL.
+                "desktopStaticCrt": {
+                    "status": "PASS",
+                    "executables": sorted(native.BINARY_LAYOUTS["msi"].values()),
+                },
+                "vcRuntime": runtime,
+                "wix": {
+                    "fileCount": len(approval["files"]),
+                    "fileIdCount": len(approval["fileIds"]),
+                    "decompileBytes": stats.get("decompileBytes"),
+                    "decompileCapBytes": 16 * 1024 * 1024,
+                },
+                "readback": {
+                    "tables": "PASS",
+                    "cabinet": "PASS",
+                    "packageSha256": digest,
+                    "packageBytes": size,
+                },
+            }))
+    intake._write_output(env, outputs)
 
 
 def readback(kind, env, work, context, *, token=None):
     token = _take_token(env, token)
+    _require_lane(kind, context)
     path = work / "readback.zip"
     download(Reader(token), int(env["PACKAGE_ID"]),
              f"intcad-private-{kind}", env["PACKAGE_ARCHIVE_SHA256"], path, same_run=context)

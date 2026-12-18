@@ -47,6 +47,7 @@ import agent_inputs
 import flatpak_git
 import linux_tar_formats as formats
 import linux_tarball_workflow as intake
+import release_rehearsal as rehearsal
 import make_linux_tarball as producer
 import package_assemble as assemble
 import package_assemble_fanout as fanout
@@ -412,11 +413,16 @@ def _reconstruct_linux(env, root, *, reader, image, now, token=None):
                  "missing artifact read token")
         reader = _flatpak_reader(token, context,
                                  reuse if reuse is not None else env_reuse)
+    if context["purpose"] == "rehearsal" and context["lane"] != "linux":
+        raise Refused("Flatpak rehearsal requires the linux lane")
+    now, min_lifetime = package_inputs._sampled_time_for_purpose(
+        now, context["purpose"])
     lane_input = package_inputs.load_inputs(
         context["run_id"], reader, root / "lane-inputs",
         control=control, trusted_control_sha=context["workflow_sha"],
-        lane="linux", locators=locators, now=now, reuse=reuse,
-        candidate=repository)
+        lane="linux", locators=locators, now=now,
+        min_lifetime=min_lifetime, reuse=reuse,
+        candidate=repository, purpose=context["purpose"])
     _require(lane_input.reuse == reuse,
              "loaded Linux reuse provenance differs from the request")
     binding = lane_input.shared.binding
@@ -425,7 +431,7 @@ def _reconstruct_linux(env, root, *, reader, image, now, token=None):
     agent = agent_inputs.load_agent_inputs(
         lane_input, reader, root / "agent", control=control,
         trusted_control_sha=context["workflow_sha"], locators=agent_locators,
-        repository=repository, now=now)
+        repository=repository, now=now, min_lifetime=min_lifetime)
     candidate = package_inputs.export_candidate(
         repository, lane_input, root / "candidate")
     _validate_linux_pins_parts(pins, lane_input, agent)
@@ -747,9 +753,11 @@ def _verify_runtime_artifact(reader, context, artifact_id, digest, destination,
     run_id = context["run_id"]
     workflow_sha = context["workflow_sha"]
     records = package_inputs._artifact_listing(reader, run_id)
+    purpose = context.get("purpose", "release")
     record = package_inputs._located_artifact(
         records, RUNTIME_ARTIFACT_NAME, artifact_id=artifact_id,
-        digest=digest, run_id=run_id, workflow_sha=workflow_sha)
+        digest=digest, run_id=run_id, workflow_sha=workflow_sha,
+        purpose=purpose)
     sampled, _ = package_inputs._sampled_time(now, timedelta(0))
     package_inputs._remaining_lifetime(
         record, RUNTIME_ARTIFACT_NAME, sampled, timedelta(0))
@@ -760,7 +768,8 @@ def _verify_runtime_artifact(reader, context, artifact_id, digest, destination,
     intake._download_artifact(
         reader, artifact_id, RUNTIME_ARTIFACT_NAME, digest,
         MAX_RUNTIME_UPLOAD_BYTES, destination,
-        same_run={"run_id": run_id, "workflow_sha": workflow_sha},
+        same_run={"run_id": run_id, "workflow_sha": workflow_sha,
+                  "purpose": purpose},
         expected_size=size)
     members = intake._read_zip_entries(destination, {
         RUNTIME_RECORD_MEMBER: MAX_RUNTIME_RECORD_BYTES,

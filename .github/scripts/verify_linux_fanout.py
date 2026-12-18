@@ -83,8 +83,18 @@ def _read_json(path, label):
 
 
 def check_binding(value, label):
-    """Validate the existing release binding shape without granting authority."""
-    _require(_exact_fields(value, _BINDING_FIELDS), f"invalid {label} binding fields")
+    """Validate the release binding shape without granting authority.
+
+    A rehearsal binding adds exactly ``purpose: "rehearsal"``, which is part of
+    its canonical digest. An ordinary release binding keeps its exact fields.
+    """
+    _require(type(value) is dict, f"invalid {label} binding fields")
+    fields = set(_BINDING_FIELDS)
+    if "purpose" in value:
+        _require(value["purpose"] == "rehearsal" and type(value["purpose"]) is str,
+                 f"invalid {label} binding field: purpose")
+        fields.add("purpose")
+    _require(set(value) == fields, f"invalid {label} binding fields")
     for key in _POSITIVE_FIELDS:
         _require(type(value[key]) is int and value[key] > 0, f"invalid {label} binding field: {key}")
     for key, pattern in _TEXT_FIELDS.items():
@@ -106,6 +116,8 @@ def _verify_inputs(binding_path, expected_sha256, handoff_path, tarball_path):
     check_binding(binding, "handoff")
     for key in _BINDING_FIELDS:
         _require(binding[key] == expected[key], f"binding mismatch: {key}")
+    _require(binding.get("purpose") == expected.get("purpose"),
+             "binding mismatch: purpose")
 
     name = f'intcad-{expected["version"]}-linux-x86_64.tar.gz'
     tarball = offered["tarball"]
