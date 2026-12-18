@@ -385,6 +385,13 @@ class PositiveWorkflowTests(FlatpakWorkflowFixture):
         self.assertNotIn(module.TOKEN_ENV, pin_env)
 
 
+class RehearsalPositiveWorkflowTests(FlatpakWorkflowFixture):
+    PURPOSE = "rehearsal"
+    test_rehearsal_prepare_runtime_control_assemble_and_pins_round_trip = (
+        PositiveWorkflowTests.test_prepare_runtime_control_assemble_and_pins_round_trip
+    )
+
+
 class ZlibDifferenceTests(FlatpakWorkflowFixture):
     def test_reconstructed_zip_bytes_may_differ_from_pinned_zlib_bytes(self):
         if not JAMMY_READY:

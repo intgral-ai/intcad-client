@@ -2353,6 +2353,28 @@ class DmgNativePrepareTests(PackageInputsWorkflowFixture):
         self.assertIn("Native package step refused", err.getvalue())
 
 
+class RehearsalPackageInputsTests(PackageInputsWorkflowFixture):
+    PURPOSE = "rehearsal"
+
+    def test_rehearsal_package_inputs_handoff_round_trips_for_every_lane(self):
+        for lane in ("msi", "dmg", "linux"):
+            with self.subTest(lane=lane):
+                if lane == "linux" and not JAMMY_READY:
+                    real_tools.missing(
+                        "requires the measured Jammy tar and gzip")
+                handoff, env, outputs, runner, output = self.assemble(lane)
+                self.assertEqual(handoff["kind"], module.PLACEHOLDER)
+                self.assertEqual(handoff["lane"], lane)
+                for pin in handoff["artifacts"].values():
+                    self.assertTrue(pin["name"].startswith("rehearsal-"))
+                pins_text, pins = self.emit(env)
+                self.assertEqual(pins["lane"], lane)
+                self.assertEqual(pins["members"], handoff["members"])
+                self.assertEqual(pins["formats"], handoff["formats"])
+                self.assertEqual(pins["artifacts"], handoff["artifacts"])
+                self.assertEqual(pins["agent"], handoff["agent"])
+
+
 class NativeCliCategoryTests(PackageInputsWorkflowFixture):
     def test_native_main_prints_fixed_refusal_and_unexpected_categories(self):
         sentinel = "intcad-native-cli-sentinel"

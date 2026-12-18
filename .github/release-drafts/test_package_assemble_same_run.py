@@ -998,6 +998,11 @@ class RehearsalSameRunAssemblyTests(SameRunAssemblyFixture):
         document = json.loads(record.read_bytes())
         self.assertEqual((document["kind"], document["purpose"]),
                          ("intcad-client-rehearsal-dmg-record", "rehearsal"))
+        self.assertEqual(set(document["tools"]), {"hdiutil", "codesign"})
+        self.assertTrue(document["sealing"]["signed"])
+        self.assertEqual(document["readback"]["mountedReadback"], "PASS")
+        self.assertIs(type(document["readback"]["sealedFiles"]), int)
+        self.assertGreater(document["readback"]["sealedFiles"], 0)
         lane, agent = self.inputs("msi")
         artifacts = assemble_agent_lane(self, "msi", lane, agent, "record")
         with without_fchmod():
@@ -1008,6 +1013,10 @@ class RehearsalSameRunAssemblyTests(SameRunAssemblyFixture):
         document = json.loads(record.read_bytes())
         self.assertEqual((document["kind"], document["purpose"]),
                          ("intcad-client-rehearsal-msi-record", "rehearsal"))
+        import rehearsal_evidence
+        self.assertEqual(
+            rehearsal_evidence._msi_runtime(document["vcRuntime"]),
+            document["vcRuntime"])
         # The executables' static-CRT check is named for what it checks, and
         # the agent's runtime comes from the trusted tool lock and is
         # measured where the MSI installs it.
