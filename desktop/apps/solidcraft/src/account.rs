@@ -10625,4 +10625,54 @@ mod tests {
         assert!(WireCredentials::settlement_credential(&credentials, &operation).is_none());
         assert!(WireCredentials::execution_session_proof(&credentials, &operation).is_none());
     }
+
+    /// Direct Control keeps no ledger row, so no terminal row ever takes its two stored
+    /// credentials. The settlement that ends it does: once the server's answer is terminal and
+    /// no row exists, nothing can settle or look the operation up again. An operation with a
+    /// row is left to its row, and an answer that is not terminal keeps what a retry needs.
+    #[test]
+    fn a_terminal_settlement_of_an_operation_without_a_ledger_row_takes_its_credentials() {
+        let reply = |operation: &OperationId, state: &str, terminal: bool, result: &str| {
+            Ok(WireResponse::new(200, json!({
+                "operation_id": operation.as_str(), "state": state, "terminal": terminal, "result": result,
+                "finalized_at": if terminal { json!("2026-01-01T00:00:00.000Z") } else { Value::Null },
+                "settlement_deadline": "2026-01-01T00:10:00.000Z"
+            }).to_string().into_bytes()))
+        };
+        let (direct, journaled, unknown, released) = (finished_operation(20), finished_operation(21), finished_operation(22), finished_operation(23));
+        let product = ScriptedProduct::scripted(vec![
+            reply(&direct, "CHARGED", true, "SUCCEEDED"),
+            reply(&journaled, "CHARGED", true, "SUCCEEDED"),
+            reply(&unknown, "PENDING", false, "UNKNOWN"),
+            reply(&released, "RELEASED", true, "FAILED_NO_EFFECT"),
+        ]);
+        let scratch = IdentityScratch::new();
+        let mut runtime = restart_runtime(active_session(), product, &RecordingOpener::default());
+        let root = scratch.0.join("ledger");
+        let mut ledger = FileOperationStore::open(&root).unwrap();
+        runtime.ledger_root = Some(root);
+        let scope = runtime.authenticated_scope().unwrap();
+        let generation = runtime.credentials.authority_generation();
+        assert!(runtime.install_proved_service(&scope, generation));
+        let mut credentials = runtime.credentials.clone();
+        for operation in [&direct, &journaled, &unknown, &released] {
+            CredentialHandoff::execution_session_proof(&mut credentials, Capability::Control, operation, Secret::new("fixture_proof")).unwrap();
+            CredentialHandoff::settlement_credential(&mut credentials, operation, Secret::new("fixture_settlement")).unwrap();
+        }
+        let row = intcad_entitlement::OperationRecord::held(journaled.clone(), scope.account().clone(), Capability::Mcp, EntryCategory::GuiBridgeMcp, 1);
+        ledger.save_new(&row).unwrap();
+        let stored = |operation: &OperationId| {
+            (WireCredentials::execution_session_proof(&credentials, operation).is_some(), WireCredentials::settlement_credential(&credentials, operation).is_some())
+        };
+        let service = runtime.service.as_mut().unwrap();
+
+        assert_eq!(service.finalize(&scope, &direct, BillingResult::Succeeded).unwrap(), OperationStatus::Charged);
+        assert_eq!(stored(&direct), (false, false), "a settled operation with no row kept its credentials");
+        assert_eq!(service.finalize(&scope, &journaled, BillingResult::Succeeded).unwrap(), OperationStatus::Charged);
+        assert_eq!(stored(&journaled), (true, true), "a journaled operation keeps them until its row is terminal");
+        assert_eq!(service.finalize(&scope, &unknown, BillingResult::Unknown).unwrap(), OperationStatus::Pending);
+        assert_eq!(stored(&unknown), (true, true), "a pending settlement keeps what its retry sends");
+        assert_eq!(service.finalize(&scope, &released, BillingResult::FailedNoEffect).unwrap(), OperationStatus::Released);
+        assert_eq!(stored(&released), (false, false));
+    }
 }
