@@ -384,30 +384,7 @@ impl SessionBilling {
             SettlementIntent::Commit(result) => result,
             SettlementIntent::Release(_) => BillingResult::FailedNoEffect,
         };
-        let matches_intent = |recorded| match (recorded, intent) {
-            (Some(SettlementIntent::Release(_)), SettlementIntent::Release(_)) => true,
-            (recorded, intent) => recorded == Some(intent),
-        };
-        let inspect = |ledger: &FileOperationStore| {
-            let row = ledger.load(operation).map_err(|_| unavailable())?.ok_or_else(unavailable)?;
-            if row.account != *scope.account() {
-                return Err(unavailable());
-            }
-            let existing = ledger.settlement_intent(operation).map_err(|_| unavailable())?;
-            if (existing.is_some() || row.status.is_terminal()) && !matches_intent(existing) {
-                return Err(refusal(RefusalCode::OperationFinalized));
-            }
-            if row.status.is_terminal()
-                && !matches!(
-                    (row.status, result),
-                    (OperationStatus::Charged, BillingResult::Succeeded | BillingResult::PartialRetained)
-                        | (OperationStatus::Released, BillingResult::FailedNoEffect)
-                )
-            {
-                return Err(refusal(RefusalCode::OperationFinalized));
-            }
-            Ok((row.status, existing))
-        };
+        let inspect = |ledger: &FileOperationStore| Self::inspect(ledger, operation, scope, intent);
         // An immutable terminal receipt is safe to return even if another process
         // currently holds the retry lock. Re-read nonterminal rows after taking it.
         if inspect(&ledger)?.0.is_terminal() {
@@ -456,6 +433,61 @@ impl SessionBilling {
         Ok(result)
     }
 
+    /// The row and its recorded intent, checked against the intent now asked for.
+    fn inspect(
+        ledger: &FileOperationStore,
+        operation: &OperationId,
+        scope: &AuthenticatedHostScope,
+        intent: SettlementIntent,
+    ) -> Result<(OperationStatus, Option<SettlementIntent>), Refusal> {
+        let result = match intent {
+            SettlementIntent::Commit(result) => result,
+            SettlementIntent::Release(_) => BillingResult::FailedNoEffect,
+        };
+        let matches_intent = |recorded| match (recorded, intent) {
+            (Some(SettlementIntent::Release(_)), SettlementIntent::Release(_)) => true,
+            (recorded, intent) => recorded == Some(intent),
+        };
+        let row = ledger.load(operation).map_err(|_| unavailable())?.ok_or_else(unavailable)?;
+        if row.account != *scope.account() {
+            return Err(unavailable());
+        }
+        let existing = ledger.settlement_intent(operation).map_err(|_| unavailable())?;
+        if (existing.is_some() || row.status.is_terminal()) && !matches_intent(existing) {
+            return Err(refusal(RefusalCode::OperationFinalized));
+        }
+        if row.status.is_terminal()
+            && !matches!(
+                (row.status, result),
+                (OperationStatus::Charged, BillingResult::Succeeded | BillingResult::PartialRetained)
+                    | (OperationStatus::Released, BillingResult::FailedNoEffect)
+            )
+        {
+            return Err(refusal(RefusalCode::OperationFinalized));
+        }
+        Ok((row.status, existing))
+    }
+
+    /// The answer of a terminal row, or `None` for a row that is absent or can still be settled.
+    /// A terminal row is immutable and its stored credentials are gone, so a retry is answered
+    /// here, exactly as [`Self::settle`] answers it, before any credential is asked for.
+    fn terminal_receipt(
+        &self,
+        operation: &OperationId,
+        scope: &AuthenticatedHostScope,
+        intent: SettlementIntent,
+    ) -> Result<Option<BillingResult>, Refusal> {
+        let ledger = self.ledger()?;
+        if !matches!(ledger.load(operation), Ok(Some(row)) if row.status.is_terminal()) {
+            return Ok(None);
+        }
+        Self::inspect(&ledger, operation, scope, intent)?;
+        Ok(Some(match intent {
+            SettlementIntent::Commit(result) => result,
+            SettlementIntent::Release(_) => BillingResult::FailedNoEffect,
+        }))
+    }
+
     fn settle_active(&mut self, operation: &OperationId, intent: SettlementIntent) -> Result<BillingResult, Refusal> {
         if let Some(active) = self.active.as_ref().filter(|active| &active.operation == operation) {
             let result = self.settle(operation, &active.binding.scope, &active.settlement, intent, Some(&active.attempted));
@@ -472,6 +504,9 @@ impl SessionBilling {
         // Recovery can only read settlement credentials belonging to the current account and
         // installation. No retry path reloads a grant or dispatches work.
         let scope = self.scope().ok_or_else(unavailable)?;
+        if let Some(settled) = self.terminal_receipt(operation, &scope, intent)? {
+            return Ok(settled);
+        }
         let credential = self.session.settlement_credential(operation).ok_or_else(unavailable)?;
         self.settle(operation, &scope, &credential, intent, None)
     }
@@ -511,6 +546,9 @@ impl SessionBilling {
         let mut ledger = self.ledger()?;
         if !ledger.has_admission_cleanup(operation) || !binding.unchanged(&self.session) {
             return Err(unavailable());
+        }
+        if self.terminal_receipt(operation, scope, SettlementIntent::Release(reason))?.is_some() {
+            return Ok(());
         }
         if let Some(credential) = self.session.settlement_credential(operation) {
             return self.settle(operation, scope, &credential, SettlementIntent::Release(reason), None).map(|_| ());
