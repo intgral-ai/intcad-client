@@ -4,5 +4,17 @@
   },
   "zh": {
     "ui.agent_chat_approval_file": "允许智能体保存 {file} 吗？"
+  },
+  "ar": {
+    "ui.agent_chat_approval_file": "السماح للوكيل بحفظ {file}؟"
+  },
+  "he": {
+    "ui.agent_chat_approval_file": "לאפשר לסוכן לשמור את {file}?"
+  },
+  "ja": {
+    "ui.agent_chat_approval_file": "エージェントに {file} の保存を許可しますか？"
+  },
+  "vi": {
+    "ui.agent_chat_approval_file": "Cho phép AI lưu {file}?"
   }
 }

@@ -2842,7 +2842,7 @@ fn the_inbox_publishes_the_bound_goals_turn_state() {
     assert_eq!(turn(&mut usable), "running", "the running first turn is working");
     // The agent asks the person to allow a step: the card waits for the person, not working.
     usable.app.agent_chat.items.push(ui::agent_chat::Item::Permission {
-        key: 1, title: "Run a command".into(), options: Vec::new(), answer: None,
+        key: 1, title: "Run a command".into(), tool: "Run a command".into(), options: Vec::new(), answer: None,
     });
     assert_eq!(turn(&mut usable), "waitingForPerson", "an approval prompt waits for the person");
     // Answering it returns the turn to working.

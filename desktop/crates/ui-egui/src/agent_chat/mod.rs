@@ -327,6 +327,8 @@ pub enum Item {
     Permission {
         key: u64,
         title: String,
+        /// The agent's exact tool identity, what "Always allow" remembers.
+        tool: String,
         options: Vec<PermissionOption>,
         answer: Option<Phrase>,
     },
@@ -874,9 +876,10 @@ impl AgentChat {
         name
     }
 
-    /// Whether the open session was offered the Work Items catalog (the packaged lane's own tools).
-    pub(crate) fn work_tools_offered(&self) -> bool {
-        self.backend.as_ref().and_then(|b| b.offered_work_tools()) == Some(true)
+    /// The model-facing names of the tools the open session was offered, when the backend knows
+    /// them.
+    pub(crate) fn model_tools_offered(&self) -> Option<Vec<String>> {
+        self.backend.as_ref().and_then(|b| b.offered_model_tools())
     }
 
     pub fn state(&self) -> State {
@@ -3163,11 +3166,11 @@ pub fn approve_always(app: &mut SolveApp, id: u64) {
 /// Answer the agent's own permission question at `index` with one of its options (`None`:
 /// cancelled); an "always allow" answer is remembered for this agent and tool.
 pub fn answer_permission(app: &mut SolveApp, index: usize, option: Option<&str>) {
-    if let (Some(o), Some(Item::Permission { title, options, answer: None, .. })) = (option, app.agent_chat.items.get(index))
+    if let (Some(o), Some(Item::Permission { tool, options, answer: None, .. })) = (option, app.agent_chat.items.get(index))
         && options.iter().any(|x| x.id == o && x.kind == "allow_always")
     {
-        let (agent, title) = (app.agent_chat.running_id.clone(), title.clone());
-        agents::remember(&mut app.preferences, &agent, &title);
+        let (agent, tool) = (app.agent_chat.running_id.clone(), tool.clone());
+        agents::remember(&mut app.preferences, &agent, &tool);
     }
     app.agent_chat.answer(index, option);
 }
@@ -3175,33 +3178,30 @@ pub fn answer_permission(app: &mut SolveApp, index: usize, option: Option<&str>)
 /// What a permission card or its automatic notice says: a Work Items tool the packaged agent
 /// named under its own spelling (`intcad-app_work_item_create`, or the dotted command) is shown
 /// with the same plain sentence the window's Work Items approval uses, never the raw tool name.
+/// Only tools the exact [`acp::bridge_tool`] rule calls Intcad's get the plain Intcad title.
 #[cfg(not(target_arch = "wasm32"))]
-fn plain_permission_title(app: &SolveApp, title: &str) -> String {
+fn plain_permission_title(app: &SolveApp, title: &str, kind: Option<&str>, built_in: bool) -> String {
     use crate::work_items_session::dispatch;
     let command = title.strip_prefix("intcad-app_").and_then(dispatch::command_of_agent_tool)
         .or_else(|| dispatch::tool_label(title).map(|_| title));
     if let Some(command) = command {
         return dispatch::approval_title(app, command);
     }
-    plain_intcad_tool_title(title).unwrap_or_else(|| title.to_owned())
+    if acp::bridge_tool(title, kind, built_in) {
+        if let Some(plain) = plain_intcad_tool_title(title) {
+            return plain;
+        }
+    }
+    title.to_owned()
 }
 
-/// An Intcad-owned tool under its packaged or MCP spelling, in the plain words tool cards show:
-/// `intcad-app_set_parameter` reads "Intcad app set parameter".
+/// An Intcad-owned tool under its exact packaged or MCP spelling, in the plain words tool cards
+/// show: `intcad-app_set_parameter` reads "Intcad app set parameter".
 #[cfg(not(target_arch = "wasm32"))]
 fn plain_intcad_tool_title(title: &str) -> Option<String> {
-    let tool = if let Some(rest) = title.strip_prefix("intcad-app_") {
-        rest
-    } else if let Some(rest) = title.strip_prefix("mcp__") {
-        let (server, tool) = rest.split_once("__")?;
-        let server = server.to_ascii_lowercase();
-        if !(server == acp::BRIDGE_NAME || server.contains("intcad") || server.contains("solidcraft")) {
-            return None;
-        }
-        tool
-    } else {
-        return None;
-    };
+    let tool = title
+        .strip_prefix("intcad-app_")
+        .or_else(|| title.strip_prefix("mcp__").and_then(|rest| rest.strip_prefix(acp::BRIDGE_NAME)).and_then(|rest| rest.strip_prefix("__")))?;
     if tool.is_empty() || tool.starts_with('_') {
         return None;
     }
@@ -3210,7 +3210,7 @@ fn plain_intcad_tool_title(title: &str) -> Option<String> {
 
 /// The browser has no native dispatch; the agent's title is shown as it came.
 #[cfg(target_arch = "wasm32")]
-fn plain_permission_title(_app: &SolveApp, title: &str) -> String {
+fn plain_permission_title(_app: &SolveApp, title: &str, _kind: Option<&str>, _built_in: bool) -> String {
     title.to_owned()
 }
 
@@ -3219,16 +3219,16 @@ fn plain_permission_title(_app: &SolveApp, title: &str) -> String {
 /// otherwise the mode or an earlier "always allow" may answer, and the chat says so; otherwise the
 /// user is asked.
 fn on_permission(app: &mut SolveApp, key: u64, title: String, kind: Option<&str>, options: Vec<PermissionOption>) {
-    // The agent's own spelling decides that the tool is Intcad's; the person sees the plain
-    // sentence for a Work Items tool, and "always allow" remembers that same sentence.
+    // The agent's own spelling decides that the tool is Intcad's and is the key "always allow"
+    // remembers; the plain title is only what the person reads.
     let raw = title;
-    let title = plain_permission_title(app, &raw);
     let agent = app.agent_chat.running_id.clone();
     let mode = agents::mode_for(&app.preferences, &agent);
-    let remembered = agents::always_allowed(&app.preferences, &agent, &title);
     // Judged by the backend that asked, not by the picker: changing the default while an
     // external agent runs must not make its short tool names count as Intcad's.
     let built_in = agents::builtin_running(app);
+    let title = plain_permission_title(app, &raw, kind, built_in);
+    let remembered = agents::always_allowed(&app.preferences, &agent, &raw);
     let why = if acp::bridge_tool(&raw, kind, built_in) {
         Some("ui.ai_auto_ours")
     } else if remembered {
@@ -3251,7 +3251,7 @@ fn on_permission(app: &mut SolveApp, key: u64, title: String, kind: Option<&str>
                 error: false,
             });
         }
-        _ => app.agent_chat.push(Item::Permission { key, title, options, answer: None }),
+        _ => app.agent_chat.push(Item::Permission { key, title, tool: raw, options, answer: None }),
     }
 }
 

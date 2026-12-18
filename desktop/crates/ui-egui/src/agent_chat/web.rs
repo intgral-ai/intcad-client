@@ -498,6 +498,8 @@ pub fn state(app: &mut SolveApp) -> String {
         ("allowed", "ui.agent_chat_allowed"),
         ("denied", "ui.agent_chat_denied"),
         ("approval", "ui.agent_chat_approval"),
+        ("details", "ui.ai_tool_details"),
+        ("copy", "ui.agent_chat_copy"),
         ("title", "ui.assistant"),
         ("add", "ui.agent_chat_add_tip"),
         ("addFile", "ui.agent_chat_add_file"),

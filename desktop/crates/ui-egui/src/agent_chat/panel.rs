@@ -2937,6 +2937,7 @@ mod tests {
             app.agent_chat.items.push(Item::Permission {
                 key: 4,
                 title: "Run solid.fillet".into(),
+                tool: "Run solid.fillet".into(),
                 answer: None,
                 options: vec![
                     PermissionOption { id: "reject".into(), name: "Deny".into(), kind: "reject_once".into() },

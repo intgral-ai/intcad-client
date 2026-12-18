@@ -285,48 +285,138 @@ pub fn details(method: &str, params: &Value) -> Option<String> {
     }
 }
 
-/// A path's parts with either separator, without the Windows verbatim prefix (`\\?\`).
-fn path_parts(text: &str) -> Vec<String> {
-    let text = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else {
-        text.strip_prefix(r"\\?\").unwrap_or(text).to_string()
-    };
-    text.replace('\\', "/").split('/').filter(|p| !p.is_empty()).map(str::to_string).collect()
-}
-
-fn windows_path(text: &str) -> bool {
-    text.starts_with(r"\\") || text.as_bytes().get(1) == Some(&b':')
-}
-
-fn same_part(a: &str, b: &str, windows: bool) -> bool {
-    if windows { a.eq_ignore_ascii_case(b) } else { a == b }
-}
-
 /// The file name alone, with either separator, for a plain approval sentence.
 fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).find(|p| !p.is_empty()).unwrap_or(path)
 }
 
+/// A path in the form its own namespace compares: native Unix paths keep `std::path` semantics;
+/// Windows absolute paths (plain, verbatim `\\?\`, and UNC) are compared by root and components,
+/// case-insensitively, with only the equivalent verbatim prefix removed.
+#[derive(PartialEq, Eq)]
+enum PathKey {
+    Native(std::path::PathBuf),
+    Drive { drive: char, parts: Vec<String> },
+    Unc { server: String, share: String, parts: Vec<String> },
+}
+
+fn split_windows_parts(text: &str) -> Option<Vec<String>> {
+    let mut parts = Vec::new();
+    for part in text.split(['\\', '/']) {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            return None;
+        }
+        parts.push(part.to_owned());
+    }
+    Some(parts)
+}
+
+fn parse_windows_drive(text: &str) -> Option<PathKey> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || !matches!(bytes[2], b'\\' | b'/') {
+        return None;
+    }
+    let drive = (bytes[0] as char).to_ascii_lowercase();
+    Some(PathKey::Drive { drive, parts: split_windows_parts(&text[3..])? })
+}
+
+fn parse_windows_unc(rest: &str) -> Option<PathKey> {
+    let mut parts = split_windows_parts(rest)?;
+    if parts.len() < 2 {
+        return None;
+    }
+    let server = parts.remove(0);
+    let share = parts.remove(0);
+    Some(PathKey::Unc { server, share, parts })
+}
+
+fn parse_path(text: &str) -> Option<PathKey> {
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        if let Some(unc) = rest.strip_prefix("UNC\\").or_else(|| rest.strip_prefix("unc\\")) {
+            return parse_windows_unc(unc);
+        }
+        return parse_windows_drive(rest);
+    }
+    if let Some(rest) = text.strip_prefix(r"\\") {
+        return parse_windows_unc(rest);
+    }
+    if cfg!(windows) && let Some(rest) = text.strip_prefix("//") {
+        return parse_windows_unc(rest);
+    }
+    if let Some(drive) = parse_windows_drive(text) {
+        return Some(drive);
+    }
+    if cfg!(windows) {
+        return None;
+    }
+    let path = std::path::Path::new(text);
+    if !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return None;
+    }
+    Some(PathKey::Native(path.to_path_buf()))
+}
+
+fn named_scratch_root(name: &str) -> bool {
+    name.starts_with("solidcraft-mcp-")
+}
+
+impl PathKey {
+    fn is_png(&self) -> bool {
+        match self {
+            PathKey::Native(path) => path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png")),
+            PathKey::Drive { parts, .. } | PathKey::Unc { parts, .. } => {
+                parts.last().and_then(|f| f.rsplit_once('.')).is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("png"))
+            }
+        }
+    }
+
+    /// Whether `self` is a file strictly inside scratch root `root` (component-wise, same namespace).
+    fn is_inside_scratch(&self, root: &PathKey) -> bool {
+        match (self, root) {
+            (PathKey::Native(path), PathKey::Native(root)) => {
+                path.is_absolute()
+                    && root.is_absolute()
+                    && path.starts_with(root)
+                    && path != root
+                    && root.file_name().and_then(|n| n.to_str()).is_some_and(named_scratch_root)
+            }
+            (PathKey::Drive { drive: d1, parts: p1 }, PathKey::Drive { drive: d2, parts: r }) => {
+                d1 == d2
+                    && r.len() < p1.len()
+                    && r.iter().zip(p1).all(|(a, b)| a.eq_ignore_ascii_case(b))
+                    && r.last().is_some_and(|n| named_scratch_root(n))
+            }
+            (PathKey::Unc { server: s1, share: sh1, parts: p1 }, PathKey::Unc { server: s2, share: sh2, parts: r }) => {
+                s1.eq_ignore_ascii_case(s2)
+                    && sh1.eq_ignore_ascii_case(sh2)
+                    && r.len() < p1.len()
+                    && r.iter().zip(p1).all(|(a, b)| a.eq_ignore_ascii_case(b))
+                    && r.last().is_some_and(|n| named_scratch_root(n))
+            }
+            _ => false,
+        }
+    }
+}
+
 /// The MCP server saves the pictures it hands back in its own scratch folder, inside its
-/// `allow_paths`; those need no question. Both sides are compared without the Windows verbatim
-/// prefix and with either separator, so a plain `C:\…` path matches its canonical `\\?\C:\…` root.
+/// `allow_paths`; those need no question. Only equivalent Windows absolute forms (`\\?\C:\…` and
+/// `C:\…`, `\\?\UNC\server\share` and `\\server\share`) are normalised; relative paths, other
+/// roots/namespaces, sibling names and any `..` never match.
 fn is_scratch(params: &Value) -> bool {
     let Some(path) = params.get("path").and_then(Value::as_str) else { return false };
-    let parts = path_parts(path);
-    if parts.iter().any(|p| p == "..") {
+    let Some(path_key) = parse_path(path) else { return false };
+    if !path_key.is_png() {
         return false;
     }
-    let ok = parts.last().and_then(|f| f.rsplit_once('.')).is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("png"));
-    ok && params.get("allow_paths").and_then(Value::as_array).is_some_and(|roots| {
-        roots.iter().filter_map(Value::as_str).any(|root| {
-            let root_parts = path_parts(root);
-            let named = root_parts.last().is_some_and(|n| n.starts_with("solidcraft-mcp-"));
-            let windows = windows_path(path) || windows_path(root);
-            named
-                && root_parts.len() < parts.len()
-                && root_parts.iter().zip(&parts).all(|(a, b)| same_part(a, b, windows))
-        })
+    params.get("allow_paths").and_then(Value::as_array).is_some_and(|roots| {
+        roots
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(parse_path)
+            .any(|root| path_key.is_inside_scratch(&root))
     })
 }
 

@@ -2272,14 +2272,40 @@ fn bound_work_items_goal(app: &mut SolveApp) -> Option<String> {
     );
     // Only a session offered the Work Items catalog gets the lane's own rules: the controlled
     // design reads are refused there and the app measures through the Work Items gate.
-    let offered = app.agent_chat.work_tools_offered();
-    Some(if offered { format!("{line} {WORK_ITEMS_MEASURED_CHAIN}") } else { line })
+    let chain = app.agent_chat.model_tools_offered().and_then(|tools| work_items_measured_chain(&tools));
+    Some(match chain {
+        Some(chain) => format!("{line} {chain}"),
+        None => line,
+    })
 }
 
 /// Model-only guidance for a goal-bound packaged Assistant session offered the Work Items catalog:
 /// the controlled design reads are refused on this lane, and the app measures through the gate.
+/// Tool names come from the offered catalog, never a second hard-coded list.
 #[cfg(not(target_arch = "wasm32"))]
-const WORK_ITEMS_MEASURED_CHAIN: &str = "Work Items turn: `intcad-app_measure`, `intcad-app_inspect_design` and `expect` on `intcad-app_execute`/`intcad-app_batch` are not available here — do not call or retry them. Read sizes with `intcad-app_execute` `parameters.list` and change geometry with `intcad-app_set_parameter` (or `parameters.change` / timeline edits) in your own contribution copy. After editing: `work_item_save`, then `work_item_integrate` for the ticket and `work_item_integrate_publish`, then `work_item_integrate` for the goal; `work_item_gate` returns the app-measured values for each requirement. Iterate until the gate passes. You cannot confirm requirements, accept or deliver: when the gate passes, tell the person the goal is ready for review.";
+fn work_items_measured_chain(tools: &[String]) -> Option<String> {
+    let find = |bare: &str| {
+        tools
+            .iter()
+            .find(|name| {
+                name.as_str() == bare
+                    || name.strip_suffix(bare).is_some_and(|prefix| prefix.ends_with('_'))
+            })
+            .cloned()
+    };
+    let measure = find("measure")?;
+    let inspect = find("inspect_design")?;
+    let execute = find("execute")?;
+    let batch = find("batch")?;
+    let set_parameter = find("set_parameter")?;
+    let save = find("work_item_save")?;
+    let integrate = find("work_item_integrate")?;
+    let publish = find("work_item_integrate_publish")?;
+    let gate = find("work_item_gate")?;
+    Some(format!(
+        "Work Items turn: `{measure}`, `{inspect}` and `expect` on `{execute}`/`{batch}` are not available here — do not call or retry them. Read sizes with `{execute}` `parameters.list` and change geometry with `{set_parameter}` (or `parameters.change` / timeline edits) in your own contribution copy. After editing, call `{save}` with `{{}}`. Then for the copy → ticket: `{integrate}` with `{{\"item\":\"<ticket>\"}}`, then `{publish}` with `{{}}`. Then for ticket → goal: `{integrate}` with `{{\"item\":\"<ticket>\"}}`, then `{publish}` with `{{}}`. Then call `{integrate}` with `{{}}` for the goal review, and `{gate}` with `{{}}`: it returns the app's verdict for each requirement (pass or not yet, measured by the app) and any open decisions, not measured numbers — compute expected sizes from the parameters you set. Repeat until the gate passes. You cannot confirm requirements, accept or deliver: when the gate passes, tell the person the goal is ready for review."
+    ))
+}
 
 /// [`note`] for these tickets and goals, seen by the Assistant `by`.
 #[cfg(not(target_arch = "wasm32"))]
