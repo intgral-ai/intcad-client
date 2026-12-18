@@ -11250,6 +11250,142 @@ fn what_ends_a_turns_work_items_tools_still_ends_them_after_tickets_was_hidden()
     }
 }
 
+/// A running bound turn on a ready window whose goal has an open decision for the person.
+struct DecisionTurn {
+    usable: Goal,
+    scope: intcad_entitlement::AuthenticatedHostScope,
+    pinned: u64,
+    goal: String,
+    decision: String,
+    seen: String,
+}
+
+fn bound_turn_with_a_decision() -> DecisionTurn {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::bare();
+    // The Assistant's binding names its agent label, pinned when the fixture binds the goal.
+    ui::tickets::set_host_agent(&mut usable.app, Some("fixture-agent"));
+    let (goal, decision, seen) = decision_review_fixture(&mut usable);
+    let (_billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    ui::tickets::goal_page_reset(&mut usable.app, true);
+    settle_ready_window(&mut usable);
+    usable.inbox(|inbox| inbox["requests"].as_array().unwrap().iter().any(|row| row["item"] == decision));
+    usable.app.logic(&usable.ctx);
+    let pinned = ui::tickets::pin_readiness_generation(&mut usable.app);
+    assert_ne!(pinned, 0, "the turn starts on a ready window: {}", usable.state()["workItemsInbox"]);
+    DecisionTurn { usable, scope, pinned, goal, decision, seen }
+}
+
+/// The message a request card sends to open its request: from the Tickets inbox, or from the
+/// chat's own card (which names the Assistant page it was drawn on).
+fn request_open_message(turn: &mut DecisionTurn, from_chat: bool) -> Value {
+    let decision = turn.decision.clone();
+    let inbox = turn.usable.inbox(|inbox| inbox["requests"].as_array().unwrap().iter().any(|row| row["item"] == decision));
+    let mut message = json!({"type":"ticket_work_items_request_open","generation":inbox["generation"],
+        "goal":turn.goal,"item":turn.decision,"seen":turn.seen});
+    if from_chat {
+        let chat: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut turn.usable.app)).unwrap();
+        message["activation"] = chat["ticketActivation"].clone();
+    } else {
+        message["context"] = turn.usable.state()["workItemsContext"].clone();
+    }
+    message
+}
+
+fn send_request_open(turn: &mut DecisionTurn, from_chat: bool) {
+    let message = request_open_message(turn, from_chat);
+    if from_chat {
+        ui::agent_chat::web::act(&mut turn.usable.app, &turn.usable.ctx, &message.to_string()).unwrap();
+    } else {
+        turn.usable.send(message).unwrap();
+    }
+    assert!(turn.usable.state()["workItemsDecision"].is_object(), "the decision is shown for review");
+}
+
+#[test]
+fn opening_a_request_while_tickets_is_shown_keeps_the_running_turns_work_items_tools() {
+    for from_chat in [false, true] {
+        let when = if from_chat { "from the chat card" } else { "from the Tickets inbox" };
+        let mut turn = bound_turn_with_a_decision();
+        let (scope, pinned) = (turn.scope.clone(), turn.pinned);
+        let page = ui::tickets::test_page_generation(&turn.usable.app);
+        send_request_open(&mut turn, from_chat);
+        // Tickets was already the shown, loaded page: selecting a request in it is not a reload.
+        assert!(!ui::tickets::take_page_reload(&mut turn.usable.app), "{when}: the shown page was asked to reload");
+        assert_eq!(ui::tickets::test_page_generation(&turn.usable.app), page, "{when}: a new page generation was started");
+        assert_eq!(turn.usable.app.preferences.right_rail_open, "tickets", "{when}");
+        assert_turn_keeps_its_tools(&mut turn.usable, &scope, pinned, when);
+    }
+}
+
+#[test]
+fn a_choice_made_while_a_turn_runs_queues_one_continuation_and_the_turn_keeps_its_tools() {
+    let mut turn = bound_turn_with_a_decision();
+    let (scope, pinned) = (turn.scope.clone(), turn.pinned);
+    // The assistant is running a turn of this conversation; the person opens the decision.
+    ready_assistant_offering(&mut turn.usable, Some(true));
+    let (goal, decision, seen) = (turn.goal.clone(), turn.decision.clone(), turn.seen.clone());
+    let review = open_decision_review(&mut turn.usable, &goal, &decision, &seen);
+    let listed = packaged_list(&mut turn.usable, &scope);
+    assert_ne!(listed["result"]["isError"], true, "the turn reads while the decision is open: {listed}");
+    let context = turn.usable.state()["workItemsContext"].clone();
+    turn.usable.send(json!({"type":"ticket_work_items_decision_choose","context":context,"review":review["id"],
+        "option":"reviewed","reason":"The reviewed bracket is acceptable."})).unwrap();
+    let saved = turn.usable.inbox(|inbox| inbox["lastResponse"]["item"] == decision && inbox["lastResponse"]["error"].is_null());
+    assert_eq!(saved["lastResponse"]["operation"], "choose");
+    // The choice does not end the turn or start another now: one continuation waits for it.
+    assert_eq!(ui::agent_chat::test_handoff_pending(&turn.usable.app), Some(true), "a continuation is queued");
+    assert_eq!(ui::agent_chat::test_handoff_text(&turn.usable.app).as_deref(), Some("The person chose Reviewed shape. Continue."));
+    assert!(!turn.usable.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })),
+        "no new turn started while this one runs");
+    // The person's recorded choice is a re-read of the same window, not a new admission.
+    assert_turn_keeps_its_tools(&mut turn.usable, &scope, pinned, "after the person's choice");
+}
+
+#[test]
+fn opening_a_request_while_tickets_is_not_shown_reactivates_the_page_as_before() {
+    for hidden_by in ["files", "collapsed"] {
+        let mut turn = bound_turn_with_a_decision();
+        let (scope, pinned) = (turn.scope.clone(), turn.pinned);
+        let message = request_open_message(&mut turn, true);
+        let page = ui::tickets::test_page_generation(&turn.usable.app);
+        if hidden_by == "files" {
+            press_rail_item(&mut turn.usable, "files");
+            assert_eq!(turn.usable.app.preferences.right_rail_open, "files");
+        } else {
+            turn.usable.app.preferences.right_rail_open.clear();
+        }
+        ui::agent_chat::web::act(&mut turn.usable.app, &turn.usable.ctx, &message.to_string()).unwrap();
+        // Tickets comes back from not being shown: the one reactivation path reloads it.
+        assert_eq!(turn.usable.app.preferences.right_rail_open, "tickets", "{hidden_by}: the request shows Tickets");
+        assert_ne!(ui::tickets::test_page_generation(&turn.usable.app), page, "{hidden_by}: a new page generation");
+        assert!(ui::tickets::take_page_reload(&mut turn.usable.app), "{hidden_by}: the host is asked to reload the page");
+        turn.usable.report_page_ready();
+        settle_ready_window(&mut turn.usable);
+        assert_ne!(ui::tickets::test_readiness_generation(&turn.usable.app), pinned, "{hidden_by}: the old admission is still live");
+        let document = turn.usable.app.session.document_stamp();
+        let request = ui::agent_chat::test_packaged_cad_tool(&mut turn.usable.app, scope, document, "work_item_list", json!({}));
+        let refused = super::work_items_record_tests::settle_bridge_tool(&mut turn.usable.app, &turn.usable.ctx, request, None);
+        assert_eq!(refused["result"]["structuredContent"]["errorDetails"]["code"], "WORK_NOT_AVAILABLE", "{hidden_by}: {refused}");
+    }
+}
+
+#[test]
+fn a_ticket_card_opened_while_tickets_is_shown_does_not_reload_the_page() {
+    let (mut usable, _billing, scope, pinned) = bound_turn_showing("detail");
+    let page = ui::tickets::test_page_generation(&usable.app);
+    ui::tickets::show(&mut usable.app, "a-ticket");
+    assert!(!ui::tickets::take_page_reload(&mut usable.app), "the shown page was asked to reload");
+    assert_eq!(ui::tickets::test_page_generation(&usable.app), page, "a new page generation was started");
+    assert_turn_keeps_its_tools(&mut usable, &scope, pinned, "after a ticket card was opened");
+    // From another panel the card shows Tickets through the reactivation, as before.
+    press_rail_item(&mut usable, "files");
+    ui::tickets::show(&mut usable.app, "a-ticket");
+    assert_eq!(usable.app.preferences.right_rail_open, "tickets");
+    assert!(ui::tickets::take_page_reload(&mut usable.app), "showing Tickets again reloads the page");
+    assert_ne!(ui::tickets::test_page_generation(&usable.app), page);
+}
+
 #[test]
 fn a_packaged_work_item_call_after_sign_out_writes_nothing() {
     use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
