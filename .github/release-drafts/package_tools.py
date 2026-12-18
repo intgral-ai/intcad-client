@@ -178,7 +178,7 @@ BLOCK = 1024 * 1024
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9._+-]{0,63}")
 _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+~:-]{0,63}")
-_IMAGE_OS = re.compile(r"[a-z][a-z0-9]{1,31}")
+_IMAGE_OS = re.compile(r"(?=.{2,32}\Z)[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 _IMAGE_VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,63}")
 ARCHITECTURES = ("X64", "ARM64")
 ZSTD_TIMEOUT = 300

@@ -410,7 +410,8 @@ def _require_runner_image(value, lock, *, label, expected_label):
                     f"{label} names a runner the tool lock does not describe")
     row = lock.runners[runner]
     intake._require(
-        image_os == row["imageOS"] and architecture == row["architecture"],
+        intake._matches(tools._IMAGE_OS, image_os)
+        and image_os == row["imageOS"] and architecture == row["architecture"],
         f"{label} differs from the tool lock runner",
     )
     intake._require(intake._matches(tools._IMAGE_VERSION, version),
