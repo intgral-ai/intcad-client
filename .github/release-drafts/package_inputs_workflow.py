@@ -270,6 +270,14 @@ def _validate_flatpak_pins(document, tools_lock):
              "invalid Flatpak inputs pins artifact pins")
     for label, pin in artifacts.items():
         _pin_dict(pin, label)
+    if "reuse" in document:
+        import payload_reuse
+        reuse = payload_reuse.validate_reuse_document(document["reuse"])
+        original = reuse["originalPins"]["lanes"]["linux"]
+        _require(reuse["sourceRunId"] != document["run"]["id"]
+                 and artifacts["payload"] == original["payload"]
+                 and artifacts["receipt"] == original["receipt"],
+                 "Flatpak inputs pins reuse differs from its original pins")
     agent = document["agent"]
     _require(type(agent) is dict
              and set(agent) == {"lane", "platform", "target", "treeSha256",
@@ -412,6 +420,10 @@ def parse_input_pins(raw_text, lane, context, tools_lock):
             "toolLockSha256", "artifacts", "agent", "members",
             "formats", "upload", "linux", "runtimeCheck", "gitSource",
         }
+        if type(document) is dict and "reuse" in document:
+            import payload_reuse
+            payload_reuse.validate_reuse_document(document["reuse"])
+            keys.add("reuse")
     else:
         keys = {"schemaVersion", "kind", "lane", "run", "version",
                 "bindingSha256", "source", "sourceDateEpoch",
@@ -419,6 +431,8 @@ def parse_input_pins(raw_text, lane, context, tools_lock):
                 "formats", "upload"}
         if lane == "linux":
             keys.add("stage")
+        if type(document) is dict and "reuse" in document:
+            keys.add("reuse")
     _require(type(document) is dict and set(document) == keys,
              f"invalid trusted {lane} inputs pins fields")
     _require(type(document["schemaVersion"]) is int
@@ -892,6 +906,11 @@ def _validate_handoff(handoff, lane):
             "artifactName", "artifacts", "agent", "members", "formats"}
     if lane == "linux":
         keys.add("stage")
+    import payload_reuse
+    reuse = None
+    if "reuse" in handoff:
+        keys.add("reuse")
+        reuse = payload_reuse.validate_reuse_document(handoff["reuse"])
     _require(set(handoff) == keys, "invalid package input handoff fields")
     _require(type(handoff["schemaVersion"]) is int
              and handoff["schemaVersion"] == 1
@@ -936,6 +955,12 @@ def _validate_handoff(handoff, lane):
              "package input handoff artifact pins do not name this lane")
     for label, pin in artifacts.items():
         _pin_dict(pin, label)
+    if reuse is not None:
+        original = reuse["originalPins"]["lanes"][lane]
+        _require(reuse["sourceRunId"] != handoff["run"]["id"]
+                 and artifacts["payload"] == original["payload"]
+                 and artifacts["receipt"] == original["receipt"],
+                 "package input handoff reuse differs from its original pins")
     agent_record = handoff["agent"]
     agent_keys = {"lane", "platform", "target", "treeSha256",
                   "recordSha256"} | (
@@ -1195,16 +1220,29 @@ def assemble_from_environment(environ=None, *, reader=None, opener=None,
     repository = _path_env(env, REPOSITORY_ENV, "candidate repository")
     locators = _locators(env, lane)
     agent_locators = _agent_locators(env, lane)
+    reuse = intake.reuse_environment(env)
+    if reuse is not None:
+        import payload_reuse
+        payload_reuse.validate_reuse_locator(reuse)
     _require(reader is not None or (type(token_value) is str
                                     and bool(token_value)),
              "missing artifact read token")
     if reader is None:
-        reader = package_inputs.GitHubReader(token_value)
+        reader = package_inputs.GitHubReader(
+            token_value, run_id=context["run_id"],
+            reuse_run_id=None if reuse is None else reuse["sourceRunId"])
     root = _work_root(env, lane, create=True)
     lane_input = package_inputs.load_inputs(
         context["run_id"], reader, root / "lane-inputs",
         control=control, trusted_control_sha=workflow_sha, lane=lane,
-        locators=locators, now=now)
+        locators=locators, now=now, reuse=reuse, candidate=repository)
+    if reuse is not None:
+        import payload_reuse
+        _require(payload_reuse.matches_locator(lane_input.reuse, reuse),
+                 "loaded lane reuse provenance differs from the request")
+    else:
+        _require(lane_input.reuse is None,
+                 "loaded lane unexpectedly names a reuse source")
     binding = lane_input.shared.binding
     _require(binding.get("sourceRevision") == admit_source,
              "admitted source differs from the release admission")
@@ -1265,6 +1303,8 @@ def assemble_from_environment(environ=None, *, reader=None, opener=None,
         handoff["stage"] = stage
     elif lane == "linux":
         raise Refused("Linux package inputs have no stage pin")
+    if lane_input.reuse is not None:
+        handoff["reuse"] = lane_input.reuse
     _validate_handoff(handoff, lane)
     _validate_publish(handoff, publish)
     raw = (json.dumps(handoff, sort_keys=True, separators=(",", ":"))
@@ -1336,6 +1376,8 @@ def emit_pins_from_environment(environ=None):
     }
     if lane == "linux":
         pins["stage"] = handoff["stage"]
+    if "reuse" in handoff:
+        pins["reuse"] = handoff["reuse"]
     text = json.dumps(pins, sort_keys=True, separators=(",", ":"))
     _require(not any(char in text for char in "\r\n\x00"),
              "invalid pins output")

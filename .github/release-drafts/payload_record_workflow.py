@@ -58,6 +58,7 @@ import package_assemble
 import package_assemble_native as native_assemble
 import package_inputs
 import package_inputs_workflow as inputs_workflow
+import payload_reuse
 import desktop_build_policy
 import desktop_build_native
 import desktop_build_run
@@ -470,11 +471,14 @@ def assemble_from_environment(environ=None, *, reader=None, now=None,
         env, CONTROL_ENV, "control checkout")
     repository = inputs_workflow._path_env(
         env, REPOSITORY_ENV, "candidate repository")
+    reuse = intake.reuse_environment(env)
     _require(reader is not None or (
         type(token_value) is str and bool(token_value)),
         "missing artifact read token")
     if reader is None:
-        reader = package_inputs.GitHubReader(token_value)
+        reader = package_inputs.GitHubReader(
+            token_value, run_id=context["run_id"],
+            reuse_run_id=None if reuse is None else reuse["sourceRunId"])
     root = _record_root(env, create=True)
     sampled, min_lifetime = package_inputs._sampled_time(
         now, package_inputs.MIN_LIFETIME)
@@ -484,7 +488,8 @@ def assemble_from_environment(environ=None, *, reader=None, now=None,
         lanes[lane] = package_inputs.load_inputs(
             context["run_id"], reader, root / f"lane-{lane}",
             control=control, trusted_control_sha=workflow_sha, lane=lane,
-            locators=locators[lane], now=sampled, min_lifetime=min_lifetime)
+            locators=locators[lane], now=sampled, min_lifetime=min_lifetime,
+            reuse=reuse, candidate=repository)
     shared = _common_admission(lanes, context, admit_source)
     _validate_input_jobs(reader, context)
     tools_lock = agent_inputs._control_tool_lock(control, workflow_sha)
@@ -505,6 +510,17 @@ def assemble_from_environment(environ=None, *, reader=None, now=None,
                 "digest": actual.digest,
             },
         }
+    if reuse is not None:
+        import payload_reuse
+        payload_reuse.validate_reuse_locator(reuse)
+        _require(all(lanes[lane].reuse is not None
+                     and payload_reuse.matches_locator(lanes[lane].reuse, reuse)
+                     for lane in LANES),
+                 "release lanes do not share one verified reuse record")
+        reuse = lanes["linux"].reuse
+    else:
+        _require(all(lanes[lane].reuse is None for lane in LANES),
+                 "release lanes unexpectedly name a reuse source")
     _require_distinct_artifacts(lanes, shared, upload_pins)
     release, evidence, epoch, account_digest = _release_identity(
         shared, shared.admission, repository)
@@ -557,6 +573,8 @@ def assemble_from_environment(environ=None, *, reader=None, now=None,
         },
         "packageInputs": package_inputs_record,
     }
+    if reuse is not None:
+        record["reuse"] = reuse
     _validate_record(record)
     raw = (json.dumps(record, sort_keys=True, separators=(",", ":"))
            + "\n").encode("utf-8")
@@ -696,10 +714,14 @@ def _validate_admission(admission, provenance):
 def _validate_record(record):
     """Strictly validate the exact retained record schema and types."""
     _require(type(record) is dict
-             and set(record) == {
-                 "schemaVersion", "kind", "provenance", "reusable",
-                 "lanes", "packageInputs"},
+             and set(record) in (
+                 {"schemaVersion", "kind", "provenance", "reusable",
+                  "lanes", "packageInputs"},
+                 {"schemaVersion", "kind", "provenance", "reusable",
+                  "lanes", "packageInputs", "reuse"}),
              "invalid payload record fields")
+    if "reuse" in record:
+        payload_reuse.validate_reuse_document(record["reuse"])
     _require(type(record["schemaVersion"]) is int
              and record["schemaVersion"] == 1
              and type(record["kind"]) is str and record["kind"] == KIND,
@@ -931,6 +953,40 @@ def _validate_record(record):
              and len(names) == len(set(names))
              and len(digests) == len(set(digests)),
              "payload record artifact pins are not distinct")
+    if "reuse" in record:
+        reuse = record["reuse"]
+        _require(reuse["sourceRunId"] != provenance["run"]["id"],
+                 "payload record reuse names the current run")
+        original = reuse["originalPins"]
+        original_ids = [original["admission"]["artifactId"]]
+        original_digests = [original["admission"]["digest"]]
+        for lane in LANES:
+            original_ids += [
+                original["lanes"][lane]["payload"]["artifactId"],
+                original["lanes"][lane]["receipt"]["artifactId"]]
+            original_digests += [
+                original["lanes"][lane]["payload"]["digest"],
+                original["lanes"][lane]["receipt"]["digest"]]
+        for lane in ("msi", "dmg"):
+            original_ids.append(
+                original["packageInputs"][lane]["upload"]["artifactId"])
+            original_digests.append(
+                original["packageInputs"][lane]["upload"]["digest"])
+        fresh_ids = [provenance["admissionArtifact"]["artifactId"]]
+        fresh_digests = [provenance["admissionArtifact"]["digest"]]
+        for lane in ("msi", "dmg"):
+            fresh_ids.append(
+                package_inputs_record[lane]["upload"]["artifactId"])
+            fresh_digests.append(
+                package_inputs_record[lane]["upload"]["digest"])
+        _require(reuse["record"]["artifactId"] not in identifiers
+                 and reuse["record"]["artifactId"] not in original_ids
+                 and not (set(fresh_ids) & set(original_ids)),
+                 "payload record reuse artifact IDs are not independent")
+        _require(reuse["record"]["digest"] not in digests
+                 and reuse["record"]["digest"] not in original_digests
+                 and not (set(fresh_digests) & set(original_digests)),
+                 "payload record reuse artifact digests are not independent")
     return record
 
 

@@ -887,7 +887,8 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                     f"{key}: ${{{{ steps.readback.outputs.{key} }}}}", outputs,
                 )
         self.assertIn(
-            "workflow_sha: ${{ needs.linux_build_payload.outputs.workflow_sha }}",
+            "workflow_sha: ${{ (needs.linux_build_payload.outputs.workflow_sha"
+            " || needs.reuse_payloads.outputs.linux_workflow_sha) }}",
             outputs,
         )
 

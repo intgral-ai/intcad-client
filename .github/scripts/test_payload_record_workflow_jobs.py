@@ -37,6 +37,7 @@ JOB = "payload_record"
 NEEDS = [
     "admit", "release_admission", "linux_tar_policy", "build", "windows",
     "macos", "linux_build_payload", "inputs_windows", "inputs_macos",
+    "reuse_payloads",
 ]
 
 
@@ -50,6 +51,16 @@ class Outputs:
 
 def expected_environment():
     env = {
+        "INTCAD_REUSE_RUN_ID":
+            "${{ needs.reuse_payloads.outputs.reuse_run_id }}",
+        "INTCAD_REUSE_WORKFLOW_SHA":
+            "${{ needs.reuse_payloads.outputs.reuse_workflow_sha }}",
+        "INTCAD_REUSE_RECORD_ARTIFACT_ID":
+            "${{ needs.reuse_payloads.outputs.record_artifact_id }}",
+        "INTCAD_REUSE_RECORD_DIGEST":
+            "${{ needs.reuse_payloads.outputs.record_digest }}",
+        "INTCAD_REUSE_RECORD_SHA256":
+            "${{ needs.reuse_payloads.outputs.record_sha256 }}",
         "INTCAD_PACKAGE_INPUTS_CONTROL": "${{ github.workspace }}/control",
         "INTCAD_PACKAGE_INPUTS_REPOSITORY":
             "${{ github.workspace }}/candidate",
@@ -61,14 +72,21 @@ def expected_environment():
     for key, env_name in record.ADMISSION_ENV.items():
         env[env_name] = f"${{{{ needs.release_admission.outputs.{key} }}}}"
     for key, env_name in record.BUILD_ENV.items():
-        env[env_name] = f"${{{{ needs.build.outputs.{key} }}}}"
+        env[env_name] = (
+            "${{ (needs.build.outputs.%s || "
+            "needs.reuse_payloads.outputs.build_%s) }}" % (key, key))
     for key, env_name in record.LINUX_ENV.items():
         env[env_name] = (
-            f"${{{{ needs.linux_build_payload.outputs.{key} }}}}")
+            "${{ (needs.linux_build_payload.outputs.%s || "
+            "needs.reuse_payloads.outputs.linux_%s) }}" % (key, key))
     for key, env_name in record.WINDOWS_ENV.items():
-        env[env_name] = f"${{{{ needs.windows.outputs.{key} }}}}"
+        env[env_name] = (
+            "${{ (needs.windows.outputs.%s || "
+            "needs.reuse_payloads.outputs.windows_%s) }}" % (key, key))
     for key, env_name in record.MACOS_ENV.items():
-        env[env_name] = f"${{{{ needs.macos.outputs.{key} }}}}"
+        env[env_name] = (
+            "${{ (needs.macos.outputs.%s || "
+            "needs.reuse_payloads.outputs.macos_%s) }}" % (key, key))
     env[record.INPUTS_MSI_PINS_ENV] = (
         "${{ needs.inputs_windows.outputs.pins }}")
     env[record.INPUTS_DMG_PINS_ENV] = (
@@ -88,6 +106,7 @@ def success_contexts():
         "admit": arm(source_commit=SOURCE),
         "release_admission": arm(**admission),
         "linux_tar_policy": arm(enabled="true"),
+        "reuse_payloads": SimpleNamespace(result="skipped", outputs=Outputs()),
         "build": arm(
             run_id=RUN_ID, run_attempt="1", workflow_sha=WORKFLOW_SHA,
             artifact_id="11", archive_sha256="sha256:" + "a" * 64,

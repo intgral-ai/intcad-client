@@ -102,23 +102,31 @@ class RepositoryTests(unittest.TestCase):
         }))
         self.assertLessEqual(rules.signing_jobs(self.docs), rules.SIGNING_JOBS)
 
-    def test_desktop_build_and_caller_read_only_the_admitted_platform_secret(self):
+    def test_release_jobs_read_only_the_allowed_credentials(self):
         rules.check_secret_reads(self.docs)
         reads = rules.secret_reads(self.docs)
         build = "workflows/desktop-build.yml"
         caller = "workflows/desktop-release.yml"
+        publish = "workflows/release-publish.yml"
         self.assertEqual(
             reads[build, "release_admission"],
             {"secrets.PLATFORM_EVIDENCE_TOKEN"})
         self.assertEqual(
             reads[caller, "qualify"],
             {"secrets.PLATFORM_EVIDENCE_TOKEN"})
+        self.assertNotIn((caller, "publish_preflight"), reads)
         self.assertEqual(
-            {name for name, _ in reads if name in (build, caller)},
-            {build, caller})
+            reads[publish, "publish"], {
+                "secrets.MINISIGN_SECRET_KEY",
+                "secrets.MINISIGN_PASSWORD",
+                "secrets.RELEASE_APP_PRIVATE_KEY",
+            })
+        self.assertEqual(
+            {name for name, _ in reads if name in (build, caller, publish)},
+            {build, caller, publish})
         self.assertEqual(rules.unclassified_secret_reads(self.docs), set())
-        self.assertNotIn("secrets[", self.texts[build])
-        self.assertNotIn("secrets[", self.texts[caller])
+        for name in (build, caller, publish):
+            self.assertNotIn("secrets[", self.texts[name])
 
 
 class SigningRuleTests(unittest.TestCase):
@@ -500,6 +508,26 @@ class SecretRuleTests(unittest.TestCase):
                     (self.CALLER, "qualify"):
                         {"secrets.PLATFORM_EVIDENCE_TOKEN"},
                 })
+
+    def test_release_app_private_key_outside_signing_publish_is_refused(self):
+        for workflow_name, job_name in (
+                (self.CALLER, "publish_preflight"),
+                (self.CALLER, "other"),
+                ("workflows/release-publish.yml", "other")):
+            with self.subTest(workflow=workflow_name, job=job_name):
+                text = workflow(job(
+                    "runs-on: x\nenv:\n"
+                    "  KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
+                    name=job_name))
+                with self.assertRaises(Refused):
+                    rules.check_secret_reads(
+                        rules.load({workflow_name: text}))
+        allowed = workflow(job(
+            "runs-on: x\nenv:\n"
+            "  KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
+            name="publish"))
+        rules.check_secret_reads(
+            rules.load({"workflows/release-publish.yml": allowed}))
 
     def test_caller_side_secret_reference_must_be_the_same_credential(self):
         for name, expression in (

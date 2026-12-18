@@ -36,17 +36,17 @@ LANES = {
     "inputs_linux": {
         "lane": "linux",
         "needs": ["admit", "release_admission", "linux_tar_policy", "build",
-                  "linux_build_payload", "agent_linux"],
+                  "linux_build_payload", "agent_linux", "reuse_payloads"],
     },
     "inputs_windows": {
         "lane": "msi",
         "needs": ["admit", "release_admission", "linux_tar_policy", "windows",
-                  "agent_windows", "agent_windows_smoke"],
+                  "agent_windows", "agent_windows_smoke", "reuse_payloads"],
     },
     "inputs_macos": {
         "lane": "dmg",
         "needs": ["admit", "release_admission", "linux_tar_policy", "macos",
-                  "agent_macos", "agent_macos_smoke"],
+                  "agent_macos", "agent_macos_smoke", "reuse_payloads"],
     },
 }
 
@@ -79,10 +79,24 @@ def dependencies(name):
     }
 
 
+REUSE_ENV = {
+    "INTCAD_REUSE_RUN_ID": "${{ needs.reuse_payloads.outputs.reuse_run_id }}",
+    "INTCAD_REUSE_WORKFLOW_SHA":
+        "${{ needs.reuse_payloads.outputs.reuse_workflow_sha }}",
+    "INTCAD_REUSE_RECORD_ARTIFACT_ID":
+        "${{ needs.reuse_payloads.outputs.record_artifact_id }}",
+    "INTCAD_REUSE_RECORD_DIGEST":
+        "${{ needs.reuse_payloads.outputs.record_digest }}",
+    "INTCAD_REUSE_RECORD_SHA256":
+        "${{ needs.reuse_payloads.outputs.record_sha256 }}",
+}
+
+
 def expected_environment(name):
     lane = LANES[name]["lane"]
     deps = dependencies(name)
-    env = {
+    env = dict(REUSE_ENV)
+    env.update({
         "INTCAD_PACKAGE_INPUTS_LANE": lane,
         "INTCAD_PACKAGE_INPUTS_CONTROL": "${{ github.workspace }}/control",
         "INTCAD_PACKAGE_INPUTS_REPOSITORY":
@@ -91,7 +105,7 @@ def expected_environment(name):
             "${{ needs.linux_tar_policy.outputs.enabled }}",
         "INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT":
             "${{ needs.admit.outputs.source_commit }}",
-    }
+    })
     for key, env_name in inputs.ADMISSION_ENV.items():
         env[env_name] = (
             f"${{{{ needs.{deps['admission']}.outputs.{key} }}}}")
@@ -99,14 +113,20 @@ def expected_environment(name):
         env[env_name] = f"${{{{ needs.{deps['agent']}.outputs.{key} }}}}"
     if lane == "linux":
         for key, env_name in inputs.BUILD_ENV.items():
-            env[env_name] = f"${{{{ needs.{deps['build']}.outputs.{key} }}}}"
+            env[env_name] = (
+                "${{ (needs.build.outputs.%s || "
+                "needs.reuse_payloads.outputs.build_%s) }}" % (key, key))
         for key, env_name in inputs.LINUX_ENV.items():
             env[env_name] = (
-                f"${{{{ needs.{deps['linux']}.outputs.{key} }}}}")
+                "${{ (needs.linux_build_payload.outputs.%s || "
+                "needs.reuse_payloads.outputs.linux_%s) }}" % (key, key))
     else:
+        dep = deps["native"]
         for key, env_name in inputs.NATIVE_ENV.items():
             env[env_name] = (
-                f"${{{{ needs.{deps['native']}.outputs.{key} }}}}")
+                "${{ (needs.%s.outputs.%s || "
+                "needs.reuse_payloads.outputs.%s_%s) }}"
+                % (dep, key, "windows" if dep == "windows" else "macos", key))
         for key, env_name in inputs.SMOKE_ENV.items():
             env[env_name] = f"${{{{ needs.{deps['smoke']}.outputs.{key} }}}}"
     return env
@@ -127,6 +147,8 @@ def success_contexts(name):
             result="success", outputs=Outputs(**admission_outputs)),
         "linux_tar_policy": SimpleNamespace(
             result="success", outputs=Outputs(enabled="true")),
+        "reuse_payloads": SimpleNamespace(
+            result="skipped", outputs=Outputs()),
     }
     if lane == "linux":
         contexts[deps["build"]] = SimpleNamespace(

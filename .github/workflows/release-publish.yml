@@ -1,0 +1,123 @@
+# Reusable publication workflow: only the protected release caller may call it.
+#
+# All publication work runs in the release-signing environment. The signing
+# secrets exist only in the signing step; tokens exist only in the steps that
+# need them. The release notes travel only through the JSON file written by
+# release_publish.py, never through a workflow expression.
+name: Publish the verified Intcad release
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Admitted stable release version
+        required: true
+        type: string
+      source_revision:
+        description: Admitted Client source commit
+        required: true
+        type: string
+      manifest_artifact_id:
+        description: Staged release manifest artifact ID
+        required: true
+        type: string
+      manifest_archive_sha256:
+        description: Normalized SHA-256 of the staged release manifest archive
+        required: true
+        type: string
+      manifest_sha256:
+        description: SHA-256 of the staged release manifest
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  publish:
+    name: Publish the verified release to intcad-releases
+    if: >-
+      !cancelled() &&
+      github.event_name == 'workflow_dispatch' &&
+      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+      github.repository == 'intgral-ai/intcad-client' &&
+      github.repository_id == '1472230509' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '61653609' && github.run_attempt == '1'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    environment: release-signing
+    concurrency:
+      group: intcad-releases-publish
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+    env:
+      INTCAD_RELEASE_PUBLISH_VERSION: ${{ inputs.version }}
+      INTCAD_RELEASE_PUBLISH_SOURCE_REVISION: ${{ inputs.source_revision }}
+      INTCAD_RELEASE_PUBLISH_MANIFEST_ARTIFACT_ID: ${{ inputs.manifest_artifact_id }}
+      INTCAD_RELEASE_PUBLISH_MANIFEST_ARCHIVE_SHA256: ${{ inputs.manifest_archive_sha256 }}
+      INTCAD_RELEASE_PUBLISH_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+      INTCAD_RELEASE_PUBLISH_CONTROL: ${{ github.workspace }}/control
+      INTCAD_RELEASE_PUBLISH_CANDIDATE: ${{ github.workspace }}/candidate
+    steps:
+      - name: Check out the trusted workflow revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: control
+          persist-credentials: false
+      - name: Check out the admitted candidate commit as data
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.source_revision }}
+          path: candidate
+          persist-credentials: false
+      - name: Download and verify the staged release files
+        id: prepare
+        env:
+          INTCAD_RELEASE_PUBLISH_ARTIFACT_TOKEN: ${{ github.token }}
+        run: python3 -B control/.github/release-drafts/release_publish.py prepare
+      - name: Sign the checksum list with the locked minisign
+        id: sign
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: python3 -B control/.github/release-drafts/release_publish.py sign
+      - name: Create the publisher App write token
+        id: write
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: intgral-ai
+          repositories: intcad-releases
+          permission-contents: write
+      - name: Create an App installation metadata token
+        id: installation
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: intgral-ai
+          permission-metadata: read
+      - name: Publish the draft and write the release record
+        id: publish
+        env:
+          INTCAD_RELEASE_PUBLISH_CLIENT_TOKEN: ${{ github.token }}
+          INTCAD_RELEASE_PUBLISH_INSTALLATION_TOKEN: ${{ steps.installation.outputs.token }}
+          INTCAD_RELEASE_PUBLISH_WRITE_TOKEN: ${{ steps.write.outputs.token }}
+        run: python3 -B control/.github/release-drafts/release_publish.py publish
+      - name: Upload the release record
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intcad-release-record
+          path: ${{ steps.publish.outputs.record }}
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
+      - name: Remove this job's unpublished draft after failure or cancellation
+        if: failure() || cancelled()
+        env:
+          INTCAD_RELEASE_PUBLISH_WRITE_TOKEN: ${{ steps.write.outputs.token }}
+        run: python3 -B control/.github/release-drafts/release_publish.py cleanup

@@ -47,8 +47,11 @@ SIGNING_JOBS = frozenset({
     ("workflows/release-publish.yml", "publish"),
 })
 # (caller workflow, caller job, signing workflow) calls that are allowed.
-# None yet: T11 adds the two release callers of release-publish.yml.
-SIGNING_CALLERS = frozenset()
+# desktop-repackage.yml joins this set with its own caller job in T13.
+SIGNING_CALLERS = frozenset({
+    ("workflows/desktop-release.yml", "publish",
+     "workflows/release-publish.yml"),
+})
 # (workflow, job) pairs that may use a GitHub Actions cache. None may: release
 # runs restore no cache (design W, section 4), and no other workflow needs one.
 CACHE_JOBS = frozenset()
@@ -75,16 +78,24 @@ _SIGNING_FILE = re.compile(
 RETIRED_APPROVAL = re.compile(
     r"intcad-linux-tarball-approval|INTCAD_RELEASE_ACCEPTANCE_PIN"
     r"|[A-Za-z0-9_]*_ENVIRONMENT_PIN\b", re.IGNORECASE)
-# The release build and caller may reference only this admitted credential.
+# The release build, caller and reusable publisher may read only the listed
+# credentials in the listed jobs.
 SECRET_WORKFLOWS = frozenset({
     "workflows/desktop-build.yml",
     "workflows/desktop-release.yml",
+    "workflows/release-publish.yml",
 })
 SECRET_READ_ALLOWED = frozenset({
     ("workflows/desktop-build.yml", "release_admission",
      "secrets.PLATFORM_EVIDENCE_TOKEN"),
     ("workflows/desktop-release.yml", "qualify",
      "secrets.PLATFORM_EVIDENCE_TOKEN"),
+    ("workflows/release-publish.yml", "publish",
+     "secrets.MINISIGN_SECRET_KEY"),
+    ("workflows/release-publish.yml", "publish",
+     "secrets.MINISIGN_PASSWORD"),
+    ("workflows/release-publish.yml", "publish",
+     "secrets.RELEASE_APP_PRIVATE_KEY"),
 })
 _SECRET_PROPERTY = re.compile(
     r"\s*(?:\.\s*(?P<dot>[A-Za-z_][A-Za-z0-9_]*)"

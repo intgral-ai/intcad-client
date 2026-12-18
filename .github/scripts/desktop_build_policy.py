@@ -160,7 +160,20 @@ def admit_run(env, event):
         caller_ref = env.get("GITHUB_WORKFLOW_REF")
         require(caller_ref in ALLOWED_WORKFLOW_REFS, "wrong GITHUB_WORKFLOW_REF")
     require(type(event) is dict, "event must be an object")
-    require(event.get("inputs") in (None, {}), "inputs are not allowed")
+    inputs = event.get("inputs")
+    if inputs not in (None, {}):
+        require(type(inputs) is dict and set(inputs) == {"reuse_run_id"},
+                "inputs are not allowed")
+        reuse_run_id = inputs["reuse_run_id"]
+        require(type(reuse_run_id) is str
+                and (reuse_run_id == "" or re.fullmatch(
+                    r"[1-9][0-9]{0,19}", reuse_run_id) is not None),
+                "invalid reuse_run_id input")
+        if reuse_run_id != "":
+            require(env.get("GITHUB_WORKFLOW_REF") == CALLER_WORKFLOW_REF,
+                    "reuse_run_id requires the protected release caller")
+            require(int(reuse_run_id) != int(run_id),
+                    "reuse_run_id names the current run")
     require_fields(event.get("repository"), {
         "id": REPOSITORY_ID, "full_name": REPOSITORY, "private": True, "default_branch": "main",
     }, "event repository")

@@ -382,6 +382,76 @@ def _environment_number(environ, name):
     return int(_environment_text(environ, name, POSITIVE))
 
 
+REUSE_RUN_ID_ENV = "INTCAD_REUSE_RUN_ID"
+REUSE_WORKFLOW_SHA_ENV = "INTCAD_REUSE_WORKFLOW_SHA"
+REUSE_RECORD_ID_ENV = "INTCAD_REUSE_RECORD_ARTIFACT_ID"
+REUSE_RECORD_DIGEST_ENV = "INTCAD_REUSE_RECORD_DIGEST"
+REUSE_RECORD_SHA_ENV = "INTCAD_REUSE_RECORD_SHA256"
+REUSE_RECORD_ARTIFACT_NAME = "intcad-payload-record"
+
+
+def reuse_download_context(environ):
+    """Return the exact prior run allowed for artifact metadata, if any.
+
+    The couple is optional and must be either both present (strict positive
+    decimal run ID and commit SHA) or both absent.  It only admits an artifact
+    whose metadata names this exact prior run; current-run artifacts remain
+    admitted by the caller's ``same_run`` context.
+    """
+    run_raw = environ.get(REUSE_RUN_ID_ENV, "")
+    sha_raw = environ.get(REUSE_WORKFLOW_SHA_ENV, "")
+    if run_raw in (None, "") and sha_raw in (None, ""):
+        return None
+    _require(type(run_raw) is str
+             and re.fullmatch(r"[1-9][0-9]{0,19}", run_raw) is not None,
+             "invalid reuse source run ID")
+    _require(_matches(COMMIT, sha_raw),
+             "invalid reuse source workflow SHA")
+    run_id = int(run_raw)
+    _require(0 < run_id < 10**20, "invalid reuse source run ID")
+    return {"run_id": run_id, "workflow_sha": sha_raw}
+
+
+def reuse_environment(environ):
+    """Read the full verified reuse locator from environment variables.
+
+    All five variables are required together when any is present.  The result
+    is the compact provenance structure carried by new-run pins and records.
+    """
+    context = reuse_download_context(environ)
+    raw_id = environ.get(REUSE_RECORD_ID_ENV, "")
+    digest = environ.get(REUSE_RECORD_DIGEST_ENV)
+    record_sha = environ.get(REUSE_RECORD_SHA_ENV)
+    present = any(value not in (None, "")
+                  for value in (raw_id, digest, record_sha))
+    if context is None:
+        _require(not present,
+                 "incomplete reuse source locator")
+        return None
+    _require(type(raw_id) is str
+             and re.fullmatch(r"[1-9][0-9]{0,19}", raw_id) is not None,
+             "invalid reuse record artifact ID")
+    artifact_id = int(raw_id)
+    _require(0 < artifact_id < 10**20,
+             "invalid reuse record artifact ID")
+    _require(_matches(SHA, digest),
+             "invalid reuse record artifact digest")
+    _require(_matches(SHA, record_sha),
+             "invalid reuse record member digest")
+    _require(record_sha != digest,
+             "reuse record upload and member digests must differ")
+    return {
+        "sourceRunId": context["run_id"],
+        "workflowSha": context["workflow_sha"],
+        "record": {
+            "artifactName": REUSE_RECORD_ARTIFACT_NAME,
+            "artifactId": artifact_id,
+            "digest": digest,
+            "recordSha256": record_sha,
+        },
+    }
+
+
 def _current_context(environ):
     run_id = _environment_number(environ, "GITHUB_RUN_ID")
     attempt = _environment_number(environ, "GITHUB_RUN_ATTEMPT")
@@ -390,7 +460,12 @@ def _current_context(environ):
     _require(environ.get("GITHUB_REPOSITORY") == REPOSITORY, "wrong repository")
     _require(repository_id == REPOSITORY_ID, "wrong repository ID")
     _require(attempt == 1, "tarball staging requires the first attempt")
-    return {"run_id": run_id, "attempt": attempt, "workflow_sha": workflow_sha}
+    context = {"run_id": run_id, "attempt": attempt,
+               "workflow_sha": workflow_sha}
+    reuse = reuse_download_context(environ)
+    if reuse is not None:
+        context["reuse"] = reuse
+    return context
 
 
 def _load_policy(environ, *, require_enabled):
@@ -512,7 +587,12 @@ def _load_selection(environ, *, context, binding_sha256, format_name):
              "missing private authorization selection")
     raw = _read_regular(path, MAX_SELECTION_BYTES, "authorization selection")
     selection = _json(raw, "authorization selection")
-    _require(type(selection) is dict and set(selection) == SELECTION_FIELDS
+    keys = set(SELECTION_FIELDS)
+    if type(selection) is dict and "reuse" in selection:
+        import payload_reuse
+        payload_reuse.validate_reuse_document(selection["reuse"])
+        keys.add("reuse")
+    _require(type(selection) is dict and set(selection) == keys
              and type(selection["schemaVersion"]) is int
              and selection["schemaVersion"] == 1
              and selection["kind"] == SELECTION_KIND
@@ -690,8 +770,18 @@ def _artifact_record(reader, artifact_id, expected_name, expected_digest, limit,
              and _matches(COMMIT, run.get("head_sha")),
              "artifact run metadata is invalid")
     if same_run is not None:
-        _require(run["id"] == same_run["run_id"]
-                 and run["head_sha"] == same_run["workflow_sha"],
+        allowed = {(same_run["run_id"], same_run["workflow_sha"])}
+        reuse = same_run.get("reuse")
+        if reuse is not None:
+            # Cross-run reads are limited to the exact prior run admitted by
+            # the verified reuse record; no other run metadata is accepted.
+            _require(type(reuse) is dict
+                     and set(reuse) == {"run_id", "workflow_sha"}
+                     and _positive(reuse["run_id"])
+                     and _matches(COMMIT, reuse["workflow_sha"]),
+                     "invalid reuse artifact context")
+            allowed.add((reuse["run_id"], reuse["workflow_sha"]))
+        _require((run["id"], run["head_sha"]) in allowed,
                  "artifact is not from this protected run")
     return record
 
@@ -1185,6 +1275,8 @@ def authorize_from_environment(environ=None, *, format_name=TARBALL_FORMAT):
             "pinsSha256": pins_sha,
             "pin": pin,
         }
+        if "reuse" in pins:
+            selection["reuse"] = pins["reuse"]
         raw = (json.dumps(selection, separators=(",", ":"),
                           sort_keys=True) + "\n").encode()
         _require(len(raw) <= MAX_SELECTION_BYTES,
@@ -1259,10 +1351,13 @@ def acquire_from_environment(environ=None, *, format_name=TARBALL_FORMAT,
             raise Refused("tarball staging directory already exists") from None
         staging.chmod(0o700)
         upload_limit = input_workflow.upload_limit("linux")
+        reuse = context.get("reuse")
         reader = transport.make_reader(
             gh_path=environ.get("INTCAD_LINUX_TAR_GH_PATH"),
             token=environ.get("INTCAD_LINUX_TAR_GH_TOKEN"),
             allow_run_artifacts=True, max_zip_bytes=upload_limit,
+            run_id=context["run_id"],
+            reuse_run_id=None if reuse is None else reuse["run_id"],
         )
 
         admission_zip = staging / "admission.zip"
@@ -1341,9 +1436,16 @@ def acquire_from_environment(environ=None, *, format_name=TARBALL_FORMAT,
         )
 
         payload_zip = staging / "payload.zip"
+        payload_context = dict(context)
+        if "reuse" in selection:
+            reuse = selection["reuse"]
+            payload_context["reuse"] = {
+                "run_id": reuse["sourceRunId"],
+                "workflow_sha": reuse["workflowSha"],
+            }
         _download_artifact(
             reader, pins.artifact_id, payload.ARTIFACT_NAME, pins.archive_sha256,
-            MAX_PAYLOAD_ARCHIVE_BYTES, payload_zip, same_run=context,
+            MAX_PAYLOAD_ARCHIVE_BYTES, payload_zip, same_run=payload_context,
             expected_size=archive_bytes,
         )
         facts_path = _write_input(

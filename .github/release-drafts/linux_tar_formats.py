@@ -458,11 +458,14 @@ def prepare_format(kind, env, work, *, now=None):
     intake._require(predicted["sha256"] == readback_sha,
                     "pinned predicted tarball differs from the verified tar readback")
     work.mkdir(mode=0o700)
+    reuse = context.get("reuse")
     reader = intake.transport.make_reader(
         gh_path=env.get("INTCAD_LINUX_TAR_GH_PATH"),
         token=env.get("FORMAT_ARTIFACT_TOKEN"),
         allow_run_artifacts=True,
         max_zip_bytes=inputs_workflow.upload_limit(lane),
+        run_id=context["run_id"],
+        reuse_run_id=None if reuse is None else reuse["run_id"],
     )
     sampled, min_lifetime = package_inputs._sampled_time(
         now, package_inputs.MIN_LIFETIME)

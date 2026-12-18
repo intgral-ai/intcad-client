@@ -42,6 +42,7 @@ from test_package_inputs_workflow import (  # noqa: E402
     SENTINEL,
 )
 from test_package_tools import Opener  # noqa: E402
+from test_payload_reuse import ReuseFixture  # noqa: E402
 from test_package_assemble import TOOL_BYTES, GIT_SOURCE  # noqa: E402
 from test_package_assemble_fanout import FakeFlatpak  # noqa: E402
 
@@ -1189,6 +1190,162 @@ class PinsRefusalTests(FlatpakWorkflowFixture):
         self.assertEqual(pins["gitSource"]["memberSha256"], sha(GIT_SOURCE))
         self.assertEqual(text, json.dumps(
             pins, sort_keys=True, separators=(",", ":")))
+
+
+class _OfflineResponse:
+    def __init__(self, raw):
+        self._raw = raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            data, self._raw = self._raw, b""
+            return data
+        data, self._raw = self._raw[:size], self._raw[size:]
+        return data
+
+
+class _OfflineOpener:
+    def __init__(self, routes, *, third_run_id=None):
+        self.reader = FakeReader(routes)
+        self.third_run_id = third_run_id
+        self.requests = []
+
+    def open(self, request, timeout=None):
+        path = request.full_url.removeprefix("https://api.github.com/")
+        self.requests.append(path)
+        if (self.third_run_id is not None
+                and f"/runs/{self.third_run_id}" in path):
+            raise AssertionError(f"third run route reached transport: {path}")
+        return _OfflineResponse(self.reader.fetch(path, 64 * 1024 * 1024))
+
+
+class ReuseFlatpakWorkflowTests(ReuseFixture, FlatpakWorkflowFixture):
+    def ensure_flatpak_new_jobs(self):
+        names = {row["name"] for row in self.new_jobs}
+        for name in (module.LINUX_INPUTS_JOB_NAME, module.RUNTIME_JOB_NAME):
+            if name not in names:
+                self.new_jobs.append({
+                    "id": 149700020000 + len(self.new_jobs),
+                    "run_id": self._new_run_id(),
+                    "run_attempt": 1, "head_sha": self.head_sha,
+                    "name": name, "status": "completed",
+                    "conclusion": "success",
+                    "workflow_name":
+                        "Protected Client release qualification",
+                })
+
+    def _new_run_id(self):
+        return self.reuse["sourceRunId"] + 1000
+
+    def new_flatpak_env(self, runtime_id, runtime_digest, *, runner=None,
+                        output=None):
+        runner = self.new_runner() if runner is None else runner
+        output = self.new_output() if output is None else output
+        env = self.new_input_env("linux", runner, output)
+        env.pop("INTCAD_PACKAGE_INPUTS_LANE", None)
+        env["INTCAD_FLATPAK_LINUX_PINS"] = self.new_linux_pins_text
+        env[module.RUNTIME_ARTIFACT_ID_ENV] = str(runtime_id)
+        env[module.RUNTIME_ARTIFACT_DIGEST_ENV] = runtime_digest
+        return env
+
+    def install_new_runtime(self, publish, artifact_id=1930001):
+        wrapped = outer_zip(publish)
+        name = module.RUNTIME_ARTIFACT_NAME
+        self.new_records[name] = self.record(
+            artifact_id, name, wrapped, run_id=self._new_run_id(),
+            head_sha=self.head_sha)
+        self.new_blobs[name] = wrapped
+        return wrapped
+
+    def test_prepare_and_assemble_without_injected_reader_reuse_old_run(self):
+        if not JAMMY_READY:
+            real_tools.missing("requires the measured Jammy tar and gzip")
+        handoff, self.new_linux_pins, self.new_linux_pins_text = (
+            self.assemble_new_inputs("linux"))
+        self.assertEqual(handoff["run"]["id"], self._new_run_id())
+        self.assertEqual(handoff["reuse"], self.reuse)
+        self.ensure_flatpak_new_jobs()
+        self.new_linux_stage = handoff["stage"]
+
+        prepare_env = self.new_flatpak_env(0, "sha256:" + "0" * 64)
+        opener = _OfflineOpener(self.routes(), third_run_id=RUN_ID + 777)
+        with patch.object(package_inputs, "build_opener",
+                          return_value=opener):
+            prepared = module.prepare_from_environment(
+                prepare_env, reader=None, image=JAMMY, now=NOW,
+                token="fixture-read-token")
+        prepare_outputs = read_outputs(Path(prepare_env["GITHUB_OUTPUT"]))
+        self.assertEqual(prepared["linuxPinsSha256"],
+                         sha(self.new_linux_pins_text.encode()))
+        self.assertTrue(any(
+            f"/runs/{RUN_ID}/" in path for path in opener.requests))
+
+        runtime_env = dict(prepare_env)
+        runtime_env["GITHUB_OUTPUT"] = str(self.new_output())
+        runtime_env["INTCAD_FLATPAK_PREPARE_SHA256"] = (
+            prepare_outputs["handoff_sha256"])
+        runtime_env.pop(module.TOKEN_ENV, None)
+        git_tree = self.fixture_git_tree(name="reuse-runtime-git")
+        runner = SimulatedRuntimeFlatpak(self)
+
+        def build(_lock, _home, _work, **_options):
+            return git_tree
+
+        with patch.object(flatpak_git, "GIT_FILES", dict(git_tree.files)):
+            record = module.runtime_from_environment(
+                runtime_env, runner=runner,
+                flatpak=self.fixture_flatpak(),
+                host_check=lambda _lock: None, build_git_tree=build)
+        self.assertEqual(record["run"]["id"], self._new_run_id())
+        publish = Path(read_outputs(
+            Path(runtime_env["GITHUB_OUTPUT"]))["publish"])
+        wrapped = self.install_new_runtime(publish)
+        assemble_env = self.new_flatpak_env(
+            self.new_records[module.RUNTIME_ARTIFACT_NAME]["id"], sha(wrapped))
+        assemble_opener = _OfflineOpener(
+            self.routes(), third_run_id=RUN_ID + 777)
+        with patch.object(package_inputs, "build_opener",
+                          return_value=assemble_opener), \
+                patch.object(flatpak_git, "GIT_FILES",
+                             dict(git_tree.files)):
+            control = module.assemble_from_environment(
+                assemble_env, reader=None,
+                opener=Opener(self.bodies_packaging), image=JAMMY, now=NOW,
+                token="fixture-read-token")
+        self.assertEqual(control["reuse"], self.reuse)
+        self.assertEqual(control["run"]["id"], self._new_run_id())
+        self.assertEqual(control["reuse"]["sourceRunId"], RUN_ID)
+        self.assertTrue(any(
+            f"/runs/{RUN_ID}/" in path
+            for path in assemble_opener.requests))
+        self.assertNotIn(f"/runs/{RUN_ID + 777}/",
+                         " ".join(assemble_opener.requests))
+
+    def test_shared_reader_reads_old_run_and_refuses_third_run(self):
+        context = {"run_id": self._new_run_id(),
+                   "workflow_sha": self.head_sha}
+        opener = _OfflineOpener(self.routes(), third_run_id=RUN_ID + 777)
+        reuse = self.reuse
+        with patch.object(package_inputs, "build_opener",
+                          return_value=opener):
+            reader = module._flatpak_reader(
+                "fixture-token", context, reuse)
+        self.assertEqual(reader.allowed_run_ids, frozenset({
+            context["run_id"], reuse["sourceRunId"]}))
+        old_path = (f"repos/{package_inputs.payload.REPOSITORY}/actions/"
+                    f"runs/{RUN_ID}/artifacts?per_page=100&page=1")
+        self.assertTrue(reader.fetch(old_path, 4 * 1024 * 1024))
+        third_path = (f"repos/{package_inputs.payload.REPOSITORY}/actions/"
+                      f"runs/{RUN_ID + 777}/artifacts?per_page=100&page=1")
+        with self.assertRaises(package_inputs.Refused):
+            reader.fetch(third_path, 4 * 1024 * 1024)
+        self.assertEqual(opener.requests, [old_path])
 
 
 if __name__ == "__main__":

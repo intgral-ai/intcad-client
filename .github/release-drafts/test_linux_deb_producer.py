@@ -11,6 +11,7 @@ from zipfile import ZipFile
 import linux_deb_producer as deb
 import linux_deb_workflow as workflow
 import linux_format_readback as readback
+from test_linux_appimage_zsync import synthetic_appimage
 from test_linux_format_readback import (
     EPOCH, METAINFO, RECIPE, SCRIPT, TRAILER, control_tar, deb_container, newc, pin,
     rpm_answers,
@@ -21,7 +22,9 @@ class DebProducerTests(unittest.TestCase):
     def test_main_refusals_print_only_fixed_category(self):
         sentinel = "intcad-deb-sentinel-token"
         for argv in (["bogus"], ["acquire", "--format", "x"], ["-h"],
-                     ["--help"], ["acquire", "--" + sentinel]):
+                     ["--help"], ["acquire", "--" + sentinel],
+                     ["zsync"], ["zsync", "--format", "deb"],
+                     ["readback", "--format", "x"]):
             with self.subTest(argv=argv):
                 stderr = io.StringIO()
                 with patch.object(sys, "argv", ["linux_deb_workflow.py", *argv]), \
@@ -40,6 +43,115 @@ class DebProducerTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertEqual(stderr.getvalue().strip(), workflow.REFUSED_MESSAGE)
         self.assertNotIn(sentinel, stderr.getvalue())
+        stderr = io.StringIO()
+        with patch.object(sys, "argv", ["linux_deb_workflow.py", "zsync",
+                                        "--format", "appimage"]), \
+                patch.object(workflow, "zsync", side_effect=RuntimeError(sentinel)), \
+                redirect_stderr(stderr):
+            status = workflow.main()
+        self.assertEqual(status, 1)
+        self.assertEqual(stderr.getvalue().strip(), workflow.REFUSED_MESSAGE)
+        self.assertNotIn(sentinel, stderr.getvalue())
+
+    def test_appimage_readback_stores_only_verified_uploaded_member_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            name = "intcad-0.1.4-linux-x86_64.AppImage"
+            raw = synthetic_appimage()
+            env = {"APPIMAGE_PACKAGE_NAME": name,
+                   "APPIMAGE_PACKAGE_SHA256": pin(raw),
+                   "APPIMAGE_PACKAGE_BYTES": str(len(raw)),
+                   "APPIMAGE_ARTIFACT_ID": "713",
+                   "APPIMAGE_ARTIFACT_SHA256": pin(b"provider zip")}
+            context = {"run_id": 123, "attempt": 1}
+            for index, content in enumerate((raw, raw + b"tampered")):
+                work = root / f"work-{index}"
+                work.mkdir()
+                def download(reader, artifact_id, label, digest, limit, path, *, same_run):
+                    self.assertEqual((artifact_id, label, digest, same_run),
+                                     (713, "intcad-client-linux-appimage-x86_64",
+                                      env["APPIMAGE_ARTIFACT_SHA256"], context))
+                    with ZipFile(path, "w") as archive:
+                        archive.writestr(name, content)
+
+                with patch.multiple(workflow.intake, _load_policy=lambda *_a, **_k: None,
+                                    _current_context=lambda _: context,
+                                    _work=lambda *_a, **_k: work, _download_artifact=download), \
+                        patch.object(workflow.intake.transport, "make_reader"), \
+                        patch.object(workflow.intake, "_write_output") as write:
+                    if content == raw:
+                        workflow.readback(env, "appimage")
+                        write.assert_called_once_with(env, {"verified": "true"})
+                        stored = work / workflow.APPIMAGE_READBACK_DIR / name
+                        self.assertEqual(stored.read_bytes(), raw)
+                    else:
+                        with self.assertRaisesRegex(workflow.intake.Refused, "differs"):
+                            workflow.readback(env, "appimage")
+                        write.assert_not_called()
+                        self.assertFalse((work / workflow.APPIMAGE_READBACK_DIR).exists())
+
+    def test_appimage_zsync_step_binds_readback_bytes_and_emits_member_outputs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            name = "intcad-0.1.4-linux-x86_64.AppImage"
+            raw = synthetic_appimage()
+            readback_dir = root / workflow.APPIMAGE_READBACK_DIR
+            readback_dir.mkdir()
+            source = readback_dir / name
+            source.write_bytes(raw)
+            env = {"APPIMAGE_PACKAGE_NAME": name,
+                   "APPIMAGE_PACKAGE_SHA256": pin(raw),
+                   "APPIMAGE_PACKAGE_BYTES": str(len(raw)),
+                   "APPIMAGE_SOURCE_DATE_EPOCH": str(1700000000)}
+            captured = {}
+
+            def produce(*, source, output, version, epoch, lock, **kwargs):
+                captured.update(source=source, output=output, version=version,
+                                epoch=epoch, lock=lock, kwargs=kwargs)
+                output.mkdir()
+                package = output / (name + ".zsync")
+                package.write_bytes(b"zsync member")
+                return package
+
+            with patch.multiple(workflow.intake, _load_policy=lambda *_a, **_k: None,
+                                _current_context=lambda _: {"run_id": 123, "attempt": 1},
+                                _work=lambda *_a, **_k: root,
+                                _load_tool_lock=lambda _: "tool-lock"), \
+                    patch.object(workflow.appimage_zsync, "produce", side_effect=produce), \
+                    patch.object(workflow.intake, "_write_output") as write:
+                workflow.zsync(env)
+            self.assertEqual(captured["source"], source)
+            self.assertEqual(captured["output"], root / "appimage-zsync-result")
+            self.assertEqual((captured["version"], captured["epoch"], captured["lock"]),
+                             ("0.1.4", 1700000000, "tool-lock"))
+            self.assertEqual(captured["kwargs"], {})
+            write.assert_called_once_with(env, {
+                "package": str(root / "appimage-zsync-result" / (name + ".zsync")),
+                "name": name + ".zsync",
+                "sha256": pin(b"zsync member"),
+                "bytes": str(len(b"zsync member")),
+            })
+
+            # A changed readback file or malformed identity is refused before
+            # any tool is prepared.
+            bad = dict(env)
+            bad["APPIMAGE_PACKAGE_SHA256"] = pin(b"other")
+            with patch.multiple(workflow.intake, _load_policy=lambda *_a, **_k: None,
+                                _current_context=lambda _: {"run_id": 123, "attempt": 1},
+                                _work=lambda *_a, **_k: root,
+                                _load_tool_lock=lambda _: "tool-lock"), \
+                    patch.object(workflow.appimage_zsync, "produce") as produce:
+                with self.assertRaisesRegex(workflow.intake.Refused, "readback"):
+                    workflow.zsync(bad)
+                produce.assert_not_called()
+            bad = dict(env)
+            bad["APPIMAGE_SOURCE_DATE_EPOCH"] = "+1700000000"
+            with patch.multiple(workflow.intake, _load_policy=lambda *_a, **_k: None,
+                                _current_context=lambda _: {"run_id": 123, "attempt": 1},
+                                _work=lambda *_a, **_k: root,
+                                _load_tool_lock=lambda _: "tool-lock"):
+                with self.assertRaises(workflow.intake.Refused):
+                    workflow.zsync(bad)
 
     def test_uploaded_deb_readback_binds_same_run_id_and_exact_member(self):
         with tempfile.TemporaryDirectory() as temporary:
