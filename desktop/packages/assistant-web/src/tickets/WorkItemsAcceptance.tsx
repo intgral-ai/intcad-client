@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
 import { ask, post } from '../host';
 import type { TicketsState, WorkItemDefinitionPin, WorkItemsAcceptanceReview, WorkItemsCameraMotion } from '../host';
@@ -11,9 +11,11 @@ import { destinationName, workItemRequestId } from './shared';
 type Words = TicketsState['strings'];
 export type AcceptanceRequest = { page: string; context: string; item: string; tip: string; request: string };
 
-export function WorkItemsAcceptance({ opening, pin, targetTip, native, words, blocked, onClose, onHandBack, onContinue, assistantBound, onDoItMyself }: {
+export function WorkItemsAcceptance({ opening, pin, targetTip, native, words, blocked, onClose, onReopen, onHandBack, onContinue, assistantBound, onDoItMyself }: {
   opening: AcceptanceRequest; pin?: WorkItemDefinitionPin; targetTip?: string | null;
   native: TicketsState['workItemsGoal']; words: Words; blocked: boolean; onClose: () => void;
+  /** Ask for the review again, pinned to the goal as the page now shows it. */
+  onReopen?: (tip: string) => void;
   onHandBack?: () => void;
   /** With a bound Assistant, one continuation turn asks it to bring in the destination changes. */
   onContinue?: () => void; assistantBound?: boolean;
@@ -27,6 +29,14 @@ export function WorkItemsAcceptance({ opening, pin, targetTip, native, words, bl
   const reply = native?.request === request && native.context === opening.context
     && native.item === opening.item && native.tip === opening.tip ? native : undefined;
   const result = reply?.status === 'acceptance_result' ? reply.result : undefined;
+  // The goal moved before the review opened, and a Refresh has since reread it: the refusal
+  // said "Refresh, then try again", so ask once more for the goal as it is now. A refusal for
+  // the goal as shown is not asked again.
+  const reopen = !submitted && reply?.status === 'failed' && reply.error.refusal === 'checkout_changed'
+    && !blocked && pin && pin.tip !== opening.tip ? pin.tip : undefined;
+  useEffect(() => {
+    if (reopen) onReopen?.(reopen);
+  }, [reopen]);
   const close = () => {
     post({ type: 'ticket_work_items_goal_close', ...opening, request });
     onClose();

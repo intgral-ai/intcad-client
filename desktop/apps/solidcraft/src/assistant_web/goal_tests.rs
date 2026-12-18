@@ -14058,6 +14058,29 @@ fn a_person_reviews_and_delivers_a_form_created_goal_after_the_assistants_turn()
     usable.settle_read();
     assert_eq!(shown_goal_pin(&mut usable, &goal), goal_tip.as_str(),
         "the goal the person opens is the goal as the Assistant left it");
+    let reply = person_asks_for_the_review(&mut usable, &goal, "acceptance-in-the-copy");
+    assert_eq!(reply["status"], "acceptance_ready", "the person's review opens beside the Assistant's copy: {reply}");
+    // A delivery is written by the window that has the destination open: the person returns to
+    // the main design with the page's own link, and reviews and delivers there.
+    let state = usable.state();
+    usable.send(json!({"type":"ticket_work_items_goal_close","page":state["workItemsGoalPage"],
+        "context":state["workItemsContext"],"item":goal,"tip":reply["tip"],"request":"acceptance-in-the-copy"})).unwrap();
+    assert_eq!(state["workItemsCanReturnToMain"], true, "{state}");
+    usable.send(json!({"type":"ticket_work_items_return_to_main","context":state["workItemsContext"]})).unwrap();
+    let main_design = usable.root.join("Box.sc");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while usable.app.session.path.as_deref() != main_design.to_str() {
+        usable.frame(vec![], false, |_| {});
+        usable.app.logic(&usable.ctx);
+        assert!(Instant::now() < deadline, "the main design did not open");
+        std::thread::yield_now();
+    }
+    settle_ready_window(&mut usable);
+    usable.settle_read();
+    let context = usable.state()["workItemsContext"].clone();
+    assert_ne!(context, state["workItemsContext"], "the main design is another checkout");
+    usable.send(json!({"type":"ticket_work_items_open","context":context,"id":goal})).unwrap();
+    usable.settle_read();
     let reply = person_asks_for_the_review(&mut usable, &goal, "acceptance");
     assert_eq!(reply["status"], "acceptance_ready", "the person's review opens: {reply}");
     let rows = reply["review"]["rows"].as_array().expect("the review lists the requirements");
