@@ -5173,6 +5173,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsHandoffVolumeInvalid", "ui.work_items_handoff_volume_invalid"),
         ("workItemsHandoffEnvelopeInvalid", "ui.work_items_handoff_envelope_invalid"),
         ("workItemsHandoffLimitTooLarge", "ui.work_items_handoff_limit_too_large"),
+        ("workItemsHandoffLimitsCleared", "ui.work_items_handoff_limits_cleared"),
         ("workItemsActivity", "ui.work_items_activity"),
         ("workItemsComment", "ui.work_items_comment"),
         ("workItemsCancel", "ui.work_items_cancel"),

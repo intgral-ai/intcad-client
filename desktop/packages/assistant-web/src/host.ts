@@ -502,7 +502,7 @@ export type TicketStringKey =
   | 'workItemsHandoffBound' | 'workItemsHandoffUnverified' | 'workItemsHandoffUnlinked' | 'workItemsHandoffRecheck'
   | 'workItemsHandoffPartial' | 'workItemsHandoffFinish'
   | 'workItemsHandoffChecks' | 'workItemsHandoffChecksHint' | 'workItemsHandoffVolumeInvalid'
-  | 'workItemsHandoffEnvelopeInvalid' | 'workItemsHandoffLimitTooLarge'
+  | 'workItemsHandoffEnvelopeInvalid' | 'workItemsHandoffLimitTooLarge' | 'workItemsHandoffLimitsCleared'
   | 'workItemsSetupAction' | 'workItemsSetupHint'
   | 'workItemsRecordRecording' | 'workItemsRecordRecorded' | 'workItemsRecordNoChange' | 'workItemsRecordSuperseded'
   | 'workItemsRecordSupersededSaveAgain'

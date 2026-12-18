@@ -25,6 +25,9 @@ export function limitDraft(constraint: RequestConstraint | null | undefined, des
   };
 }
 
+/** A value converted from larger units, without the binary noise of the multiplication (0.57 cm is 5.7 mm). */
+const converted = (value: number) => Number(value.toPrecision(12));
+
 /** The limit a draft states in millimetres, or why it cannot be used yet. */
 export function limitOf(draft: LimitDraft, designs: WorkItemsDesignChoice[]): { bound: RequestConstraint } | { problem: LimitProblem } {
   if (draft.kind === 'manual') return { bound: { kind: 'manual' } };
@@ -32,12 +35,12 @@ export function limitOf(draft: LimitDraft, designs: WorkItemsDesignChoice[]): { 
   const values = draft.values.map(text => text.trim() ? Number(text) : NaN);
   if (draft.kind === 'volume') {
     if (!(values[0] > 0)) return { problem: 'volume' };
-    const max = values[0] * (draft.largerUnits ? 1000 : 1);
+    const max = draft.largerUnits ? converted(values[0] * 1000) : values[0];
     return Number.isFinite(max) && max <= MAX_LIMIT_VOLUME_MM3
       ? { bound: { kind: 'volume', design: draft.design, max_mm3: max } } : { problem: 'tooLarge' };
   }
   if (!values.every(value => value > 0)) return { problem: 'envelope' };
-  const dimensions = values.map(value => value * (draft.largerUnits ? 10 : 1));
+  const dimensions = values.map(value => draft.largerUnits ? converted(value * 10) : value);
   return dimensions.every(value => Number.isFinite(value) && value <= MAX_LIMIT_EXTENT_MM)
     ? { bound: { kind: 'envelope', design: draft.design, max_mm: [dimensions[0], dimensions[1], dimensions[2]] } }
     : { problem: 'tooLarge' };
