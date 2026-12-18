@@ -172,6 +172,10 @@ fn handoff_refusal() -> Refusal {
 /// caller keeps the stable `NoPersistentCredential` cause instead of a generic failure.
 fn store_failure(state: &mut SessionState, error: CredentialError) -> CredentialError {
     if error.code != CredentialErrorCode::NoPersistentCredential {
+        if !state.locked {
+            // The category only: no key, no value.
+            solidcraft_engine::note!("account: the credential store refused a request ({:?}); account credentials are closed for this run", error.code);
+        }
         state.locked = true;
     }
     error
@@ -758,7 +762,7 @@ impl CredentialSession {
         if !valid_operation(operation) {
             return Err(unavailable());
         }
-        self.prune(2 + FORGET_LEASES, |key| match key {
+        self.prune(2 + FORGET_LEASES, false, |key| match key {
             Prunable::Operation(tracked) if tracked == operation.as_str() => Verdict::Delete,
             Prunable::Operation(_) => Verdict::Keep,
             Prunable::Lease => Verdict::Delete,
@@ -778,7 +782,24 @@ impl CredentialSession {
         limit: usize,
         terminal: impl Fn(&OperationId) -> Option<bool>,
     ) -> Result<PruneReport, CredentialError> {
-        self.prune(limit, |key| match key {
+        self.prune_by_ledger(limit, false, terminal)
+    }
+
+    /// The same pass, run by the sign-out that has already revoked this process's authority and
+    /// has not published its marker yet. On a store that accepts no new entry the marker itself
+    /// is a new entry; removing what is already dead makes room for it. Nothing that carries
+    /// authority is touched before the marker: only terminal operations' credentials and lease
+    /// proofs go.
+    pub fn prune_operation_credentials_for_sign_out(
+        &self,
+        limit: usize,
+        terminal: impl Fn(&OperationId) -> Option<bool>,
+    ) -> Result<PruneReport, CredentialError> {
+        self.prune_by_ledger(limit, true, terminal)
+    }
+
+    fn prune_by_ledger(&self, limit: usize, signing_out: bool, terminal: impl Fn(&OperationId) -> Option<bool>) -> Result<PruneReport, CredentialError> {
+        self.prune(limit, signing_out, |key| match key {
             Prunable::Lease => Verdict::Delete,
             Prunable::Operation(tracked) => match OperationId::parse(tracked).ok().filter(valid_operation) {
                 Some(operation) => match terminal(&operation) {
@@ -801,15 +822,15 @@ impl CredentialSession {
     /// form is converted, after the deletes have made room.
     ///
     /// Refused while a sign-out is published or cannot be ruled out, and after one in this
-    /// process: that cleanup owns every key.
-    fn prune(&self, limit: usize, verdict: impl Fn(Prunable<'_>) -> Verdict) -> Result<PruneReport, CredentialError> {
-        if self.revoked.load(Ordering::SeqCst) {
+    /// process unless that sign-out itself is the caller: its cleanup owns every key.
+    fn prune(&self, limit: usize, signing_out: bool, verdict: impl Fn(Prunable<'_>) -> Verdict) -> Result<PruneReport, CredentialError> {
+        if !signing_out && self.revoked.load(Ordering::SeqCst) {
             return Err(unavailable());
         }
         let epoch = self.epoch.load(Ordering::SeqCst);
         let _write = lock_product_authority_write()?;
         let mut state = self.lock()?;
-        if !self.epoch_unchanged(epoch) || logout_tombstone(&state) != Some(false) {
+        if (!signing_out && !self.epoch_unchanged(epoch)) || logout_tombstone(&state) != Some(false) {
             return Err(unavailable());
         }
         load_index(&mut state)?;
@@ -3564,5 +3585,77 @@ mod tests {
         assert!(session.forget_operation(&operation_id(0)).is_err());
         assert!(session.prune_operation_credentials(PRUNE_BATCH, |_| Some(true)).is_err());
         assert_eq!(operation_keys(&store).len(), 6);
+    }
+
+    struct LedgerScratch(std::path::PathBuf);
+
+    impl LedgerScratch {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("intcad-prune-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            Self(root)
+        }
+    }
+
+    impl Drop for LedgerScratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn held_row(index: usize) -> intcad_entitlement::OperationRecord {
+        intcad_entitlement::OperationRecord::held(
+            operation_id(index),
+            intcad_entitlement::AccountId::new("account_one"),
+            Capability::Mcp,
+            intcad_entitlement::EntryCategory::GuiBridgeMcp,
+            1,
+        )
+    }
+
+    /// The ledger decides. A row that is not terminal keeps both credentials through a stop
+    /// between its settlement intent and its terminal marker, so restart recovery can settle it;
+    /// the terminal marker then takes them, and a marker that could not be written does not.
+    #[test]
+    fn credentials_follow_the_ledger_row_to_its_terminal_marker_and_not_before() {
+        use intcad_entitlement::{BillingResult, OperationStatus, OperationStore, OperationStoreError, SettlementIntent};
+        let scratch = LedgerScratch::new("terminal");
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 3);
+        let mut ledger = crate::PrunedOperationStore::new(crate::FileOperationStore::open(&scratch.0).unwrap(), session.clone());
+        for index in 0..2 {
+            assert_eq!(ledger.save_new(&held_row(index)).unwrap(), intcad_entitlement::SaveOutcome::Saved);
+        }
+        ledger.record_settlement_intent(&operation_id(0), SettlementIntent::Commit(BillingResult::Succeeded)).unwrap();
+
+        // The process stops here. The next one sweeps before it recovers.
+        let restarted = CredentialSession::new(Box::new(store.clone()));
+        let reopened = crate::FileOperationStore::open(&scratch.0).unwrap();
+        assert!(restarted.authenticated_scope().is_some(), "the restart adopts the stored sign-in");
+        let report = crate::prune_terminal_operations(&restarted, &reopened, PRUNE_BATCH).unwrap();
+        assert_eq!(report, PruneReport { removed: 3, more: false }, "only the lease proofs");
+        for index in 0..3 {
+            assert!(WireCredentials::settlement_credential(&restarted, &operation_id(index)).is_some(), "settlement {index}");
+            assert!(WireCredentials::execution_session_proof(&restarted, &operation_id(index)).is_some(), "proof {index}");
+        }
+
+        // A marker that cannot be written (no such row) forgets nothing.
+        assert_eq!(ledger.mark_terminal(&operation_id(2), OperationStatus::Charged), Err(OperationStoreError::UnknownOperation));
+        assert!(WireCredentials::settlement_credential(&session, &operation_id(2)).is_some());
+
+        ledger.mark_terminal(&operation_id(0), OperationStatus::Charged).unwrap();
+        assert!(WireCredentials::settlement_credential(&session, &operation_id(0)).is_none());
+        assert!(WireCredentials::execution_session_proof(&session, &operation_id(0)).is_none());
+        assert!(WireCredentials::settlement_credential(&session, &operation_id(1)).is_some(), "the held operation keeps its own");
+
+        // A prune that a stop interrupted is finished by the same call on the terminal row.
+        let mut replay = session.clone();
+        CredentialHandoff::settlement_credential(&mut replay, &operation_id(0), Secret::new("settlement_credential_0000")).unwrap();
+        assert_eq!(ledger.mark_terminal(&operation_id(0), OperationStatus::Charged), Err(OperationStoreError::TerminalState));
+        assert!(WireCredentials::settlement_credential(&session, &operation_id(0)).is_none());
+        // And by the sweep, for a row another process made terminal.
+        crate::FileOperationStore::open(&scratch.0).unwrap().mark_terminal(&operation_id(1), OperationStatus::Released).unwrap();
+        assert_eq!(crate::prune_terminal_operations(&session, &reopened, PRUNE_BATCH).unwrap().removed, 2);
+        assert_eq!(operation_keys(&store).len(), 2, "only the operation without a row keeps its credentials");
     }
 }

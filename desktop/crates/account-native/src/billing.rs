@@ -445,7 +445,11 @@ impl SessionBilling {
         };
         if status.is_terminal() {
             match ledger.mark_terminal(operation, status) {
-                Ok(()) | Err(intcad_entitlement::OperationStoreError::TerminalState) => {}
+                // The row is terminal: nothing settles this operation again, so the settlement
+                // credential kept for its recovery has no reader left.
+                Ok(()) | Err(intcad_entitlement::OperationStoreError::TerminalState) => {
+                    let _ = self.session.forget_operation(operation);
+                }
                 Err(_) => return Err(unavailable()),
             }
         }
@@ -482,7 +486,9 @@ impl SessionBilling {
             && (ledger.record_settlement_intent(operation, SettlementIntent::Release(RefusalCode::AuthUnavailable)).is_ok()
                 || ledger.settlement_intent(operation).ok().flatten().is_some_and(|intent| matches!(intent, SettlementIntent::Release(_))))
         {
-            let _ = ledger.mark_terminal(operation, result);
+            if matches!(ledger.mark_terminal(operation, result), Ok(()) | Err(intcad_entitlement::OperationStoreError::TerminalState)) {
+                let _ = self.session.forget_operation(operation);
+            }
         }
         Ok(())
     }
@@ -533,6 +539,7 @@ impl SessionBilling {
         if let Ok(Admission::AlreadyExists { status: status @ (OperationStatus::Released | OperationStatus::Expired) }) = response {
             // The same-installation server response already proves there is no live hold.
             ledger.mark_terminal(operation, status).map_err(|_| unavailable())?;
+            let _ = self.session.forget_operation(operation);
             return Ok(());
         }
         let credential = handoff.0.borrow_mut().settlement.take().ok_or_else(unavailable)?;

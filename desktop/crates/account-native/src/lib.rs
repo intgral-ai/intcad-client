@@ -47,7 +47,7 @@ pub use identity::{
 };
 pub use identity_status::StatusSessionVerifier;
 pub use identity_transport::{IdentityTransport, RefreshResponse, RefreshTransportError};
-pub use ledger::{FileOperationStore, InMemoryOperationStore};
+pub use ledger::{FileOperationStore, InMemoryOperationStore, PrunedOperationStore, prune_terminal_operations, prune_terminal_operations_for_sign_out};
 pub use session_verification::ServerVerifiedProductSession;
 pub use intcad_entitlement::{
     AuthenticatedHostScope, Capability, EntryCategory, FreshIntent, OperationId, OperationRecord, OperationStatus, OperationStore,

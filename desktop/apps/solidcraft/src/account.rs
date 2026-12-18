@@ -23,7 +23,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use solidcraft_account_native::{
     BootstrapPlatform, CredentialSession, DeviceCodeFlow, DeviceCodeMode, DeviceCodePoll, DeviceCodeTransport, FileOperationStore, FixedCredentials,
-    HttpAccountService, IdentityDomain, IdentityError, IdentityLifecycle, IdentityStatus, IdentityTrigger, ProductExchangeError,
+    HttpAccountService, IdentityDomain, IdentityError, IdentityLifecycle, IdentityStatus, IdentityTrigger, PRUNE_BATCH, ProductExchangeError,
+    PrunedOperationStore, prune_terminal_operations, prune_terminal_operations_for_sign_out,
     ProductSessionExchange, Secret, ServerVerifiedProductSession, StatusSessionVerifier, SystemIdentityClock, Transport, UreqDeviceCodeTransport,
     UreqTransport, WireConnection, WireCredentials, WorkOsPublicClient,
 };
@@ -974,6 +975,9 @@ pub struct AccountRuntime {
     identity_ready: Arc<AtomicBool>,
     ledger: Option<FileOperationStore>,
     ledger_root: Option<std::path::PathBuf>,
+    /// Set until a sweep pass finds no more stored credentials of terminal operations. Stores
+    /// written before credentials were pruned at settlement start with a backlog.
+    prune_pending: Arc<AtomicBool>,
     /// Measured safe-stop bounds for desktop controlled entries.
     budget: BudgetTable,
     clock: Option<Arc<dyn MonotonicClock + Send + Sync>>,
@@ -1112,6 +1116,7 @@ impl AccountRuntime {
             identity_ready: Arc::new(AtomicBool::new(false)),
             ledger,
             ledger_root,
+            prune_pending: Arc::new(AtomicBool::new(true)),
             budget: desktop_budget(),
             clock: Some(Arc::new(SystemMonotonicClock::new())),
             service: None,
@@ -1225,6 +1230,7 @@ impl AccountRuntime {
             credentials: self.credentials.clone(),
             transport: self.restart_transport.clone(),
             ledger_root: self.ledger.as_ref().map(|ledger| ledger.root().to_path_buf()),
+            prune: self.ledger_root.clone().map(|root| (root, Arc::clone(&self.prune_pending))),
             settled: self.settled.clone(),
             #[cfg(test)]
             after_verify: self.after_verify.clone(),
@@ -1390,7 +1396,10 @@ impl AccountService for HttpSessionAccountService {
 
     fn bridge_journal(&self) -> Option<intcad_entitlement::BridgeJournal> {
         let root = self.ledger_root.clone()?;
-        Some(Arc::new(move || FileOperationStore::open(&root).ok().map(|store| Box::new(store) as Box<dyn OperationStore>)))
+        let credentials = self.credentials.clone();
+        Some(Arc::new(move || {
+            FileOperationStore::open(&root).ok().map(|store| Box::new(PrunedOperationStore::new(store, credentials.clone())) as Box<dyn OperationStore>)
+        }))
     }
 
     fn bridge_scope_check(&self, scope: &AuthenticatedHostScope) -> Option<intcad_entitlement::BridgeScopeCheck> {
@@ -1508,12 +1517,37 @@ struct RestartVerifier {
     credentials: CredentialSession,
     transport: Option<ProductTransportFactory>,
     ledger_root: Option<std::path::PathBuf>,
+    /// The ledger the sweep asks, and whether a backlog may be left.
+    prune: Option<(std::path::PathBuf, Arc<AtomicBool>)>,
     settled: SettlementReporter,
     #[cfg(test)]
     after_verify: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl RestartVerifier {
+    /// One bounded sweep pass on this worker, before the check: remove the stored credentials
+    /// of operations the ledger holds as terminal. It needs no verified sign-in, only the local
+    /// ledger, and it makes room before a renewal has to store a replacement. Passes repeat on
+    /// later checks until one finds nothing more; after that, operations are pruned as they
+    /// settle.
+    fn prune_pass(&self) {
+        let Some((root, pending)) = &self.prune else { return };
+        if !pending.load(Ordering::Acquire) {
+            return;
+        }
+        let Ok(ledger) = FileOperationStore::open(root) else { return };
+        match prune_terminal_operations(&self.credentials, &ledger, PRUNE_BATCH) {
+            Ok(report) => {
+                if report.removed > 0 {
+                    solidcraft_engine::note!("account: removed {} stored credentials of finished operations", report.removed);
+                }
+                pending.store(report.more, Ordering::Release);
+            }
+            // Not now (a sign-out, or a store that cannot be read); a later check asks again.
+            Err(_) => {}
+        }
+    }
+
     fn transport(&self) -> Box<dyn Transport + Send + Sync> {
         match self.transport.as_ref() {
             Some(factory) => factory(),
@@ -1638,10 +1672,14 @@ impl RestartVerifier {
             }
             if let Ok(status) = receipt
                 && status.is_terminal()
-                && let Err(error) = ledger.mark_terminal(operation, status)
-                && error != intcad_entitlement::OperationStoreError::TerminalState
             {
-                solidcraft_engine::note!("account: startup settlement could not persist the terminal receipt");
+                match ledger.mark_terminal(operation, status) {
+                    // The recovered row is terminal; its settlement credential has no reader left.
+                    Ok(()) | Err(intcad_entitlement::OperationStoreError::TerminalState) => {
+                        let _ = self.credentials.forget_operation(operation);
+                    }
+                    Err(_) => solidcraft_engine::note!("account: startup settlement could not persist the terminal receipt"),
+                }
             }
         }
     }
@@ -1952,6 +1990,7 @@ impl DesktopAccountPort {
         let worker_shared = Arc::clone(&shared);
         let worker_cancel = cancel.clone();
         let worker = std::thread::Builder::new().name("intcad-account-restart".into()).spawn(move || {
+            verifier.prune_pass();
             let verified = verifier.verify(&binding, &worker_cancel, trigger, recheck);
             #[cfg(test)]
             if let Some(hook) = &verifier.after_verify {
@@ -1970,7 +2009,10 @@ impl DesktopAccountPort {
             let unsettled = trigger == IdentityTrigger::Background
                 && !recheck
                 && check_unsettled(binding.scope.account().as_str(), &verified, &read)
-                && !matches!(verifier.credentials.logout_pending(), Ok(true));
+                && !matches!(verifier.credentials.logout_pending(), Ok(true))
+                // A store that refused a write has closed the credentials for this run; no
+                // later check of this process can find them open again.
+                && !verifier.credentials.storage_failed();
             let status = match (&verified, read) {
                 (Err(error), IdentityStatus::Active { .. } | IdentityStatus::SignedOut) if *error != IdentityError::SignedOut => {
                     IdentityStatus::Recovering
@@ -2553,7 +2595,13 @@ impl DesktopAccountPort {
         let credentials = self.runtime.credentials.clone();
         let identity = self.runtime.identity.clone();
         let cleanup = Arc::clone(&cleanup);
+        let ledger_root = self.runtime.ledger_root.clone();
         let worker = std::thread::Builder::new().name("intcad-account-cleanup".into()).spawn(move || {
+            // The sign-out marker is a new entry, and a store at capacity accepts none. Remove
+            // what is already dead first; no authority is deleted before the marker.
+            if let Some(ledger) = ledger_root.and_then(|root| FileOperationStore::open(root).ok()) {
+                prune_terminal_operations_for_sign_out(&credentials, &ledger);
+            }
             // Publish both barriers before deleting the product credentials. If the identity
             // barrier fails, leave the original credentials intact for a cleanup retry.
             let result = match identity {
@@ -2710,6 +2758,11 @@ impl DesktopAccountPort {
                 if window.manual || window.failures >= RESTORE_MAX_FAILURES || window.started.elapsed() >= RESTORE_BUDGET {
                     self.fail_restore();
                 }
+            } else if self.view.sign_in_state.recovering() && self.runtime.credentials.storage_failed() {
+                // Recovering would never end: every check of this run meets the same closed
+                // credentials. Stop in the state that offers Retry and Sign out.
+                solidcraft_engine::note!("account: the credential store refused a write earlier; the saved sign-in cannot be confirmed in this run");
+                self.fail_restore();
             }
             return Some(self.view.clone());
         }
@@ -3310,7 +3363,7 @@ pub fn install(app: &mut SolveApp, runtime: AccountRuntime, startup: AccountStar
     // handle on the worker; the window gets the existing handle for normal Review queries.
     let mut port = DesktopAccountPort::new(runtime, &startup);
     if let Some(ledger) = port.runtime.ledger.take() {
-        app.install_review_store(Box::new(ledger));
+        app.install_review_store(Box::new(PrunedOperationStore::new(ledger, port.runtime.credentials.clone())));
     }
     app.account = State::with_port(Box::new(port));
 }
@@ -3517,6 +3570,9 @@ mod tests {
         fail_delete: Arc<AtomicBool>,
         fail_product_delete: Arc<AtomicBool>,
         fail_get: Arc<AtomicBool>,
+        /// A store at capacity: once it holds this many entries a key it does not hold is
+        /// refused, while a key it holds is still rewritten.
+        max_entries: Arc<Mutex<Option<usize>>>,
         fail_logout_metadata_read: Arc<AtomicBool>,
         block_delete: Arc<Mutex<VecDeque<Receiver<()>>>>,
         block_get: Arc<Mutex<Option<Receiver<()>>>>,
@@ -3541,6 +3597,7 @@ mod tests {
                 fail_delete: Arc::new(AtomicBool::new(false)),
                 fail_product_delete: Arc::new(AtomicBool::new(false)),
                 fail_get: Arc::new(AtomicBool::new(false)),
+                max_entries: Arc::default(),
                 fail_logout_metadata_read: Arc::new(AtomicBool::new(false)),
                 block_delete: Arc::new(Mutex::new(VecDeque::new())),
                 block_get: Arc::new(Mutex::new(None)),
@@ -3644,7 +3701,11 @@ mod tests {
                 let _ = gate.recv();
                 self.set_waiting.fetch_sub(1, Ordering::SeqCst);
             }
-            self.entries.lock().unwrap().insert(key.to_owned(), secret.to_owned());
+            let mut entries = self.entries.lock().unwrap();
+            if !entries.contains_key(key) && self.max_entries.lock().unwrap().is_some_and(|max| entries.len() >= max) {
+                return Err(store_error());
+            }
+            entries.insert(key.to_owned(), secret.to_owned());
             Ok(())
         }
 
@@ -9841,7 +9902,7 @@ mod tests {
         pub(crate) struct LiveAccount {
             pub(super) port: Arc<Mutex<DesktopAccountPort>>,
             identity_store: TestStore,
-            product_store: TestStore,
+            pub(super) product_store: TestStore,
             /// Set while the next check's status read is to be raced; released after the check.
             race: Arc<Mutex<Option<Receiver<()>>>>,
         }
@@ -9914,6 +9975,16 @@ mod tests {
             /// The port for a window; this handle keeps driving its checks.
             pub(crate) fn port(&self) -> Box<dyn AccountPort> {
                 Box::new(Shared(Arc::clone(&self.port)))
+            }
+
+            /// The `scope/<digest>` segment this sign-in's per-operation keys are stored under.
+            pub(super) fn scope_digest(&self, port: &mut DesktopAccountPort) -> String {
+                let probe = OperationId::parse("op_digest_probe").unwrap();
+                CredentialHandoff::settlement_credential(&mut port.runtime.credentials, &probe, Secret::new("probe")).unwrap();
+                let mut entries = self.product_store.entries.lock().unwrap();
+                let key = entries.keys().find(|key| key.contains("/operation/op_digest_probe/")).cloned().unwrap();
+                entries.remove(&key);
+                key.split('/').nth(1).unwrap().to_owned()
             }
 
             fn barriers(&self, port: &DesktopAccountPort) -> Vec<std::path::PathBuf> {
@@ -10202,5 +10273,103 @@ mod tests {
         let mut port = account.port.lock().unwrap();
         assert!(port.unsettled.is_none() && port.take_lifecycle_event().is_none() && port.identity_binding.is_some());
         port.shutdown();
+    }
+
+    fn finished_operation(index: usize) -> OperationId {
+        OperationId::parse(&format!("op_finished_{index:04}")).unwrap()
+    }
+
+    /// Store the credentials an admission hands over, as the product service's reply does.
+    fn admit_for_test(port: &mut DesktopAccountPort, operation: &OperationId) -> Result<(), Refusal> {
+        let credentials = &mut port.runtime.credentials;
+        CredentialHandoff::execution_session_proof(credentials, Capability::Mcp, operation, Secret::new("fixture_proof"))?;
+        CredentialHandoff::settlement_credential(credentials, operation, Secret::new("fixture_settlement"))
+    }
+
+    /// A store that filled up before credentials were pruned: the check's worker removes what
+    /// belongs to finished operations and leaves an operation that can still be settled alone.
+    #[test]
+    fn a_background_check_sweeps_the_stored_credentials_of_finished_operations() {
+        let account = LiveAccount::signed_in();
+        let (finished, held) = (finished_operation(0), finished_operation(1));
+        {
+            let mut port = account.port.lock().unwrap();
+            let root = port.runtime.identity_root.clone().unwrap().join("ledger");
+            let mut ledger = FileOperationStore::open(&root).unwrap();
+            for operation in [&finished, &held] {
+                admit_for_test(&mut port, operation).unwrap();
+                let row = intcad_entitlement::OperationRecord::held(operation.clone(), AccountId::new(live::ACCOUNT), Capability::Mcp, EntryCategory::GuiBridgeMcp, 1);
+                assert_eq!(ledger.save_new(&row).unwrap(), intcad_entitlement::SaveOutcome::Saved);
+            }
+            ledger.mark_terminal(&finished, OperationStatus::Charged).unwrap();
+            port.runtime.ledger_root = Some(root);
+            assert!(WireCredentials::settlement_credential(&port.runtime.credentials, &finished).is_some());
+        }
+        account.background_check(Check::Clean);
+        assert!(signed_in_as_before(&adopt(&account)));
+        let mut port = account.port.lock().unwrap();
+        let credentials = &port.runtime.credentials;
+        assert!(WireCredentials::settlement_credential(credentials, &finished).is_none(), "the finished operation's credential stayed");
+        assert!(WireCredentials::execution_session_proof(credentials, &finished).is_none());
+        assert!(WireCredentials::settlement_credential(credentials, &held).is_some(), "an operation that can still settle lost its credential");
+        assert!(WireCredentials::execution_session_proof(credentials, &held).is_some());
+        assert!(!port.runtime.prune_pending.load(Ordering::Acquire), "a pass that found nothing more ends the sweep");
+        port.shutdown();
+    }
+
+    /// The Windows symptom: a refused write closed the credentials for the run and the account
+    /// button said "Checking..." for ever. It now ends in the state that offers Retry and Sign out.
+    #[test]
+    fn a_credential_store_that_refused_a_write_ends_in_recovery_failed_not_endless_checking() {
+        let account = LiveAccount::signed_in();
+        {
+            let mut port = account.port.lock().unwrap();
+            assert!(!port.runtime.credentials.storage_failed());
+            let operation = finished_operation(2);
+            let key = account.product_store.entries.lock().unwrap().keys().find(|key| key.starts_with("install/")).cloned();
+            assert!(key.is_some(), "the fixture's sign-in is stored");
+            let digest = account.scope_digest(&mut port);
+            account.product_store.fail_next_value(&format!("scope/{digest}/operation/{}/proof", operation.as_str()), "fixture_proof");
+            assert!(admit_for_test(&mut port, &operation).is_err());
+            assert!(port.runtime.credentials.storage_failed(), "the refused write closed the credentials");
+        }
+        account.background_check(Check::Clean);
+        let view = adopt(&account);
+        assert_eq!(view.sign_in_state, SignInState::RecoveryFailed, "{view:?}");
+        assert!(!view.signed_in && !view.sign_in_state.recovering());
+        assert_eq!(view.account_label.as_deref(), Some(live::ACCOUNT));
+        assert!(poll_repaint_after(&view).is_none(), "nothing keeps polling");
+        let mut port = account.port.lock().unwrap();
+        assert!(port.take_lifecycle_event().is_none(), "a closed store is not a sign-out");
+        port.sign_out().unwrap();
+        port.shutdown();
+    }
+
+    /// Sign-out on a store that accepts no new entry: the marker is one, so what finished
+    /// operations left behind goes first, and then everything goes.
+    #[test]
+    fn sign_out_succeeds_on_a_store_that_accepts_no_new_entry() {
+        let account = LiveAccount::signed_in();
+        {
+            let mut port = account.port.lock().unwrap();
+            let root = port.runtime.identity_root.clone().unwrap().join("ledger");
+            let mut ledger = FileOperationStore::open(&root).unwrap();
+            for index in 0..3 {
+                let operation = finished_operation(index);
+                admit_for_test(&mut port, &operation).unwrap();
+                let row = intcad_entitlement::OperationRecord::held(operation.clone(), AccountId::new(live::ACCOUNT), Capability::Mcp, EntryCategory::GuiBridgeMcp, 1);
+                ledger.save_new(&row).unwrap();
+                ledger.mark_terminal(&operation, OperationStatus::Charged).unwrap();
+            }
+            port.runtime.ledger_root = Some(root);
+            let full = account.product_store.entries.lock().unwrap().len();
+            *account.product_store.max_entries.lock().unwrap() = Some(full);
+            port.sign_out().unwrap();
+            wait_for_cleanup(&port);
+            assert!(port.cleanup.lock().unwrap().error.is_none(), "the sign-out could not publish its marker on a full store");
+        }
+        let left: Vec<String> = account.product_store.entries.lock().unwrap().keys().cloned().collect();
+        assert!(left.iter().all(|key| key == "login/commit"), "only the revoked commit marker may remain: {left:?}");
+        account.port.lock().unwrap().shutdown();
     }
 }
