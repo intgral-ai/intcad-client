@@ -108,7 +108,9 @@ static PRODUCT_AUTHORITY_WRITE: Mutex<()> = Mutex::new(());
 pub struct PruneReport {
     /// Tracked keys this pass dropped from the index.
     pub removed: usize,
-    /// More keys than the pass's limit were ready to go; run another pass.
+    /// Eligible keys are left: more than the pass's limit were ready, or the store refused a
+    /// delete. Run another pass later. A caller must not loop on this without waiting, because
+    /// a key the store never deletes keeps it set.
     pub more: bool,
 }
 
@@ -862,13 +864,17 @@ impl CredentialSession {
         }
         // An operation's own credentials go before the lease proofs nobody reads.
         operations.append(&mut leases);
-        let more = operations.len() > limit;
+        let mut more = operations.len() > limit;
         operations.truncate(limit);
         let mut removed = 0;
         for key in operations {
             if state.store.delete(&key).is_ok() {
                 state.index.remove(&key);
                 removed += 1;
+            } else {
+                // Still eligible and still tracked: the work is not finished, so a sweep
+                // stays scheduled and tries again once the store accepts the delete.
+                more = true;
             }
         }
         if removed > 0 {

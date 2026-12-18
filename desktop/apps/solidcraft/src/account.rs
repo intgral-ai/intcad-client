@@ -1554,6 +1554,8 @@ impl RestartVerifier {
                 if report.removed > 0 {
                     solidcraft_engine::note!("account: removed {} stored credentials of finished operations", report.removed);
                 }
+                // Also set after a refused delete. This runs once per background check, so a
+                // key the store never deletes costs one small pass per check, not a loop.
                 pending.store(report.more, Ordering::Release);
             }
             // Not now (a sign-out, or a store that cannot be read); a later check asks again.
