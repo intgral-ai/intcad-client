@@ -1548,8 +1548,11 @@ impl RestartVerifier {
             let scope = match restart_binding_unchanged(&self.credentials, binding) {
                 Some(scope) => scope,
                 // The identity lifecycle has just confirmed this login. With nothing revoked in
-                // this process, a product store that returns no scope could not be read; a
-                // different scope, installation or authority generation is a real change.
+                // this process and no sign-out marker, a product store that names no scope is
+                // treated as unread. That is not proof: this process compares the stored account
+                // and installation with the labels it cached, so a store that another process
+                // re-bound also reads as no scope here. The identity check above is what rejects
+                // a different login; this result only stays open within the check budget.
                 None if restart_binding_unreadable(&self.credentials, binding) => return Err(IdentityError::Storage),
                 None => return Err(IdentityError::SessionChanged),
             };
@@ -1667,7 +1670,7 @@ fn restart_binding_unchanged(credentials: &CredentialSession, binding: &RestartB
 /// nothing and still holds the binding's authority generation, and the store named no scope and
 /// no installation credential that differs from the binding's.
 fn restart_binding_unreadable(credentials: &CredentialSession, binding: &RestartBinding) -> bool {
-    if credentials.is_revoked() || credentials.authority_generation() != binding.generation {
+    if credentials.is_revoked() || credentials.authority_generation() != binding.generation || matches!(credentials.logout_pending(), Ok(true)) {
         return false;
     }
     let scope = credentials.authenticated_scope();
@@ -1960,8 +1963,14 @@ impl DesktopAccountPort {
             };
             // Only the automatic check may leave its question open; a check the person asked for
             // shows what it found.
-            let unsettled =
-                trigger == IdentityTrigger::Background && !recheck && check_unsettled(binding.scope.account().as_str(), &verified, &read);
+            // A sign-out publishes its marker before it deletes anything and may then hold the
+            // identity barrier for the whole delete, which reads here as a busy lifecycle. The
+            // marker is the answer. A marker that cannot be read leaves the question open: the
+            // same unreadable store is what the open result is for, and it is still bounded.
+            let unsettled = trigger == IdentityTrigger::Background
+                && !recheck
+                && check_unsettled(binding.scope.account().as_str(), &verified, &read)
+                && !matches!(verifier.credentials.logout_pending(), Ok(true));
             let status = match (&verified, read) {
                 (Err(error), IdentityStatus::Active { .. } | IdentityStatus::SignedOut) if *error != IdentityError::SignedOut => {
                     IdentityStatus::Recovering
@@ -2709,6 +2718,14 @@ impl DesktopAccountPort {
         }
         if self.restore.as_ref().is_some_and(|window| window.started.elapsed() >= RESTORE_BUDGET) {
             self.fail_restore();
+            return Some(self.view.clone());
+        }
+        // A deferred check can be the whole budget away; the kept view does not wait for it.
+        if self.view.signed_in && self.unsettled.as_ref().is_some_and(|window| window.started.elapsed() >= RESTORE_BUDGET) {
+            solidcraft_engine::note!("account: saved sign-in could not be confirmed within its budget; the view shows recovering");
+            self.unsettled = None;
+            self.runtime.identity_ready.store(false, Ordering::Release);
+            self.view = recovering_view(self.view.account_label.clone(), false);
             return Some(self.view.clone());
         }
         if !self.startup_waiting()
@@ -10054,7 +10071,7 @@ mod tests {
         assert!(signed_in_as_before(&adopt(&account)));
         let earlier = Instant::now().checked_sub(RESTORE_BUDGET).expect("the monotonic clock is older than the budget");
         account.port.lock().unwrap().unsettled.as_mut().expect("one unsettled check is counted").started = earlier;
-        account.background_check(Check::IdentityStoreUnreadable);
+        // No further result is needed: the budget is read on every poll.
         let view = adopt(&account);
         assert_eq!(view.sign_in_state, SignInState::Recovering, "{view:?}");
         account.port.lock().unwrap().shutdown();
