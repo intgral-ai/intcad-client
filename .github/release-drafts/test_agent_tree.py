@@ -539,6 +539,18 @@ class LoadTests(Case):
         with self.assertRaises(tools.Refused):
             self.load(self.handoff, "real")
 
+    def test_host_image_pattern_accepts_the_vs2026_image_id_and_rejects_odd_ones(self):
+        good = {"runner": "windows-2025", "imageOS": "win25-vs2026",
+                "imageVersion": "20261213.340.1", "architecture": "X64"}
+        self.assertEqual(
+            agent_tree._host_image(good),
+            tools.HostImage("windows-2025", "win25-vs2026",
+                            "20261213.340.1", "X64"))
+        for value in ("Win25-vs2026", "win25--vs2026", "-win25", "win25-",
+                      "win25_vs2026", "a" * 33):
+            with self.subTest(value=value), self.assertRaises(tools.Refused):
+                agent_tree._host_image({**good, "imageOS": value})
+
     def test_windows_tree_round_trips_with_its_recorded_modes(self):
         agent, handoff = self.pack(self.agent(WINDOWS, "win"), "win-handoff")
         loaded = self.load(handoff, "win-loaded", target=WINDOWS)

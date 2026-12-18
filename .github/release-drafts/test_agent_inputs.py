@@ -56,7 +56,7 @@ AGENT_SOURCE_FILES = {
     "desktop/packaging/windows/VC-RUNTIME-TERMS.txt": b"terms",
 }
 WINDOWS_IMAGE = tools.HostImage(
-    "windows-2025", "win25", "20261201.1.0", "X64")
+    "windows-2025", "win25-vs2026", "20261201.1.0", "X64")
 NATIVE_IMAGES = {"msi": WINDOWS_IMAGE, "dmg": tool_fixtures.SEQUOIA}
 
 
@@ -578,6 +578,10 @@ class LoadAgentInputsTests(AgentFixture):
                 "imageVersion": "20261207.1.0", "architecture": "X64"})),
             ("other image os", lambda doc: doc["hostImage"].__setitem__(
                 "imageOS", "macos15")),
+            ("old windows image os", lambda doc: doc["hostImage"].__setitem__(
+                "imageOS", "win25")),
+            ("odd windows image os", lambda doc: doc["hostImage"].__setitem__(
+                "imageOS", "WIN25-vs2026")),
             ("other architecture", lambda doc: doc["hostImage"].__setitem__(
                 "architecture", "ARM64")),
             ("no image version", lambda doc: doc["hostImage"].__setitem__(
