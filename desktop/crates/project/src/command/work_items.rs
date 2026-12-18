@@ -573,11 +573,31 @@ fn create(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     create_in_scope(s, host, p, None, None)
 }
 
-pub(super) fn create_in_scope(
-    s: &Session, host: &Host, p: &Value, enclosing: Option<&str>, destination: Option<&str>,
-) -> Result<Value> {
-    const ID: &str = "work_item.create";
-    let root = root(s, host, p, ID)?;
+/// Why a create's own parameters cannot be used. Both are decided before the store is opened.
+enum DraftRefusal {
+    /// A `parent` link names something other than the goal the bound window supplies.
+    ForeignParent,
+    Invalid(EngineError),
+}
+
+impl From<EngineError> for DraftRefusal {
+    fn from(error: EngineError) -> Self {
+        Self::Invalid(error)
+    }
+}
+
+const CREATE: &str = "work_item.create";
+
+/// Everything `create` decides from its parameters alone: who acts and what would be recorded.
+/// It reads no project and writes nothing, so a refusal here is a refusal before any write.
+///
+/// Under a bound window the enclosing goal is the window's to supply. A `parent` link that
+/// names exactly that goal says nothing new and is folded into the one link the window adds;
+/// a `parent` link that names anything else is refused.
+fn create_draft(
+    host: &Host, p: &Value, enclosing: Option<&str>,
+) -> std::result::Result<(Actor, CreateDraft), DraftRefusal> {
+    const ID: &str = CREATE;
     only(
         p,
         ID,
@@ -600,9 +620,10 @@ pub(super) fn create_in_scope(
     let extra = create_typed(p, &kind, &actor, ID)?;
     let mut links = parse_links_for(p, ID)?;
     if let Some(enclosing) = enclosing.filter(|_| matches!(kind.as_str(), "ticket" | "goal")) {
-        if links.iter().any(|link| link.rel == "parent") {
-            return Err(bad(ID, "the bound window supplies the enclosing goal"));
+        if links.iter().any(|link| link.rel == "parent" && link.id != enclosing) {
+            return Err(DraftRefusal::ForeignParent);
         }
+        links.retain(|link| link.rel != "parent");
         links.push(Link { rel: "parent".into(), id: enclosing.to_owned(), extra: Map::new() });
     }
     let draft = CreateDraft {
@@ -615,6 +636,33 @@ pub(super) fn create_in_scope(
         links,
         extra,
     };
+    Ok((actor, draft))
+}
+
+/// Whether a bound window's create would be refused for its own parameters, before the project
+/// is opened and before any write could start. `None` when the parameters are usable, and also
+/// when the refusal would not be about them (no signed-in actor): that stays with the command.
+pub(super) fn window_create_refusal(host: &Host, p: &Value, enclosing: &str) -> Option<super::WindowCreateRefusal> {
+    work_items::actor::actor(host).ok()?;
+    match create_draft(host, p, Some(enclosing)) {
+        Ok(_) => None,
+        Err(DraftRefusal::ForeignParent) => Some(super::WindowCreateRefusal::ParentNotBoundGoal),
+        Err(DraftRefusal::Invalid(_)) => Some(super::WindowCreateRefusal::Invalid),
+    }
+}
+
+pub(super) fn create_in_scope(
+    s: &Session, host: &Host, p: &Value, enclosing: Option<&str>, destination: Option<&str>,
+) -> Result<Value> {
+    const ID: &str = CREATE;
+    let root = root(s, host, p, ID)?;
+    let (actor, draft) = create_draft(host, p, enclosing).map_err(|refusal| match refusal {
+        DraftRefusal::ForeignParent => bad(
+            ID,
+            "the bound window supplies the enclosing goal; a `parent` link may name only that goal",
+        ),
+        DraftRefusal::Invalid(error) => error,
+    })?;
     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
     #[cfg(any(test, feature = "test-support"))]
     work_items::store::test_hooks::before_create();

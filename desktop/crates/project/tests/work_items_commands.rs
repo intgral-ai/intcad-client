@@ -8249,3 +8249,82 @@ fn task_mutations_refuse_a_checked_out_task_branch() {
     assert!(Git::open(&linked).unwrap().status().unwrap().is_empty());
     git.text(&["worktree", "remove", "--force", linked.to_str().unwrap()]).unwrap();
 }
+
+/// A window create and the links its recorded item carries.
+fn window_create(
+    session: &Session, host: &Host, goal: &str, body: serde_json::Value,
+) -> Result<Vec<(String, String)>, solidcraft_engine::EngineError> {
+    let admission: intcad_project::work_items::action::WriteAdmission = std::sync::Arc::new(|| true);
+    let created = command::execute_window_create(session, host, &body, goal, None, &admission)?;
+    Ok(created["item"]["links"]
+        .as_array()
+        .expect("a created item lists its links")
+        .iter()
+        .map(|link| (link["rel"].as_str().unwrap().to_owned(), link["id"].as_str().unwrap().to_owned()))
+        .collect())
+}
+
+#[test]
+fn a_window_create_accepts_a_parent_link_that_names_its_own_goal() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let agent = agent_host("alice", "claude");
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let goal = command::execute(
+        &mut session, &human, "work_item.create", &json!({"kind": "goal", "title": "Bracket goal"}),
+    )
+    .unwrap()
+    .unwrap()["item"]["id"].as_str().unwrap().to_string();
+    let parent = vec![("parent".to_string(), goal.clone())];
+
+    // The window supplies the goal: a create that names no parent is recorded under it.
+    let plain = window_create(&session, &agent, &goal, json!({"kind": "ticket", "title": "Plain"})).unwrap();
+    assert_eq!(plain, parent);
+
+    // Naming that same goal says nothing new. It is accepted and recorded exactly once.
+    let before = git.text(&["show-ref"]).unwrap().lines().count();
+    let named = window_create(&session, &agent, &goal, json!({"kind": "ticket", "title": "Named",
+        "links": [{"rel": "parent", "id": goal}]}))
+    .unwrap();
+    assert_eq!(named, plain, "the redundant parent link changed what was recorded");
+    assert_eq!(git.text(&["show-ref"]).unwrap().lines().count(), before + 1, "one ticket was recorded");
+
+    // Said twice, it is still one parent; other links keep their place before it.
+    let twice = window_create(&session, &agent, &goal, json!({"kind": "ticket", "title": "Twice",
+        "links": [{"rel": "parent", "id": goal}, {"rel": "requires", "id": "elsewhere"}, {"rel": "parent", "id": goal}]}))
+    .unwrap();
+    let with_other = window_create(&session, &agent, &goal, json!({"kind": "ticket", "title": "Other",
+        "links": [{"rel": "requires", "id": "elsewhere"}]}))
+    .unwrap();
+    assert_eq!(twice, with_other);
+    assert_eq!(twice.iter().filter(|(rel, _)| rel == "parent").collect::<Vec<_>>(), [&parent[0]]);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn a_window_create_refuses_a_parent_link_that_names_anything_else() {
+    let (path, mut session) = project();
+    let human = signed_in("alice");
+    let agent = agent_host("alice", "claude");
+    let git = intcad_project::work_items::Git::open(&path).unwrap();
+    let mut goal = |title: &str| {
+        command::execute(&mut session, &human, "work_item.create", &json!({"kind": "goal", "title": title}))
+            .unwrap()
+            .unwrap()["item"]["id"].as_str().unwrap().to_string()
+    };
+    let (bound, other) = (goal("Bracket goal"), goal("Another goal"));
+    let before = git.text(&["show-ref"]).unwrap();
+    for links in [
+        json!([{"rel": "parent", "id": other}]),
+        // Naming the window's goal as well does not make another parent acceptable.
+        json!([{"rel": "parent", "id": bound}, {"rel": "parent", "id": other}]),
+        json!([{"rel": "parent", "id": "no-such-item"}]),
+    ] {
+        let refused = window_create(&session, &agent, &bound,
+            json!({"kind": "ticket", "title": "Elsewhere", "links": links.clone()}))
+        .expect_err("a parent the window did not supply is refused");
+        assert!(matches!(refused, solidcraft_engine::EngineError::BadParams { .. }), "{links}: {refused}");
+        assert_eq!(git.text(&["show-ref"]).unwrap(), before, "{links}: a refused create moved a ref");
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}

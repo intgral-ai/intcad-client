@@ -460,8 +460,10 @@ pub fn test_page_generation(app: &SolveApp) -> String {
 }
 
 /// Everything a Work Items write admission depends on: the window's page activation, the bound
-/// goal page's generation, the signed-in account epoch, and the bound conversation. Any change
-/// mints a new admission id, so a write admitted under the old one is revoked.
+/// goal page's loaded instance, the signed-in account epoch, and the bound conversation. Any
+/// change mints a new admission id, so a write admitted under the old one is revoked. The
+/// instance is not the page's review generation: the person opening or closing an item in the
+/// same loaded page retires what the page showed, not the admission (`goal::viewed`).
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReadinessKey {
@@ -490,7 +492,7 @@ pub(crate) fn readiness_key(app: &SolveApp) -> Option<ReadinessKey> {
         return None;
     }
     let binding = app.work_items_session.active_binding()?;
-    let goal_page: u64 = app.tickets.work_items_goal.page()?.parse().ok()?;
+    let goal_page = app.tickets.work_items_goal.instance()?;
     if !app.tickets.work_items_inbox.goal_controls_ready(binding.goal(), binding.session()) {
         return None;
     }
@@ -663,8 +665,27 @@ pub fn take_page_reload(app: &mut SolveApp) -> bool {
 /// Show the Tickets page from anywhere (rail or a chat request) through the same reactivation.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn show_page(app: &mut SolveApp) {
+    // Tickets is already the rail's open panel and its page is loaded and ready in this
+    // generation: what the caller selects is shown inside that page. Reactivation is for Tickets
+    // coming back from not being shown; reloading a page that is showing would only discard it,
+    // and with it the admission a running Assistant turn holds on it.
+    if page_showing(app) {
+        return;
+    }
     app.preferences.right_rail_open = crate::right_rail::Item::Tickets.id().to_owned();
     page_reopened(app);
+}
+
+/// Whether the Tickets page is the one the rail shows now: the rail is drawn with Tickets as its
+/// open panel, the page was opened and not closed since, and it answered `ready` for the
+/// current generation (a reload, a reopen and a close all clear that until the next handshake).
+#[cfg(not(target_arch = "wasm32"))]
+fn page_showing(app: &SolveApp) -> bool {
+    crate::right_rail::shown(app)
+        && crate::right_rail::open(app) == Some(crate::right_rail::Item::Tickets)
+        && app.tickets.page_open
+        && !app.tickets.page_reload_requested
+        && app.tickets.work_items_goal.instance().is_some()
 }
 
 /// The id a write admission is pinned to: non-zero only while the window can admit.
@@ -3702,6 +3723,133 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
     }
 }
 
+/// What a `ticket_work_items_*` message from the Tickets page does to the window, as far as the
+/// Assistant's running turn is concerned.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanelEffect {
+    /// The person only looks: the handler writes nothing to the project, confirms or approves
+    /// nothing, prepares no review a confirmation could be bound to, and changes no account,
+    /// project or design. The loaded page stays the one a turn was admitted on (`goal::viewed`).
+    View,
+    /// Anything else, and anything not proven to be a view. Where the shared dispatch revokes
+    /// the page's reviews for such a message, it replaces the admission too (`goal::invalidate`).
+    Change,
+}
+
+/// Every `ticket_work_items_*` message the page can post, each classified once. A name that is
+/// not here is a [`PanelEffect::Change`]: a new message can never be treated as a view by
+/// omission, and the host test `every_tickets_panel_message_is_classified` fails until it is
+/// listed.
+///
+/// A row says what the message is, not what state the window is in. Opening a request is a
+/// change because it shows Tickets, which reactivates the page when Tickets was not showing;
+/// when it already is, `show_page` leaves the loaded page alone and nothing is replaced.
+#[cfg(not(target_arch = "wasm32"))]
+const WORK_ITEMS_MESSAGES: &[(&str, PanelEffect)] = {
+    use PanelEffect::{Change, View};
+    &[
+        ("ticket_work_items_accept_decline", Change),
+        ("ticket_work_items_accept_deliver", Change),
+        ("ticket_work_items_accept_later", Change),
+        ("ticket_work_items_close", View),
+        ("ticket_work_items_comment", Change),
+        ("ticket_work_items_compare", Change),
+        ("ticket_work_items_compare_cancel", Change),
+        ("ticket_work_items_compare_choose", Change),
+        ("ticket_work_items_compare_prepare", Change),
+        ("ticket_work_items_compare_preview", View),
+        ("ticket_work_items_compare_publish", Change),
+        ("ticket_work_items_continue_goal", Change),
+        ("ticket_work_items_contribution_open", Change),
+        ("ticket_work_items_contribution_plan", Change),
+        ("ticket_work_items_contribution_start", Change),
+        ("ticket_work_items_create", Change),
+        ("ticket_work_items_create_project", Change),
+        ("ticket_work_items_decision_choose", Change),
+        ("ticket_work_items_decision_close", View),
+        ("ticket_work_items_delegate_goal", Change),
+        ("ticket_work_items_delegate_goal_check", Change),
+        ("ticket_work_items_delivery_change_close", View),
+        ("ticket_work_items_delivery_change_confirm", Change),
+        ("ticket_work_items_delivery_change_preview", Change),
+        ("ticket_work_items_delivery_confirm", Change),
+        ("ticket_work_items_delivery_open", Change),
+        ("ticket_work_items_edit", Change),
+        ("ticket_work_items_goal_acceptance_camera", View),
+        ("ticket_work_items_goal_accept_review", Change),
+        ("ticket_work_items_goal_close", View),
+        ("ticket_work_items_goal_confirm", Change),
+        ("ticket_work_items_goal_history", View),
+        ("ticket_work_items_goal_review", Change),
+        ("ticket_work_items_history_close", View),
+        ("ticket_work_items_history_read", View),
+        ("ticket_work_items_history_targets", View),
+        ("ticket_work_items_identity", Change),
+        ("ticket_work_items_lock_recover", Change),
+        ("ticket_work_items_notice_dismiss", View),
+        ("ticket_work_items_open", View),
+        ("ticket_work_items_preview_close", View),
+        ("ticket_work_items_preview_open", View),
+        ("ticket_work_items_preview_orbit", View),
+        ("ticket_work_items_preview_pan", View),
+        ("ticket_work_items_preview_reset", View),
+        ("ticket_work_items_preview_zoom", View),
+        ("ticket_work_items_read_retry", View),
+        ("ticket_work_items_record_inspect", Change),
+        ("ticket_work_items_record_now", Change),
+        ("ticket_work_items_record_retry", Change),
+        ("ticket_work_items_recovery_discard", Change),
+        ("ticket_work_items_recovery_force", Change),
+        ("ticket_work_items_recovery_keep", Change),
+        ("ticket_work_items_recovery_restore", Change),
+        ("ticket_work_items_recovery_run", Change),
+        ("ticket_work_items_refresh", View),
+        ("ticket_work_items_request_open", Change),
+        ("ticket_work_items_request_respond", Change),
+        ("ticket_work_items_requirement_add", Change),
+        ("ticket_work_items_requirement_write", Change),
+        ("ticket_work_items_result_close", View),
+        ("ticket_work_items_result_model", View),
+        ("ticket_work_items_result_open", View),
+        ("ticket_work_items_resume_goal", Change),
+        ("ticket_work_items_return_to_main", Change),
+        ("ticket_work_items_review_open", View),
+        ("ticket_work_items_set_destination", Change),
+        ("ticket_work_items_setup", Change),
+        ("ticket_work_items_sign_in", View),
+        ("ticket_work_items_snapshot_camera", View),
+        ("ticket_work_items_snapshot_close", View),
+        ("ticket_work_items_snapshot_model", View),
+        ("ticket_work_items_snapshot_open", View),
+        ("ticket_work_items_third_cancel", Change),
+        ("ticket_work_items_third_import", Change),
+        ("ticket_work_items_third_open", Change),
+    ]
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+fn work_items_message_effect(kind: &str) -> PanelEffect {
+    WORK_ITEMS_MESSAGES.iter().find(|(name, _)| *name == kind).map_or(PanelEffect::Change, |(_, effect)| *effect)
+}
+
+/// Host tests: every classified message, whether it is a view, and whether the page's request
+/// boundary admits it signed out as a read (`None`: the boundary does not know the name).
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_work_items_messages() -> Vec<(&'static str, bool, Option<bool>)> {
+    WORK_ITEMS_MESSAGES.iter().map(|(name, effect)| {
+        (*name, *effect == PanelEffect::View, page_message_access(name).map(|access| access == PageMessageAccess::Read))
+    }).collect()
+}
+
+/// Host tests: how a message name is treated, listed or not.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_work_items_message_is_view(kind: &str) -> bool {
+    work_items_message_effect(kind) == PanelEffect::View
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn page_sign_in_refusal(app: &mut SolveApp) -> String {
     app.tickets.error = None;
@@ -3913,10 +4061,16 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     }
     // Old controls have their own receipts. Do not swallow a queued write;
     // revoke review authority before handling it instead.
+    // Refresh keeps a displayed review; `goal::after_refresh` decides what it revokes.
     if kind.starts_with("ticket_work_items_") && kind != "ticket_work_items_refresh"
         && action.get("context").and_then(serde_json::Value::as_str) == Some(app.tickets.work_items.context().as_str())
     {
-        goal::invalidate(&mut app.tickets);
+        match work_items_message_effect(kind) {
+            // The person only looks. The reviews go as they always did; the loaded page stays
+            // the one the Assistant's turn was admitted on.
+            PanelEffect::View => goal::viewed(&mut app.tickets),
+            PanelEffect::Change => goal::invalidate(&mut app.tickets),
+        }
     }
     app.tickets.error = None;
     app.tickets.refusal = None;

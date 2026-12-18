@@ -9,6 +9,13 @@ use crate::{SolveApp, account::RecordWriter, work_items_session::{self, WindowCo
 
 const RECHECK: Duration = Duration::from_secs(2);
 const INCOMPLETE_RECHECK: Duration = Duration::from_secs(10);
+/// How many scans in a row may be overtaken by a write and simply be made again. A write the
+/// Assistant makes can land during a routine scan; its usual burst is four writes close
+/// together (save, integrate, publish, integrate), each of which can overtake one scan. A
+/// fifth overtaken scan in a row means the records are not holding still, and the read is
+/// reported incomplete like any other read that could not finish. Scans made again start at
+/// once and each takes a fraction of a second, so that point is reached in about a second.
+const OVERTAKEN_RETRIES: u32 = 4;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -275,7 +282,13 @@ pub(super) struct State {
     continuation_stalled: bool,
     refs: Option<Refs>,
     next: Option<Instant>,
-    reading: Option<(u64, mpsc::Receiver<Result<Option<Projection>, StoreError>>)>,
+    reading: Option<(u64, mpsc::Receiver<Result<Scan, StoreError>>)>,
+    /// Scans in a row that ended as [`Scan::Overtaken`]; any other scan result clears it.
+    overtaken: u32,
+    #[cfg(feature = "test-support")]
+    overtaken_total: u32,
+    #[cfg(feature = "test-support")]
+    hold_next_read: Option<ReadHold>,
     writing: Option<(Scope, super::WorkItemsRootKey, mpsc::Receiver<ResponseOutcome>)>,
     decision: Option<super::decision::Review>,
     retired_decision_read: Option<super::decision::ReviewRead>,
@@ -368,6 +381,52 @@ pub fn test_response_in_flight(app: &mut SolveApp) {
     app.tickets.work_items_inbox.snapshot.loaded = false;
 }
 
+/// Host tests: the worker's side of a read held before its final probe (reached, release).
+#[cfg(feature = "test-support")]
+type ReadHold = (mpsc::Sender<()>, mpsc::Receiver<()>);
+
+/// Feed the owner a scan that was overtaken: the records changed while it was being read.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_overtaken_inbox_read(app: &mut SolveApp, ctx: &egui::Context) {
+    // The scope is settled first, as `poll` settles it, so the result is for this generation.
+    observe(app);
+    let state = &mut app.tickets.work_items_inbox;
+    let (send, read) = mpsc::channel();
+    send.send(Ok(Scan::Overtaken)).unwrap();
+    state.reading = Some((state.snapshot.generation, read));
+    poll(app, ctx);
+}
+
+/// Host tests: how many scans this window has seen overtaken.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_overtaken_inbox_reads(app: &SolveApp) -> u32 {
+    app.tickets.work_items_inbox.overtaken_total
+}
+
+/// Host tests: whether a scan is in flight right now.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_inbox_read_in_flight(app: &SolveApp) -> bool {
+    app.tickets.work_items_inbox.reading.is_some()
+}
+
+/// Host tests: start a full scan on the next poll and hold its worker after it has read the
+/// records and before its final probe. `reached` fires when it is held; sending on the returned
+/// sender lets it finish.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_hold_next_inbox_read(app: &mut SolveApp) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (reached, reached_rx) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel();
+    let state = &mut app.tickets.work_items_inbox;
+    state.hold_next_read = Some((reached, release_rx));
+    state.refs = None;
+    state.next = None;
+    (reached_rx, release)
+}
+
 /// Feed the owner the error returned by a timed-out final ref probe.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
@@ -377,6 +436,18 @@ pub fn test_final_probe_timeout(app: &mut SolveApp, ctx: &egui::Context) {
     send.send(Err(StoreError::Git(GitError::ReadLimited))).unwrap();
     state.reading = Some((state.snapshot.generation, read));
     poll(app, ctx);
+}
+
+/// How one inbox scan ended.
+enum Scan {
+    /// The records are the ones the last scan read.
+    Unchanged,
+    /// A complete reading of the records as they were throughout the scan.
+    Read(Box<Projection>),
+    /// The records changed while they were being read (a write landed during the scan), so
+    /// what was read describes no single state of the project. Nothing is wrong with the
+    /// project and nothing could not be read: the scan only has to be made again.
+    Overtaken,
 }
 
 struct Projection {
@@ -635,9 +706,14 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             ctx.request_repaint_after(Duration::from_millis(50));
             return;
         }
+        let mut again = false;
         if *requested == state.snapshot.generation {
+            if !matches!(result, Ok(Ok(Scan::Overtaken))) {
+                state.overtaken = 0;
+            }
             match result {
-                Ok(Ok(Some(mut data))) => {
+                Ok(Ok(Scan::Read(data))) => {
+                    let mut data = *data;
                     state.snapshot.generation = generation();
                     if data.incomplete {
                         for previous in &state.snapshot.goals {
@@ -665,12 +741,36 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                     }
                     state.refs = (!data.incomplete).then_some(data.refs);
                 }
-                Ok(Ok(None)) => {}
+                Ok(Ok(Scan::Unchanged)) => {}
+                Ok(Ok(Scan::Overtaken)) => {
+                    state.overtaken += 1;
+                    #[cfg(feature = "test-support")]
+                    { state.overtaken_total += 1; }
+                    // A write landed while this scan was reading. That is no failure to read:
+                    // the last complete reading stays exactly as it is, as it does between any
+                    // write and the next scan, and the scan is made again at once. Every write
+                    // checks the records themselves, never this reading. With no complete
+                    // reading to keep, or when scan after scan is overtaken, it is an incomplete
+                    // read as before.
+                    let complete = state.snapshot.loaded && state.snapshot.read_notice.is_none();
+                    if complete && state.overtaken <= OVERTAKEN_RETRIES {
+                        again = true;
+                    } else {
+                        state.overtaken = 0;
+                        read_failed(state, false);
+                    }
+                }
                 result => read_failed(state, matches!(result, Ok(Err(StoreError::Git(GitError::ReadLimited))))),
             }
         }
         state.reading = None;
-        let delay = if state.snapshot.read_notice.is_some() { INCOMPLETE_RECHECK } else { RECHECK };
+        let delay = if again {
+            Duration::ZERO
+        } else if state.snapshot.read_notice.is_some() {
+            INCOMPLETE_RECHECK
+        } else {
+            RECHECK
+        };
         state.next = Some(Instant::now() + delay);
     }
     let Some(scope) = state.scope.clone().filter(|scope| scope.live.copy().is_some()) else { return };
@@ -680,13 +780,17 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         let known = state.refs.clone();
         #[cfg(feature = "test-support")]
         let fail_next_read_arg = state.fail_next_read_arg.take();
+        #[cfg(feature = "test-support")]
+        let hold = state.hold_next_read.take();
+        #[cfg(not(feature = "test-support"))]
+        let hold = ();
         state.next = Some(now + RECHECK);
         if std::thread::Builder::new().name("work-items-inbox".into()).spawn(move || {
             #[cfg(feature = "test-support")]
             if let Some(argument) = fail_next_read_arg {
                 intcad_project::work_items::git::set_test_fail_command_after(&argument, 0);
             }
-            let _ = send.send(load(&scope, known.as_ref()));
+            let _ = send.send(load(&scope, known.as_ref(), hold));
         }).is_ok() {
             state.reading = Some((state.snapshot.generation, read));
         } else {
@@ -702,7 +806,12 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     ctx.request_repaint_after(delay);
 }
 
-fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, StoreError> {
+#[cfg(feature = "test-support")]
+type LoadHold = Option<ReadHold>;
+#[cfg(not(feature = "test-support"))]
+type LoadHold = ();
+
+fn load(scope: &Scope, known: Option<&Refs>, hold: LoadHold) -> Result<Scan, StoreError> {
     #[cfg(feature = "test-support")]
     intcad_project::work_items::git::reset_test_spawn_count();
     let copy = scope.live.copy().expect("inbox read has a copy");
@@ -711,7 +820,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
     let patterns = ["refs/heads", "refs/intcad/candidates"];
     let refs = git.refs(&patterns)?;
     if known == Some(&refs) {
-        return Ok(None);
+        return Ok(Scan::Unchanged);
     }
     let (tasks, inventory_limited) = gate::inbox_tasks(git, &refs).map_err(check_error)?;
     let (branches, destinations_limited) = match git.direct_history_branches("refs/heads") {
@@ -945,16 +1054,23 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
             DesignChoice { path, name }
         }).collect()
     } else { Vec::new() };
+    #[cfg(feature = "test-support")]
+    if let Some((reached, release)) = hold {
+        let _ = reached.send(());
+        let _ = release.recv();
+    }
+    #[cfg(not(feature = "test-support"))]
+    let () = hold;
     match git.final_probe().refs(&patterns) {
         Ok(current) if current == refs => {}
-        Ok(_) => return Err(StoreError::Refused("the inbox records changed while being read".into())),
+        Ok(_) => return Ok(Scan::Overtaken),
         Err(error) => return Err(error.into()),
     }
-    Ok(Some(Projection {
+    Ok(Scan::Read(Box::new(Projection {
         refs, goals, requests, designs, unknown, incomplete: incomplete || limited, limited,
         #[cfg(feature = "test-support")]
         spawn_count: intcad_project::work_items::git::test_spawn_count(),
-    }))
+    })))
 }
 
 fn check_error(error: CheckError) -> StoreError {

@@ -1872,6 +1872,9 @@ fn a_window_write_completed_after_an_account_switch_is_not_reported_to_the_new_a
     let (billing, scope) = SaveBridgeAccount::install(&mut host);
     let (entered_tx, entered) = std::sync::mpsc::channel();
     let (release, wait) = std::sync::mpsc::channel();
+    // The hook below is taken by the next window worker of any test in this process. Tests that
+    // run many such workers wait here, so this test's own worker is the one that takes it.
+    let armed = hold_window_write_hook();
     ui::work_items_session::test_after_window_write(move || {
         let _ = entered_tx.send(());
         let _ = wait.recv();
@@ -1892,6 +1895,7 @@ fn a_window_write_completed_after_an_account_switch_is_not_reported_to_the_new_a
         assert!(Instant::now() < deadline, "the window write never reached the account switch");
         std::thread::sleep(Duration::from_millis(2));
     }
+    drop(armed);
     assert!(
         WorkItems::open(&host.root).unwrap().events(&goal).unwrap().iter()
             .any(|event| event.text.as_deref() == Some("Recorded by A")),
@@ -5005,6 +5009,15 @@ fn a_bridge_without_provenance_lists_no_work_items_tools() {
         "a lane with no host provenance gets no Work Items tools: {listed}");
 }
 
+/// Held while a test's process-wide "after window write" hook is armed and not yet taken, and by
+/// tests that start many window workers while they start one, so those workers cannot take a
+/// hook that another test armed for its own worker.
+static WINDOW_WRITE_HOOK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(super) fn hold_window_write_hook() -> std::sync::MutexGuard<'static, ()> {
+    WINDOW_WRITE_HOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub(super) fn settle_bridge_tool(
     app: &mut SolveApp, ctx: &egui::Context, reply: std::sync::mpsc::Receiver<Value>, approval: Option<bool>,
 ) -> Value {
@@ -5044,6 +5057,78 @@ fn window_work_refuses_malformed_tool_arguments_before_billing() {
     assert_eq!(reply["result"]["structuredContent"]["errorDetails"]["code"], "INVALID_REQUEST", "{reply}");
     assert!(billing.begun.lock().unwrap().is_empty());
     assert_eq!(host.git_text(&["show-ref"]), before);
+}
+
+/// One Assistant `work_item.create` through the in-app bridge, approved by the person.
+fn bridge_create(host: &mut Host, scope: &intcad_entitlement::AuthenticatedHostScope, arguments: Value) -> Value {
+    let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create","arguments":arguments}
+    }));
+    settle_matrix_tool(host, reply, Some(true))
+}
+
+#[test]
+fn window_work_create_accepts_a_parent_link_to_the_bound_goal() {
+    use intcad_entitlement::BillingResult;
+    let mut host = Host::new("create-own-parent");
+    let goal = inbox_goal(&host, "Bound goal");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (billing, scope) = SaveBridgeAccount::install(&mut host);
+    let refs = |host: &Host| host.git_text(&["show-ref"]).lines().count();
+    let before = refs(&host);
+
+    let plain = bridge_create(&mut host, &scope, json!({"kind":"ticket","title":"No link"}));
+    let named = bridge_create(&mut host, &scope, json!({"kind":"ticket","title":"Names its goal",
+        "links":[{"rel":"parent","id":goal}]}));
+    for reply in [&plain, &named] {
+        let result = &reply["result"]["structuredContent"];
+        assert_eq!(result["ok"], true, "{reply}");
+        assert_eq!(result["item"]["links"], json!([{"rel":"parent","id":goal}]),
+            "the ticket has exactly the one parent the window supplies: {reply}");
+    }
+    assert_eq!(refs(&host), before + 2, "each create recorded one ticket");
+    let named_id = named["result"]["structuredContent"]["item"]["id"].as_str().unwrap();
+    let recorded = WorkItems::open(&host.root).unwrap().load(named_id).unwrap().item.unwrap();
+    assert_eq!(recorded.links.iter().map(|link| (link.rel.as_str(), link.id.as_str())).collect::<Vec<_>>(),
+        [("parent", goal.as_str())]);
+    assert_eq!(*billing.finalized.lock().unwrap(), [BillingResult::Succeeded; 2]);
+}
+
+#[test]
+fn window_work_create_the_project_cannot_use_is_an_invalid_request_that_was_not_performed() {
+    let mut host = Host::new("create-invalid");
+    let goal = inbox_goal(&host, "Bound goal");
+    let other = inbox_goal(&host, "Another goal");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (billing, scope) = SaveBridgeAccount::install(&mut host);
+    let before = host.git_text(&["show-ref"]);
+    let unverified = "The result could not be verified. Check Part Tickets before trying again.";
+    for (arguments, words) in [
+        // The window supplies the goal; the Assistant cannot file its work under another one.
+        (json!({"kind":"ticket","title":"Elsewhere","links":[{"rel":"parent","id":other}]}),
+            "New work items here always go under the goal you are working on. Leave out the link that names a goal and try again."),
+        (json!({"kind":"ticket","title":"Both","links":[{"rel":"parent","id":goal},{"rel":"parent","id":other}]}),
+            "New work items here always go under the goal you are working on. Leave out the link that names a goal and try again."),
+        // A member that belongs to another kind is rejected before the project is opened too.
+        (json!({"kind":"ticket","title":"Wrong member","decision":{"alternatives":[]}}),
+            "This action could not use the information it was given."),
+        (json!({"kind":"ticket","title":"Half a link","links":[{"rel":"parent"}]}),
+            "This action could not use the information it was given."),
+    ] {
+        let reply = bridge_create(&mut host, &scope, arguments.clone());
+        let refusal = &reply["result"]["structuredContent"];
+        assert_eq!(reply["result"]["isError"], true, "{arguments}: {reply}");
+        assert_eq!(refusal["errorDetails"]["code"], "INVALID_REQUEST", "{arguments}: {reply}");
+        assert_ne!(refusal["error"], unverified, "{arguments}: nothing was attempted, so nothing is unverified");
+        assert_eq!(refusal["error"], words, "{arguments}: {reply}");
+        assert_eq!(refusal["errorDetails"]["message"], words, "{arguments}: {reply}");
+        assert_eq!(host.git_text(&["show-ref"]), before, "{arguments}: the refused create wrote nothing");
+        // Not performed: no operation was opened, so none is left unsettled or charged.
+        assert!(billing.begun.lock().unwrap().is_empty(), "{arguments}: an operation was billed");
+        assert!(billing.finalized.lock().unwrap().is_empty(), "{arguments}: an operation was settled");
+    }
 }
 
 #[test]

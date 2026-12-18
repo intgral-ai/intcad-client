@@ -82,6 +82,10 @@ pub(super) struct State {
     #[cfg(feature = "test-support")]
     pub(super) test_after_writer_check: Option<Box<dyn FnOnce() + Send>>,
     epoch: u64,
+    /// The loaded page this window's Work Items admission belongs to. It turns over with
+    /// `epoch` whenever the page, the account or what the window shows is replaced, but not
+    /// when the person only opens or closes an item in the same loaded page ([`viewed`]).
+    instance: u64,
     ready: bool,
     visible: bool,
     live: Option<Live>,
@@ -137,6 +141,23 @@ pub(super) struct Uncertain {
 impl State {
     pub(super) fn page(&self) -> Option<String> {
         self.ready.then(|| self.epoch.to_string())
+    }
+
+    /// The loaded page instance an admission is earned under, while its controls are ready.
+    pub(super) fn instance(&self) -> Option<u64> {
+        self.ready.then_some(self.instance)
+    }
+
+    /// Retire every review, reply and accepted request of the page generation shown so far.
+    fn retire_generation(&mut self) {
+        self.epoch = self.epoch.checked_add(1).expect("Tickets page generations exhausted");
+        self.accepted.clear();
+    }
+
+    /// The same, and the loaded page itself is no longer the one an admission was earned under.
+    fn retire_instance(&mut self) {
+        self.retire_generation();
+        self.instance = self.instance.checked_add(1).expect("Tickets page instances exhausted");
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -345,7 +366,27 @@ pub(super) fn invalidate(state: &mut super::State) {
     invalidate_from_design(state, None);
 }
 
+/// The person opened or closed an item in the loaded page. Every review and confirmation the
+/// page showed is revoked exactly as [`invalidate`] revokes it, and its page generation is
+/// retired, so nothing the person was shown before can be confirmed afterwards. The loaded page,
+/// the account and the project are the ones they were, so the page instance stays: looking
+/// around the panel does not end a running turn's Work Items admission.
+pub(super) fn viewed(state: &mut super::State) {
+    revoke_reviews(state, None);
+    state.work_items_goal.retire_generation();
+}
+
+fn hidden(state: &mut super::State, current: Option<&str>) {
+    revoke_reviews(state, current);
+    state.work_items_goal.retire_generation();
+}
+
 fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
+    revoke_reviews(state, current);
+    state.work_items_goal.retire_instance();
+}
+
+fn revoke_reviews(state: &mut super::State, current: Option<&str>) {
     let goal = &mut state.work_items_goal;
     // The page may go away between confirmation and admission. Revoke the
     // decision as before, but keep the result with the design that was shown.
@@ -359,8 +400,6 @@ fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
     }
     dismiss(state);
     snapshot::invalidate(state);
-    state.work_items_goal.epoch = state.work_items_goal.epoch.checked_add(1).expect("Tickets page generations exhausted");
-    state.work_items_goal.accepted.clear();
 }
 
 pub(crate) fn design_notice_message(app: &mut SolveApp) -> Option<&'static str> {
@@ -431,8 +470,7 @@ fn account_transition(state: &mut super::State) {
     // The page generation is kept only while a terminal Recorded outcome or an
     // open result inspection needs it; accepted IDs stay retired either way.
     if !keep_delivery && !state.work_items_snapshot.result_open() {
-        state.work_items_goal.epoch = state.work_items_goal.epoch.checked_add(1).expect("Tickets page generations exhausted");
-        state.work_items_goal.accepted.clear();
+        state.work_items_goal.retire_instance();
     }
 }
 
@@ -578,7 +616,16 @@ pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
 pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool) {
     let shown = visible(app) && !closing(app, ctx);
     if !shown && !finishing_confirmed_change_on_quit(app) && app.tickets.work_items_goal.reply.is_some() {
-        invalidate_from_design(&mut app.tickets, app.session.path.as_deref());
+        if closing(app, ctx) || app.tickets.web_host != Some(true) {
+            invalidate_from_design(&mut app.tickets, app.session.path.as_deref());
+        } else {
+            // The loaded page is only out of sight: covered by a dialog, or behind another rail
+            // panel. What it showed the person is withdrawn as before and cannot be confirmed
+            // afterwards, but the page instance is the same one, so a running turn keeps its
+            // admission. Closing the panel or showing Tickets again from another panel go
+            // through `tickets::page_closed` / `page_reopened`, which replace it themselves.
+            hidden(&mut app.tickets, app.session.path.as_deref());
+        }
     }
     if shown || app.tickets.work_items_goal.busy() || app.tickets.work_items_snapshot.busy() {
         observe(app);

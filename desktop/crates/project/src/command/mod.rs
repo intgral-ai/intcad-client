@@ -177,6 +177,22 @@ pub fn execute_window_create(
     })
 }
 
+/// Why the project cannot use the parameters of a bound window's create.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowCreateRefusal {
+    /// A `parent` link names something other than the goal the window is bound to.
+    ParentNotBoundGoal,
+    /// Any other parameter the create rejects before it opens the project.
+    Invalid,
+}
+
+/// Whether [`execute_window_create`] would refuse these parameters before it opens the project,
+/// so before any write could start. It reads and writes nothing. `None` does not promise the
+/// create succeeds: every check that needs the project still runs in the create itself.
+pub fn window_create_refusal(host: &Host, params: &Value, enclosing: &str) -> Option<WindowCreateRefusal> {
+    work_items::window_create_refusal(host, params, enclosing)
+}
+
 /// Keep the native assistant's edit restrictions out of the ordinary project command.
 pub fn execute_window_edit(
     session: &Session, host: &Host, params: &Value, admit: &crate::work_items::action::WriteAdmission,
