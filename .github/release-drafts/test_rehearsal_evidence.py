@@ -55,10 +55,47 @@ LANE_JOBS = {
             "Assemble the same-run DMG package inputs",
             "Produce and verify private DMG"),
 }
-SKIPPED_JOBS = ("Restore the private Linux sccache snapshot",
-                "Reuse verified payloads from a prior release run",
-                "Record the verified release payloads for reuse")
+SKIPPED_JOBS = (
+    "Restore the private Linux sccache snapshot",
+    "Restore the private Windows sccache snapshot",
+    "Restore the private macOS sccache snapshot",
+    "Save the private Linux sccache snapshot",
+    "Save the private Windows sccache snapshot",
+    "Save the private macOS sccache snapshot",
+    "Reuse verified payloads from a prior release run",
+    "Record the verified release payloads for reuse",
+)
+# Real timestamps from hosted run 50237895107's jobs API (msi lane). GitHub
+# reports skipped rows with real times, some one second inverted (started
+# after completed), e.g. "Verify the one Linux build payload".
+SKIPPED_TIMES = {
+    "Restore the private Linux sccache snapshot": (
+        "2026-12-18T06:11:32Z", "2026-12-18T06:11:32Z"),
+    "Restore the private Windows sccache snapshot": (
+        "2026-12-18T06:11:32Z", "2026-12-18T06:11:32Z"),
+    "Restore the private macOS sccache snapshot": (
+        "2026-12-18T06:11:32Z", "2026-12-18T06:11:32Z"),
+    "Verify the one Linux build payload": (
+        "2026-12-18T06:11:33Z", "2026-12-18T06:11:32Z"),
+    "Save the private Linux sccache snapshot": (
+        "2026-12-18T06:11:33Z", "2026-12-18T06:11:32Z"),
+    "build": ("2026-12-18T06:11:33Z", "2026-12-18T06:11:32Z"),
+    "Reuse verified payloads from a prior release run": (
+        "2026-12-18T06:11:45Z", "2026-12-18T06:11:45Z"),
+    "Save the private macOS sccache snapshot": (
+        "2026-12-18T06:11:45Z", "2026-12-18T06:11:45Z"),
+    "Produce and verify private Flatpak": (
+        "2026-12-18T06:11:46Z", "2026-12-18T06:11:45Z"),
+    "Save the private Windows sccache snapshot": (
+        "2026-12-18T07:41:43Z", "2026-12-18T07:41:42Z"),
+    "Record the verified release payloads for reuse": (
+        "2026-12-18T07:42:54Z", "2026-12-18T07:42:54Z"),
+    "Stage and verify the exact release files": (
+        "2026-12-18T07:47:15Z", "2026-12-18T07:47:14Z"),
+}
+SKIPPED_DEFAULT_TIME = ("2026-12-18T06:11:45Z", "2026-12-18T06:11:45Z")
 SUMMARY_JOB = "Collect the single-lane rehearsal evidence"
+DOWNSTREAM_JOB = "Require the caller's evidence before the run concludes"
 RUNTIME_SHA256 = "sha256:" + "6" * 64
 LIBSQL = "node_modules/@libsql/win32-x64-msvc/"
 AST_GREP = "node_modules/@ast-grep/napi-win32-x64-msvc/"
@@ -339,11 +376,11 @@ class EvidenceFixture(unittest.TestCase):
         rows = []
 
         def add(name, *, status="completed", conclusion="success",
-                minutes=None):
+                minutes=None, started_at=None, completed_at=None):
             row = {"id": 1000 + len(rows), "name": CALLER + name,
                    "run_id": RUN_ID, "run_attempt": 1,
                    "status": status, "conclusion": conclusion,
-                   "started_at": None, "completed_at": None}
+                   "started_at": started_at, "completed_at": completed_at}
             if minutes is not None:
                 row["started_at"] = "2026-12-16T10:00:00Z"
                 row["completed_at"] = f"2026-12-16T{10 + minutes // 60:02d}:{minutes % 60:02d}:00Z"
@@ -355,11 +392,28 @@ class EvidenceFixture(unittest.TestCase):
         for other, names in LANE_JOBS.items():
             if other != lane:
                 for name in names:
-                    add(name, conclusion="skipped")
+                    started, completed = SKIPPED_TIMES.get(
+                        name, SKIPPED_DEFAULT_TIME)
+                    add(name, conclusion="skipped",
+                        started_at=started, completed_at=completed)
         for name in SKIPPED_JOBS:
-            add(name, conclusion="skipped")
-        add(SUMMARY_JOB, status="in_progress", conclusion=None)
+            started, completed = SKIPPED_TIMES[name]
+            add(name, conclusion="skipped",
+                started_at=started, completed_at=completed)
+        # GitHub's own in-progress row has a start time and no completion.
+        add(SUMMARY_JOB, status="in_progress", conclusion=None,
+            started_at="2026-12-18T07:47:22Z", completed_at=None)
         return {"total_count": len(rows), "jobs": rows}
+
+    def add_job(self, jobs, name, *, status="completed", conclusion="success",
+                started_at=None, completed_at=None):
+        row = {"id": 1000 + len(jobs["jobs"]), "name": CALLER + name,
+               "run_id": RUN_ID, "run_attempt": 1,
+               "status": status, "conclusion": conclusion,
+               "started_at": started_at, "completed_at": completed_at}
+        jobs["jobs"].append(row)
+        jobs["total_count"] = len(jobs["jobs"])
+        return row
 
     def install_jobs(self, jobs):
         self.jobs = jobs
@@ -466,9 +520,60 @@ class EvidenceCollectionTests(EvidenceFixture):
                             and row["required"] is False for row in skipped))
         summary = timings[CALLER + SUMMARY_JOB]
         self.assertEqual((summary["status"], summary["durationSeconds"],
-                          summary["required"]), ("in_progress", None, False))
+                          summary["required"], summary["startedAt"],
+                          summary["completedAt"]),
+                         ("in_progress", None, False,
+                          "2026-12-18T07:47:22Z", None))
         output = self.github_output.read_text().strip().split("=", 1)[1]
         self.assertTrue(Path(output).is_file())
+
+    def test_skipped_rows_may_end_one_second_before_they_start(self):
+        result = self.collect("msi")
+        timings = {row["name"]: row for row in result["timings"]}
+        inverted = timings[CALLER + "Verify the one Linux build payload"]
+        self.assertEqual(
+            (inverted["status"], inverted["conclusion"],
+             inverted["startedAt"], inverted["completedAt"],
+             inverted["durationSeconds"], inverted["required"]),
+            ("completed", "skipped",
+             "2026-12-18T06:11:33Z", "2026-12-18T06:11:32Z", None, False))
+        equal = timings[
+            CALLER + "Restore the private Linux sccache snapshot"]
+        self.assertEqual(
+            (equal["startedAt"], equal["completedAt"],
+             equal["durationSeconds"]),
+            ("2026-12-18T06:11:32Z", "2026-12-18T06:11:32Z", None))
+
+    def test_allows_the_downstream_evidence_gate_job_without_counting_or_timing_it(self):
+        states = {
+            "queued": ("queued", None, None, None),
+            "in_progress": ("in_progress", None,
+                            "2026-12-18T07:47:37Z", None),
+            "completed": ("completed", "failure",
+                          "2026-12-18T07:47:37Z", "2026-12-18T07:47:40Z"),
+        }
+        for label, (status, conclusion, started, completed) in states.items():
+            with self.subTest(state=label):
+                jobs = self.lane_jobs("msi")
+                self.add_job(
+                    jobs, DOWNSTREAM_JOB, status=status,
+                    conclusion=conclusion, started_at=started,
+                    completed_at=completed)
+                self.install_jobs(jobs)
+                self.jobs_lane = "msi"
+                self.fresh_runner()
+                result = self.collect("msi")
+                self.assertEqual(
+                    result["requiredJobs"],
+                    list(rehearsal_evidence.required_jobs("msi")))
+                self.assertNotIn(
+                    CALLER + DOWNSTREAM_JOB, result["requiredJobs"])
+                timings = {row["name"]: row for row in result["timings"]}
+                gate = timings[CALLER + DOWNSTREAM_JOB]
+                self.assertEqual(
+                    (gate["status"], gate["conclusion"],
+                     gate["required"], gate["durationSeconds"]),
+                    (status, conclusion, False, None))
 
     def test_msi_evidence_collects_build_info_wix_and_dll_records(self):
         result = self.collect("msi")
@@ -782,6 +887,40 @@ class EvidenceRefusalTests(EvidenceFixture):
                                                 "job"):
                         self.collect(lane)
 
+    def test_refuses_a_required_job_with_inverted_times(self):
+        jobs = self.lane_jobs("msi")
+        row = next(row for row in jobs["jobs"]
+                   if row["name"] == CALLER + "Produce and verify private MSI")
+        row["started_at"] = "2026-12-18T07:47:15Z"
+        row["completed_at"] = "2026-12-18T07:47:14Z"
+        self.install_jobs(jobs)
+        self.jobs_lane = "msi"
+        with self.assertRaisesRegex(rehearsal_evidence.Refused,
+                                    "release job time is invalid"):
+            self.collect("msi")
+
+    def test_refuses_a_required_job_missing_a_time(self):
+        jobs = self.lane_jobs("msi")
+        row = next(row for row in jobs["jobs"]
+                   if row["name"] == CALLER + "Produce and verify private MSI")
+        row["completed_at"] = None
+        self.install_jobs(jobs)
+        self.jobs_lane = "msi"
+        with self.assertRaisesRegex(rehearsal_evidence.Refused,
+                                    "did not complete with success and both times"):
+            self.collect("msi")
+
+    def test_refuses_an_unknown_job_that_ran_instead_of_the_lane(self):
+        jobs = self.lane_jobs("msi")
+        self.add_job(
+            jobs, "Some other job", started_at="2026-12-18T07:40:00Z",
+            completed_at="2026-12-18T07:40:01Z")
+        self.install_jobs(jobs)
+        self.jobs_lane = "msi"
+        with self.assertRaisesRegex(rehearsal_evidence.Refused,
+                                    "outside the rehearsal lane"):
+            self.collect("msi")
+
     def test_cli_uses_fixed_error_categories_without_echoing_input(self):
         import contextlib
         stderr = io.StringIO()
@@ -790,9 +929,25 @@ class EvidenceRefusalTests(EvidenceFixture):
                 ["collect", "--token", TOKEN],
                 environ={"INTCAD_REHEARSAL_EVIDENCE_TOKEN": TOKEN})
         self.assertEqual(code, 1)
-        self.assertEqual(stderr.getvalue().strip(),
-                         rehearsal_evidence.REFUSED_MESSAGE)
+        self.assertEqual(
+            stderr.getvalue().strip(),
+            rehearsal_evidence.REFUSED_MESSAGE + " invalid command line")
         self.assertNotIn(TOKEN, stderr.getvalue())
+
+    def test_cli_prints_the_refusal_reason_after_the_fixed_message(self):
+        import contextlib
+        env = self.environment("linux")
+        env.pop(rehearsal_evidence.TOKEN_ENV)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), \
+                contextlib.redirect_stderr(stderr):
+            code = rehearsal_evidence.main(["collect"], environ=env)
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            stderr.getvalue().strip(),
+            rehearsal_evidence.REFUSED_MESSAGE
+            + " missing rehearsal evidence token")
+        self.assertEqual(stdout.getvalue(), "")
 
 
 if __name__ == "__main__":
