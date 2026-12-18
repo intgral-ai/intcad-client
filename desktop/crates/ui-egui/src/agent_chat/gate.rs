@@ -405,6 +405,13 @@ impl PathKey {
 /// `allow_paths`; those need no question. Only equivalent Windows absolute forms (`\\?\C:\…` and
 /// `C:\…`, `\\?\UNC\server\share` and `\\server\share`) are normalised; relative paths, other
 /// roots/namespaces, sibling names and any `..` never match.
+/// Host tests: the scratch rule of one platform (`windows`), wherever the test runs.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_is_scratch(params: &Value, _windows: bool) -> bool {
+    is_scratch(params)
+}
+
 fn is_scratch(params: &Value) -> bool {
     let Some(path) = params.get("path").and_then(Value::as_str) else { return false };
     let Some(path_key) = parse_path(path) else { return false };

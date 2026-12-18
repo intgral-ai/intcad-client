@@ -10401,6 +10401,8 @@ fn a_handoff_from_a_tickets_off_session_starts_a_fresh_session() {
 #[test]
 fn packaged_work_item_approval_titles_are_plain_in_english_and_chinese() {
     let mut usable = Goal::new();
+    // A title is a string the agent writes: only the built-in Assistant's tools read plainly.
+    ui::agent_chat::test_as_builtin_running(&mut usable.app);
     for (language, expected) in [("en", "Create this work item?"), ("zh", "创建这项工作事项？")] {
         usable.app.preferences.language = language.into();
         for title in ["intcad-app_work_item_create", "work_item.create"] {
@@ -12921,9 +12923,9 @@ fn the_packaged_lane_reaches_a_gate_pass_through_the_chain() {
 
 #[test]
 fn scratch_containment_keeps_roots_and_namespaces_distinct() {
-    use ui::agent_chat::gate::{request, Verdict};
-    let allowed = [
-        (r"/tmp/solidcraft-mcp-41-a3/shot.png", r"/tmp/solidcraft-mcp-41-a3"),
+    use ui::agent_chat::gate::{request, test_is_scratch, Verdict};
+    let unix = [(r"/tmp/solidcraft-mcp-41-a3/shot.png", r"/tmp/solidcraft-mcp-41-a3")];
+    let windows = [
         (r"\\?\C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3\shot.png", r"C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3"),
         (r"C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3\shot.png", r"\\?\C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3"),
         (r"\\?\c:\USERS\u\AppData\Local\Temp\solidcraft-mcp-41-a3\shot.png", r"C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3"),
@@ -12931,14 +12933,7 @@ fn scratch_containment_keeps_roots_and_namespaces_distinct() {
         (r"\\?\UNC\server\share\solidcraft-mcp-41-a3\shot.png", r"\\server\share\solidcraft-mcp-41-a3"),
         (r"\\server\share\solidcraft-mcp-41-a3\shot.png", r"\\?\UNC\server\share\solidcraft-mcp-41-a3"),
     ];
-    for (path, root) in allowed {
-        assert_eq!(
-            request("ui.screenshot", &json!({"path": path, "allow_paths": [root]}), 0),
-            Verdict::Run { change: false },
-            "{path} inside {root} is the server's scratch",
-        );
-    }
-    let asked = [
+    let never = [
         (r"tmp/solidcraft-mcp-41-a3/shot.png", r"/tmp/solidcraft-mcp-41-a3"),
         (r"/TMP/solidcraft-mcp-41-a3/shot.png", r"/tmp/solidcraft-mcp-41-a3"),
         (r"C:foo\shot.png", r"C:\foo"),
@@ -12953,8 +12948,35 @@ fn scratch_containment_keeps_roots_and_namespaces_distinct() {
         (r"/tmp/solidcraft-mcp-41-a3-evil/shot.png", r"/tmp/solidcraft-mcp-41-a3"),
         (r"/tmp/solidcraft-mcp-41-a3/../other/shot.png", r"/tmp/solidcraft-mcp-41-a3"),
     ];
-    for (path, root) in asked {
-        match request("ui.screenshot", &json!({"path": path, "allow_paths": [root]}), 0) {
+    let params = |path: &str, root: &str| json!({"path": path, "allow_paths": [root]});
+    // Each platform's rule, wherever the test runs: Windows forms are scratch only under the
+    // Windows rule, a native absolute path only under the native rule.
+    for (path, root) in windows {
+        assert!(test_is_scratch(&params(path, root), true), "Windows: {path} is inside {root}");
+        assert!(!test_is_scratch(&params(path, root), false), "elsewhere {path} is not an absolute path");
+    }
+    for (path, root) in unix {
+        assert!(!test_is_scratch(&params(path, root), true), "Windows: {path} has no drive or share");
+        #[cfg(unix)]
+        assert!(test_is_scratch(&params(path, root), false), "{path} is inside {root}");
+    }
+    for (path, root) in never {
+        for rule in [true, false] {
+            assert!(!test_is_scratch(&params(path, root), rule), "{path} is never inside {root} (Windows rule: {rule})");
+        }
+    }
+    // The gate applies the rule of the platform it runs on.
+    let here: &[(&str, &str)] = if cfg!(windows) { &windows } else { &unix };
+    for (path, root) in here {
+        assert_eq!(
+            request("ui.screenshot", &params(path, root), 0),
+            Verdict::Run { change: false },
+            "{path} inside {root} is the server's scratch",
+        );
+    }
+    let foreign: &[(&str, &str)] = if cfg!(windows) { &unix } else { &windows };
+    for (path, root) in never.iter().chain(foreign) {
+        match request("ui.screenshot", &params(path, root), 0) {
             Verdict::Ask(title) => {
                 assert!(title.contains("shot.png"), "{title}");
                 assert!(!title.contains('/') && !title.contains('\\'), "no path separator in the visible text: {title}");
@@ -12973,7 +12995,24 @@ fn permission_identity_uses_exact_ownership_and_raw_keys() {
         "a non-Intcad server is not labelled Intcad's");
     assert_eq!(ui::agent_chat::test_permission_title(&mut usable.app, "intcad-app_set_parameter"), "intcad-app_set_parameter",
         "the packaged spelling is only Intcad's for the built-in Assistant");
+    // Another agent cannot borrow the window's Work Items sentence by naming its tool after one.
+    for borrowed in ["work_item.create", "intcad-app_work_item_create"] {
+        assert_eq!(ui::agent_chat::test_permission_title(&mut usable.app, borrowed), borrowed,
+            "an agent that is not the built-in Assistant shows the name it wrote");
+    }
     usable.app.agent_chat.items.clear();
+    let first = ui::agent_chat::test_permission_offer(&mut usable.app, "their_tool_a").expect("the first asks");
+    assert_eq!(first, "their_tool_a");
+    let index = usable.app.agent_chat.items.len() - 1;
+    ui::agent_chat::answer_permission(&mut usable.app, index, Some("always"));
+    usable.app.agent_chat.items.clear();
+    assert_eq!(ui::agent_chat::test_permission_offer(&mut usable.app, "their_tool_a"), None, "the remembered tool is allowed");
+    assert_eq!(ui::agent_chat::test_permission_offer(&mut usable.app, "their_tool_b").as_deref(), Some("their_tool_b"),
+        "a different raw tool still asks");
+
+    // The built-in Assistant's Work Items tool reads plainly, and what is remembered is its raw name.
+    let mut usable = Goal::new();
+    ui::agent_chat::test_as_builtin_running(&mut usable.app);
     let first = ui::agent_chat::test_permission_offer(&mut usable.app, "work_item.create").expect("the first asks");
     assert_eq!(first, "Create this work item?");
     let index = usable.app.agent_chat.items.len() - 1;
@@ -12982,8 +13021,4 @@ fn permission_identity_uses_exact_ownership_and_raw_keys() {
         "Always allow remembers the raw tool identity");
     assert!(usable.app.preferences.agent_always_allow.values().all(|tools| tools.iter().all(|tool| tool != "Create this work item?")),
         "the display title is never the remembered key");
-    usable.app.agent_chat.items.clear();
-    let second = ui::agent_chat::test_permission_offer(&mut usable.app, "intcad-app_work_item_create")
-        .expect("a different raw tool with the same display title still asks");
-    assert_eq!(second, "Create this work item?", "both show the same plain title");
 }
