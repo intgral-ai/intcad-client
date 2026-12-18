@@ -79,7 +79,7 @@ REQUIRED_JOBS = tuple(CALLER + name for name in (
     "macos",
 ))
 
-SOURCE_REF = "refs/heads/int1501/desktop-test-0.1.4"
+SOURCE_REF = "refs/heads/develop"
 
 ADMISSION_ARTIFACT = 7101
 LINUX_ARTIFACT = 7201

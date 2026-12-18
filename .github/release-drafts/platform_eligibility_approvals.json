@@ -2,14 +2,14 @@
   "approvals": [
     {
       "source": {
-        "ref": "refs/heads/int1501/desktop-test-0.1.4",
-        "revision": "acfca17121591acb2c7096188ce6679698c72783",
-        "tree": "25a3fefd1be320602141a02a2ab0597013385756",
-        "lockSha256": "sha256:a9e9ef08ee106f0095ed8923d48e1f21b386dd779ee715f3dd2e39462c8b5dcd"
+        "ref": "refs/heads/develop",
+        "revision": "3e09e6edad9ab5fb8cb29ed0cb9b4410995921fc",
+        "tree": "122866496fecf857c6b4d732499941621a9c256d",
+        "lockSha256": "sha256:070424355744486e9e0b0de34f245f0f97a1e024534ba64d404c6abddbf6e18e"
       },
       "release": {
         "version": "0.1.4",
-        "contractSha256": "sha256:0a60a719c8ccf082f7a78d55596fcacea2fab25657d994bfe0bdb9d54d827944"
+        "contractSha256": "sha256:7d8eba61aaac2254987bdb00a6200bb5a407b172f684e986c1f7a2fcddf6bc00"
       },
       "platform": {
         "workflowId": 442788727,

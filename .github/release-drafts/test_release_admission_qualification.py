@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import desktop_build_policy as policy
 
 
-CLIENT_REF = "refs/heads/int1501/desktop-test-0.1.4"
+CLIENT_REF = "refs/heads/develop"
 CLIENT_SHA = "1" * 40
 CLIENT_TREE = "2" * 40
 CLIENT_LOCK = "sha256:" + "3" * 64

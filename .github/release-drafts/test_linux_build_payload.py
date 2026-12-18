@@ -96,7 +96,7 @@ def base_inventory(*, run_id=RUN, run_attempt=1, workflow_sha=CONTROL, engine=EN
             "workflow_ref": payload.WORKFLOW_REF, "workflow_sha": workflow_sha,
         },
         "candidate": {
-            "ref": "refs/heads/int1501/desktop-test-0.1.4",
+            "ref": "refs/heads/develop",
             "commit": SOURCE, "tree": TREE, "lock_sha256": hashlib.sha256(LOCK).hexdigest(),
         },
         # Persistence-only producer provenance, not release eligibility.

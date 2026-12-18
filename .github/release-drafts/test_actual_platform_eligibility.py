@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 FIXTURES = HERE / "fixtures"
 RECORD = FIXTURES / "platform-release-eligibility-48664651911.json"
 ARCHIVE = FIXTURES / "platform-release-eligibility-48664651911.zip"
-CLIENT_LOCK = FIXTURES / "client-acfca17-desktop-Cargo.lock"
+CLIENT_LOCK = FIXTURES / "client-3e09e6e-desktop-Cargo.lock"
 
 CONTROL = "721c67ad6462a01b46994260e2f56bb8706ead4c"
 RUN = 48664651911
@@ -36,10 +36,10 @@ SOURCE = "e8c576e144d40e69d2875eac7c4b4da5d28adede"
 TREE = "2efa85c766d2f8210b43e6c76f1912c423da881c"
 PLATFORM_LOCK = "194a99fa3929a15b8bad1bd14f38192df0d9954fdaeba5d174c720e88263e0e1"
 
-CLIENT_SHA = "acfca17121591acb2c7096188ce6679698c72783"
-CLIENT_TREE = "25a3fefd1be320602141a02a2ab0597013385756"
-CLIENT_REF = "refs/heads/int1501/desktop-test-0.1.4"
-CLIENT_LOCK_SHA = "sha256:a9e9ef08ee106f0095ed8923d48e1f21b386dd779ee715f3dd2e39462c8b5dcd"
+CLIENT_SHA = "3e09e6edad9ab5fb8cb29ed0cb9b4410995921fc"
+CLIENT_TREE = "122866496fecf857c6b4d732499941621a9c256d"
+CLIENT_REF = "refs/heads/develop"
+CLIENT_LOCK_SHA = "sha256:070424355744486e9e0b0de34f245f0f97a1e024534ba64d404c6abddbf6e18e"
 ENGINE_URL = "git+https://github.com/intgral-ai/intcad-platform"
 CHECKOUT = Path("/staging/reviewed-client")
 NOW = datetime(2026, 12, 11, tzinfo=timezone.utc)
