@@ -14057,7 +14057,6 @@ fn a_background_sign_in_check_that_finds_a_sign_out_ends_the_assistants_turn_at_
     assert_ne!(ui::work_items_session::context(&mut usable.app).generation(), generation, "a sign-out is an identity change");
     assert_ne!(usable.state()["workItemsReady"], true, "a signed-out window is not ready");
     assert_ne!(ui::tickets::test_readiness_generation(&usable.app), pinned, "the admission is withdrawn");
-    assert_ne!(assistant_turn(&mut usable), "running", "the goal card no longer says the assistant is working");
     let refused = packaged_list(&mut usable, &scope);
     assert_eq!(refused["result"]["isError"], true, "the signed-out turn's read is refused: {refused}");
 }

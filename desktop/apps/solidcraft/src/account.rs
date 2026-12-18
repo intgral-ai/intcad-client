@@ -86,8 +86,17 @@ struct RestartShared {
     /// The last bounded check was refused because this build is too old for controlled work.
     version_unsupported: bool,
     retry_at: Option<Instant>,
+    /// The automatic check could not tell whether the saved sign-in is still this sign-in
+    /// ([`check_unsettled`]). It is not an answer; the next check asks again.
+    unsettled: bool,
     /// The bounded check has finished, failed or been retired.
     done: bool,
+}
+
+/// Consecutive automatic checks that left the signed-in view's question open.
+struct UnsettledChecks {
+    started: Instant,
+    failures: u8,
 }
 
 /// One bounded background restart check. It publishes the verified scope so the host can install
@@ -1536,7 +1545,14 @@ impl RestartVerifier {
             if cancel.is_cancelled() {
                 return Err(IdentityError::SessionChanged);
             }
-            let scope = restart_binding_unchanged(&self.credentials, binding).ok_or(IdentityError::SessionChanged)?;
+            let scope = match restart_binding_unchanged(&self.credentials, binding) {
+                Some(scope) => scope,
+                // The identity lifecycle has just confirmed this login. With nothing revoked in
+                // this process, a product store that returns no scope could not be read; a
+                // different scope, installation or authority generation is a real change.
+                None if restart_binding_unreadable(&self.credentials, binding) => return Err(IdentityError::Storage),
+                None => return Err(IdentityError::SessionChanged),
+            };
             if WireCredentials::product_session(&self.credentials).as_ref() != Some(lease.access_token()) {
                 self.credentials.update_product_session(&scope, lease.access_token()).map_err(|_| IdentityError::Storage)?;
             }
@@ -1647,6 +1663,55 @@ fn restart_binding_unchanged(credentials: &CredentialSession, binding: &RestartB
     Some(scope)
 }
 
+/// Whether a binding that did not compare equal merely could not be read: this process revoked
+/// nothing and still holds the binding's authority generation, and the store named no scope and
+/// no installation credential that differs from the binding's.
+fn restart_binding_unreadable(credentials: &CredentialSession, binding: &RestartBinding) -> bool {
+    if credentials.is_revoked() || credentials.authority_generation() != binding.generation {
+        return false;
+    }
+    let scope = credentials.authenticated_scope();
+    let installation = WireCredentials::installation_credential(credentials);
+    scope.as_ref().is_none_or(|scope| scope == &binding.scope)
+        && installation.as_ref().is_none_or(|installation| installation == &binding.installation)
+        && !credentials.is_revoked()
+        && credentials.authority_generation() == binding.generation
+}
+
+/// Whether one finished check left open if the saved sign-in is still `account`'s sign-in.
+///
+/// Open, in three ways. The check verified the sign-in and only its follow-up status read
+/// failed: that read takes the identity barrier without waiting, so a billed operation
+/// publishing its bearer wins. The lifecycle was busy or could not read its storage, so it never
+/// looked. Or a renewal or re-read was deferred or met a network failure while the lifecycle
+/// still holds the verified login it had before.
+///
+/// Answered, and acted on at once as before: signed out, a changed session, a refusal by the
+/// server, an invalid reply, an unsupported client, storage that names a different account or a
+/// newer login than the one verified, and a lifecycle that no longer holds a verified login
+/// (after a resume, a clock step or a replaced credential whose own verification is pending).
+fn check_unsettled(account: &str, verified: &Result<(AuthenticatedHostScope, u64), IdentityError>, status: &IdentityStatus) -> bool {
+    let same_account = match status {
+        IdentityStatus::Recovering => true,
+        IdentityStatus::Active { account_id, .. } | IdentityStatus::PendingVerification { account_id } => account_id == account,
+        IdentityStatus::SignedOut => false,
+    };
+    let still_verified = matches!(status, IdentityStatus::Active { .. });
+    match verified {
+        Ok(_) => same_account && !still_verified,
+        Err(IdentityError::Storage | IdentityError::Busy) => same_account,
+        Err(IdentityError::Transient | IdentityError::Throttled(_) | IdentityError::VerificationPending) => same_account && still_verified,
+        Err(
+            IdentityError::SignedOut
+            | IdentityError::SessionChanged
+            | IdentityError::Rejected
+            | IdentityError::VersionUnsupported
+            | IdentityError::Protocol
+            | IdentityError::NotConfigured,
+        ) => false,
+    }
+}
+
 /// Account deadlines use the platform's suspend-inclusive monotonic epoch. A missing or
 /// unreliable source expires deadlines instead of falling back to a different clock.
 struct SystemMonotonicClock {
@@ -1743,6 +1808,9 @@ struct DesktopAccountPort {
     /// sign-out, switch or shutdown retires it.
     restart: Option<RestartJob>,
     restore: Option<RestoreWindow>,
+    /// Automatic checks since the last answer that could not tell whether the signed-in view's
+    /// login is still current. The view survives them up to the restore budgets.
+    unsettled: Option<UnsettledChecks>,
     /// The stable binding to maintain after restart or explicit login.
     identity_binding: Option<RestartBinding>,
     next_identity_poll: Instant,
@@ -1827,6 +1895,7 @@ impl DesktopAccountPort {
             cleanup: Arc::new(Mutex::new(CleanupStatus::default())),
             restart: None,
             restore: None,
+            unsettled: None,
             identity_binding: startup.restart.clone(),
             next_identity_poll: Instant::now(),
             authority_handed_off: None,
@@ -1885,13 +1954,19 @@ impl DesktopAccountPort {
             if let Some(hook) = &verifier.after_verify {
                 hook();
             }
-            let status = match &verified {
-                Ok(_) => verifier.identity.status(),
+            let read = match &verified {
                 Err(IdentityError::SignedOut) => IdentityStatus::SignedOut,
-                Err(_) => match verifier.identity.status() {
-                    IdentityStatus::Active { .. } | IdentityStatus::SignedOut => IdentityStatus::Recovering,
-                    other => other,
-                },
+                _ => verifier.identity.status(),
+            };
+            // Only the automatic check may leave its question open; a check the person asked for
+            // shows what it found.
+            let unsettled =
+                trigger == IdentityTrigger::Background && !recheck && check_unsettled(binding.scope.account().as_str(), &verified, &read);
+            let status = match (&verified, read) {
+                (Err(error), IdentityStatus::Active { .. } | IdentityStatus::SignedOut) if *error != IdentityError::SignedOut => {
+                    IdentityStatus::Recovering
+                }
+                (_, read) => read,
             };
             let version_unsupported = matches!(&verified, Err(IdentityError::VersionUnsupported));
             let retry_at = match &verified {
@@ -1925,6 +2000,7 @@ impl DesktopAccountPort {
             shared.done = !settle;
             shared.version_unsupported = version_unsupported;
             shared.retry_at = retry_at;
+            shared.unsettled = unsettled;
             shared.scope = scope;
             shared.status = Some(status);
             drop(shared);
@@ -2312,6 +2388,7 @@ impl DesktopAccountPort {
         drop(status);
         if let Some(binding) = verified {
             self.identity_binding = binding;
+            self.unsettled = None;
             let admitted = self
                 .identity_binding
                 .as_ref()
@@ -2451,6 +2528,7 @@ impl DesktopAccountPort {
         self.authority_handed_off = None;
         self.cancel_restart();
         self.identity_binding = None;
+        self.unsettled = None;
         self.retire_control_renewal();
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
@@ -2545,10 +2623,27 @@ impl DesktopAccountPort {
     fn poll_identity(&mut self) -> Option<AccountView> {
         let result = self.restart.as_ref().and_then(|job| {
             let mut shared = job.shared.try_lock().ok()?;
-            Some((shared.status.take()?, shared.scope.take(), shared.version_unsupported, shared.retry_at))
+            Some((shared.status.take()?, shared.scope.take(), shared.version_unsupported, shared.retry_at, std::mem::take(&mut shared.unsettled)))
         });
-        if let Some((status, scope, version_unsupported, retry_at)) = result {
+        if let Some((status, scope, version_unsupported, retry_at, unsettled)) = result {
             self.next_identity_poll = retry_at.unwrap_or_else(|| Instant::now() + IDENTITY_POLL_INTERVAL);
+            if unsettled && self.keeps_signed_in_view(retry_at.is_some()) {
+                // Not an answer: the view, the installed service and the display data stay as
+                // the last answer left them, and the next check asks again.
+                let window = self.unsettled.get_or_insert(UnsettledChecks { started: Instant::now(), failures: 0 });
+                window.failures += u8::from(retry_at.is_none());
+                solidcraft_engine::note!(
+                    "account: saved sign-in check could not tell; the signed-in view is kept ({} of {RESTORE_MAX_FAILURES}, {}s of {}s)",
+                    window.failures,
+                    window.started.elapsed().as_secs(),
+                    RESTORE_BUDGET.as_secs()
+                );
+                return None;
+            }
+            if unsettled && self.view.signed_in {
+                solidcraft_engine::note!("account: saved sign-in could not be confirmed within its budget; the view shows recovering");
+            }
+            self.unsettled = None;
             if let Some(login) = &mut self.active_login {
                 login.email = None;
             }
@@ -2624,6 +2719,20 @@ impl DesktopAccountPort {
             self.next_identity_poll = Instant::now() + IDENTITY_POLL_INTERVAL;
         }
         None
+    }
+
+    /// Whether one more unsettled automatic check leaves the signed-in view standing. The
+    /// budgets are the ones a restored sign-in gets before its recovery stops
+    /// ([`RESTORE_MAX_FAILURES`] checks that ran, [`RESTORE_BUDGET`] since the first of them); a
+    /// deferred check spends time only. There is nothing to keep unless the view is signed in.
+    fn keeps_signed_in_view(&self, deferred: bool) -> bool {
+        if !self.view.signed_in || self.restore.is_some() {
+            return false;
+        }
+        match &self.unsettled {
+            Some(window) => window.failures + u8::from(!deferred) < RESTORE_MAX_FAILURES && window.started.elapsed() < RESTORE_BUDGET,
+            None => true,
+        }
     }
 
     fn refuse_sign_in(&mut self) {
@@ -2800,6 +2909,8 @@ impl AccountPort for DesktopAccountPort {
                     self.active_login.as_ref().is_none_or(|login| login.key.scope != *scope || login.key.login_generation != *login_generation)
                         .then(|| signed_in_view(account_id.clone(), None))
                 }
+                // The poll that adopts this result will keep the view; show the same now.
+                _ if shared.unsettled && self.keeps_signed_in_view(shared.retry_at.is_some()) => None,
                 _ => Some(recovering_view(self.view.account_label.clone(), false)),
             }
         });
@@ -9869,6 +9980,7 @@ mod tests {
         // The next check reads the store again and settles the question.
         account.background_check(Check::Clean);
         assert!(signed_in_as_before(&adopt(&account)));
+        assert!(account.port.lock().unwrap().unsettled.is_none(), "a settled check clears the count");
         account.port.lock().unwrap().shutdown();
     }
 
@@ -9909,6 +10021,19 @@ mod tests {
     }
 
     #[test]
+    fn an_unsettled_check_past_the_restore_time_budget_shows_recovering() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::IdentityStoreUnreadable);
+        assert!(signed_in_as_before(&adopt(&account)));
+        let earlier = Instant::now().checked_sub(RESTORE_BUDGET).expect("the monotonic clock is older than the budget");
+        account.port.lock().unwrap().unsettled.as_mut().expect("one unsettled check is counted").started = earlier;
+        account.background_check(Check::IdentityStoreUnreadable);
+        let view = adopt(&account);
+        assert_eq!(view.sign_in_state, SignInState::Recovering, "{view:?}");
+        account.port.lock().unwrap().shutdown();
+    }
+
+    #[test]
     fn a_signed_out_identity_revokes_at_once_whatever_came_before() {
         let account = LiveAccount::signed_in();
         account.background_check(Check::IdentityStoreUnreadable);
@@ -9944,5 +10069,46 @@ mod tests {
         assert!(!view.signed_in, "{view:?}");
         assert_eq!(view.sign_in_state, SignInState::Recovering);
         account.port.lock().unwrap().shutdown();
+    }
+
+    /// Which results of one check leave the question open. Everything else is an answer and is
+    /// acted on at once, as before.
+    #[test]
+    fn only_a_check_that_could_not_tell_is_unsettled() {
+        let session = active_session();
+        let scope = session.authenticated_scope().unwrap();
+        let account = scope.account().as_str().to_owned();
+        let active = |account: &str, login_generation| IdentityStatus::Active {
+            account_id: account.to_owned(), login_generation, token_generation: 1, expires_at_unix: 0, email: None,
+        };
+        let pending = |account: &str| IdentityStatus::PendingVerification { account_id: account.to_owned() };
+        let verified = || Ok((scope.clone(), 7));
+        for (case, result, status, unsettled) in [
+            ("verified and active", verified(), active(&account, 7), false),
+            ("verified, status read lost the barrier", verified(), IdentityStatus::Recovering, true),
+            ("verified, a renewal by another caller is pending", verified(), pending(&account), true),
+            ("verified, then a newer login", verified(), active(&account, 8), false),
+            ("verified, then another account", verified(), active("acct_other", 7), false),
+            ("verified, then another account pending", verified(), pending("acct_other"), false),
+            ("verified, then signed out", verified(), IdentityStatus::SignedOut, false),
+            ("storage unreadable", Err(IdentityError::Storage), IdentityStatus::Recovering, true),
+            ("lifecycle busy", Err(IdentityError::Busy), active(&account, 7), true),
+            ("service unavailable", Err(IdentityError::Transient), active(&account, 7), true),
+            ("deferred by cooldown", Err(IdentityError::Throttled(Duration::from_secs(5))), active(&account, 7), true),
+            ("service unavailable and no verified login left", Err(IdentityError::Transient), IdentityStatus::Recovering, false),
+            ("deferred with no verified login left", Err(IdentityError::Throttled(Duration::from_secs(5))), IdentityStatus::Recovering, false),
+            ("a replaced credential waits for its verification", Err(IdentityError::VerificationPending), pending(&account), false),
+            ("service unavailable while a renewal is pending", Err(IdentityError::Transient), pending(&account), false),
+            ("unreadable, and the store now holds another account", Err(IdentityError::Storage), active("acct_other", 9), false),
+            ("busy while a sign-out lands", Err(IdentityError::Busy), IdentityStatus::SignedOut, false),
+            ("signed out", Err(IdentityError::SignedOut), IdentityStatus::SignedOut, false),
+            ("session changed", Err(IdentityError::SessionChanged), active(&account, 7), false),
+            ("rejected by the server", Err(IdentityError::Rejected), active(&account, 7), false),
+            ("invalid response", Err(IdentityError::Protocol), active(&account, 7), false),
+            ("client too old", Err(IdentityError::VersionUnsupported), active(&account, 7), false),
+            ("not configured", Err(IdentityError::NotConfigured), IdentityStatus::Recovering, false),
+        ] {
+            assert_eq!(check_unsettled(&account, &result, &status), unsettled, "{case}");
+        }
     }
 }
