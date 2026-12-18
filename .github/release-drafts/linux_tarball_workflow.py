@@ -157,7 +157,10 @@ MAX_ADMISSION_ARCHIVE_BYTES = transport.MAX_PAYLOAD_BYTES
 # auxiliary bound without a separately proven transport limit.
 MAX_AUXILIARY_ARCHIVE_BYTES = transport.MAX_PAYLOAD_BYTES
 MAX_PAYLOAD_ARCHIVE_BYTES = transport.MAX_PAYLOAD_BYTES
-MAX_UPLOAD_ARCHIVE_BYTES = transport.MAX_PAYLOAD_BYTES
+# Measured tarball and package artifacts are close to 256 MiB; the 1 GiB
+# per-binary payload bound and the 2 GiB release-asset limit leave ample
+# headroom for the uploaded outer archive (which adds ZIP overhead).
+MAX_UPLOAD_ARCHIVE_BYTES = payload.MAX_ARCHIVE_BYTES
 MAX_SMOKE_CONTROL_BYTES = 64 * 1024
 MAX_SMOKE_RUNNER_BYTES = 64 * 1024 * 1024
 MAX_INSTALL_MEMBERS = 50_000
