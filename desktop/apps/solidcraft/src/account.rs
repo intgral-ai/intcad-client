@@ -54,6 +54,8 @@ type ProductTransportFactory = Arc<dyn Fn() -> Box<dyn Transport + Send + Sync> 
 
 #[cfg(test)]
 use legacy_device_tests::{BrowserOpener, DeviceTransportFactory, SignInConfig, SignInTiming};
+#[cfg(test)]
+pub(crate) use tests::live as live_account;
 /// A rejected bearer needs status, refresh, then status again. Reserve five seconds per
 /// request plus five seconds for local bookkeeping, all on the restart worker.
 const RESTART_STATUS_TIMEOUT: Duration = Duration::from_secs(20);
@@ -84,8 +86,17 @@ struct RestartShared {
     /// The last bounded check was refused because this build is too old for controlled work.
     version_unsupported: bool,
     retry_at: Option<Instant>,
+    /// The automatic check could not tell whether the saved sign-in is still this sign-in
+    /// ([`check_unsettled`]). It is not an answer; the next check asks again.
+    unsettled: bool,
     /// The bounded check has finished, failed or been retired.
     done: bool,
+}
+
+/// Consecutive automatic checks that left the signed-in view's question open.
+struct UnsettledChecks {
+    started: Instant,
+    failures: u8,
 }
 
 /// One bounded background restart check. It publishes the verified scope so the host can install
@@ -983,6 +994,9 @@ pub struct AccountRuntime {
     _keyring_lock: Option<std::fs::File>,
     #[cfg(test)]
     login_seams: Option<(Arc<dyn BrowserLauncher>, LoginRunner)>,
+    /// Runs on the check's worker between its verification and its follow-up status read.
+    #[cfg(test)]
+    after_verify: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
     _identity_scratch: Option<tests::IdentityScratch>,
 }
@@ -1114,6 +1128,8 @@ impl AccountRuntime {
             #[cfg(test)]
             login_seams: None,
             #[cfg(test)]
+            after_verify: None,
+            #[cfg(test)]
             _identity_scratch: None,
         }
     }
@@ -1210,6 +1226,8 @@ impl AccountRuntime {
             transport: self.restart_transport.clone(),
             ledger_root: self.ledger.as_ref().map(|ledger| ledger.root().to_path_buf()),
             settled: self.settled.clone(),
+            #[cfg(test)]
+            after_verify: self.after_verify.clone(),
         })
     }
 
@@ -1491,6 +1509,8 @@ struct RestartVerifier {
     transport: Option<ProductTransportFactory>,
     ledger_root: Option<std::path::PathBuf>,
     settled: SettlementReporter,
+    #[cfg(test)]
+    after_verify: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl RestartVerifier {
@@ -1525,7 +1545,17 @@ impl RestartVerifier {
             if cancel.is_cancelled() {
                 return Err(IdentityError::SessionChanged);
             }
-            let scope = restart_binding_unchanged(&self.credentials, binding).ok_or(IdentityError::SessionChanged)?;
+            let scope = match restart_binding_unchanged(&self.credentials, binding) {
+                Some(scope) => scope,
+                // The identity lifecycle has just confirmed this login. With nothing revoked in
+                // this process and no sign-out marker, a product store that names no scope is
+                // treated as unread. That is not proof: this process compares the stored account
+                // and installation with the labels it cached, so a store that another process
+                // re-bound also reads as no scope here. The identity check above is what rejects
+                // a different login; this result only stays open within the check budget.
+                None if restart_binding_unreadable(&self.credentials, binding) => return Err(IdentityError::Storage),
+                None => return Err(IdentityError::SessionChanged),
+            };
             if WireCredentials::product_session(&self.credentials).as_ref() != Some(lease.access_token()) {
                 self.credentials.update_product_session(&scope, lease.access_token()).map_err(|_| IdentityError::Storage)?;
             }
@@ -1636,6 +1666,55 @@ fn restart_binding_unchanged(credentials: &CredentialSession, binding: &RestartB
     Some(scope)
 }
 
+/// Whether a binding that did not compare equal merely could not be read: this process revoked
+/// nothing and still holds the binding's authority generation, and the store named no scope and
+/// no installation credential that differs from the binding's.
+fn restart_binding_unreadable(credentials: &CredentialSession, binding: &RestartBinding) -> bool {
+    if credentials.is_revoked() || credentials.authority_generation() != binding.generation || matches!(credentials.logout_pending(), Ok(true)) {
+        return false;
+    }
+    let scope = credentials.authenticated_scope();
+    let installation = WireCredentials::installation_credential(credentials);
+    scope.as_ref().is_none_or(|scope| scope == &binding.scope)
+        && installation.as_ref().is_none_or(|installation| installation == &binding.installation)
+        && !credentials.is_revoked()
+        && credentials.authority_generation() == binding.generation
+}
+
+/// Whether one finished check left open if the saved sign-in is still `account`'s sign-in.
+///
+/// Open, in three ways. The check verified the sign-in and only its follow-up status read
+/// failed: that read takes the identity barrier without waiting, so a billed operation
+/// publishing its bearer wins. The lifecycle was busy or could not read its storage, so it never
+/// looked. Or a renewal or re-read was deferred or met a network failure while the lifecycle
+/// still holds the verified login it had before.
+///
+/// Answered, and acted on at once as before: signed out, a changed session, a refusal by the
+/// server, an invalid reply, an unsupported client, storage that names a different account or a
+/// newer login than the one verified, and a lifecycle that no longer holds a verified login
+/// (after a resume, a clock step or a replaced credential whose own verification is pending).
+fn check_unsettled(account: &str, verified: &Result<(AuthenticatedHostScope, u64), IdentityError>, status: &IdentityStatus) -> bool {
+    let same_account = match status {
+        IdentityStatus::Recovering => true,
+        IdentityStatus::Active { account_id, .. } | IdentityStatus::PendingVerification { account_id } => account_id == account,
+        IdentityStatus::SignedOut => false,
+    };
+    let still_verified = matches!(status, IdentityStatus::Active { .. });
+    match verified {
+        Ok(_) => same_account && !still_verified,
+        Err(IdentityError::Storage | IdentityError::Busy) => same_account,
+        Err(IdentityError::Transient | IdentityError::Throttled(_) | IdentityError::VerificationPending) => same_account && still_verified,
+        Err(
+            IdentityError::SignedOut
+            | IdentityError::SessionChanged
+            | IdentityError::Rejected
+            | IdentityError::VersionUnsupported
+            | IdentityError::Protocol
+            | IdentityError::NotConfigured,
+        ) => false,
+    }
+}
+
 /// Account deadlines use the platform's suspend-inclusive monotonic epoch. A missing or
 /// unreliable source expires deadlines instead of falling back to a different clock.
 struct SystemMonotonicClock {
@@ -1732,6 +1811,9 @@ struct DesktopAccountPort {
     /// sign-out, switch or shutdown retires it.
     restart: Option<RestartJob>,
     restore: Option<RestoreWindow>,
+    /// Automatic checks since the last answer that could not tell whether the signed-in view's
+    /// login is still current. The view survives them up to the restore budgets.
+    unsettled: Option<UnsettledChecks>,
     /// The stable binding to maintain after restart or explicit login.
     identity_binding: Option<RestartBinding>,
     next_identity_poll: Instant,
@@ -1816,6 +1898,7 @@ impl DesktopAccountPort {
             cleanup: Arc::new(Mutex::new(CleanupStatus::default())),
             restart: None,
             restore: None,
+            unsettled: None,
             identity_binding: startup.restart.clone(),
             next_identity_poll: Instant::now(),
             authority_handed_off: None,
@@ -1870,13 +1953,29 @@ impl DesktopAccountPort {
         let worker_cancel = cancel.clone();
         let worker = std::thread::Builder::new().name("intcad-account-restart".into()).spawn(move || {
             let verified = verifier.verify(&binding, &worker_cancel, trigger, recheck);
-            let status = match &verified {
-                Ok(_) => verifier.identity.status(),
+            #[cfg(test)]
+            if let Some(hook) = &verifier.after_verify {
+                hook();
+            }
+            let read = match &verified {
                 Err(IdentityError::SignedOut) => IdentityStatus::SignedOut,
-                Err(_) => match verifier.identity.status() {
-                    IdentityStatus::Active { .. } | IdentityStatus::SignedOut => IdentityStatus::Recovering,
-                    other => other,
-                },
+                _ => verifier.identity.status(),
+            };
+            // Only the automatic check may leave its question open; a check the person asked for
+            // shows what it found.
+            // A sign-out publishes its marker before it deletes anything and may then hold the
+            // identity barrier for the whole delete, which reads here as a busy lifecycle. The
+            // marker is the answer. A marker that cannot be read leaves the question open: the
+            // same unreadable store is what the open result is for, and it is still bounded.
+            let unsettled = trigger == IdentityTrigger::Background
+                && !recheck
+                && check_unsettled(binding.scope.account().as_str(), &verified, &read)
+                && !matches!(verifier.credentials.logout_pending(), Ok(true));
+            let status = match (&verified, read) {
+                (Err(error), IdentityStatus::Active { .. } | IdentityStatus::SignedOut) if *error != IdentityError::SignedOut => {
+                    IdentityStatus::Recovering
+                }
+                (_, read) => read,
             };
             let version_unsupported = matches!(&verified, Err(IdentityError::VersionUnsupported));
             let retry_at = match &verified {
@@ -1910,6 +2009,7 @@ impl DesktopAccountPort {
             shared.done = !settle;
             shared.version_unsupported = version_unsupported;
             shared.retry_at = retry_at;
+            shared.unsettled = unsettled;
             shared.scope = scope;
             shared.status = Some(status);
             drop(shared);
@@ -2297,6 +2397,7 @@ impl DesktopAccountPort {
         drop(status);
         if let Some(binding) = verified {
             self.identity_binding = binding;
+            self.unsettled = None;
             let admitted = self
                 .identity_binding
                 .as_ref()
@@ -2436,6 +2537,7 @@ impl DesktopAccountPort {
         self.authority_handed_off = None;
         self.cancel_restart();
         self.identity_binding = None;
+        self.unsettled = None;
         self.retire_control_renewal();
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
@@ -2530,10 +2632,27 @@ impl DesktopAccountPort {
     fn poll_identity(&mut self) -> Option<AccountView> {
         let result = self.restart.as_ref().and_then(|job| {
             let mut shared = job.shared.try_lock().ok()?;
-            Some((shared.status.take()?, shared.scope.take(), shared.version_unsupported, shared.retry_at))
+            Some((shared.status.take()?, shared.scope.take(), shared.version_unsupported, shared.retry_at, std::mem::take(&mut shared.unsettled)))
         });
-        if let Some((status, scope, version_unsupported, retry_at)) = result {
+        if let Some((status, scope, version_unsupported, retry_at, unsettled)) = result {
             self.next_identity_poll = retry_at.unwrap_or_else(|| Instant::now() + IDENTITY_POLL_INTERVAL);
+            if unsettled && self.keeps_signed_in_view(retry_at.is_some()) {
+                // Not an answer: the view, the installed service and the display data stay as
+                // the last answer left them, and the next check asks again.
+                let window = self.unsettled.get_or_insert(UnsettledChecks { started: Instant::now(), failures: 0 });
+                window.failures += u8::from(retry_at.is_none());
+                solidcraft_engine::note!(
+                    "account: saved sign-in check could not tell; the signed-in view is kept ({} of {RESTORE_MAX_FAILURES}, {}s of {}s)",
+                    window.failures,
+                    window.started.elapsed().as_secs(),
+                    RESTORE_BUDGET.as_secs()
+                );
+                return None;
+            }
+            if unsettled && self.view.signed_in {
+                solidcraft_engine::note!("account: saved sign-in could not be confirmed within its budget; the view shows recovering");
+            }
+            self.unsettled = None;
             if let Some(login) = &mut self.active_login {
                 login.email = None;
             }
@@ -2601,6 +2720,14 @@ impl DesktopAccountPort {
             self.fail_restore();
             return Some(self.view.clone());
         }
+        // A deferred check can be the whole budget away; the kept view does not wait for it.
+        if self.view.signed_in && self.unsettled.as_ref().is_some_and(|window| window.started.elapsed() >= RESTORE_BUDGET) {
+            solidcraft_engine::note!("account: saved sign-in could not be confirmed within its budget; the view shows recovering");
+            self.unsettled = None;
+            self.runtime.identity_ready.store(false, Ordering::Release);
+            self.view = recovering_view(self.view.account_label.clone(), false);
+            return Some(self.view.clone());
+        }
         if !self.startup_waiting()
             && Instant::now() >= self.next_identity_poll
             && let Some(binding) = self.identity_binding.clone()
@@ -2609,6 +2736,20 @@ impl DesktopAccountPort {
             self.next_identity_poll = Instant::now() + IDENTITY_POLL_INTERVAL;
         }
         None
+    }
+
+    /// Whether one more unsettled automatic check leaves the signed-in view standing. The
+    /// budgets are the ones a restored sign-in gets before its recovery stops
+    /// ([`RESTORE_MAX_FAILURES`] checks that ran, [`RESTORE_BUDGET`] since the first of them); a
+    /// deferred check spends time only. There is nothing to keep unless the view is signed in.
+    fn keeps_signed_in_view(&self, deferred: bool) -> bool {
+        if !self.view.signed_in || self.restore.is_some() {
+            return false;
+        }
+        match &self.unsettled {
+            Some(window) => window.failures + u8::from(!deferred) < RESTORE_MAX_FAILURES && window.started.elapsed() < RESTORE_BUDGET,
+            None => true,
+        }
     }
 
     fn refuse_sign_in(&mut self) {
@@ -2785,6 +2926,8 @@ impl AccountPort for DesktopAccountPort {
                     self.active_login.as_ref().is_none_or(|login| login.key.scope != *scope || login.key.login_generation != *login_generation)
                         .then(|| signed_in_view(account_id.clone(), None))
                 }
+                // The poll that adopts this result will keep the view; show the same now.
+                _ if shared.unsettled && self.keeps_signed_in_view(shared.retry_at.is_some()) => None,
                 _ => Some(recovering_view(self.view.account_label.clone(), false)),
             }
         });
@@ -9663,5 +9806,401 @@ mod tests {
         let requests = product.requests();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[1].url(), "https://api.example/v1/installations");
+    }
+
+    /// A signed-in desktop port over the real identity lifecycle, with handles a test uses to
+    /// make one background sign-in check meet a named condition. Nothing here scripts the port's
+    /// decision: each check runs on its own worker through the production path.
+    pub(crate) mod live {
+        use super::*;
+
+        pub(crate) const ACCOUNT: &str = "acct_desktop_0001";
+
+        /// What one background check meets.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum Check {
+            /// Nothing in its way.
+            Clean,
+            /// Another caller (a billed operation publishing its bearer) holds the identity
+            /// barrier while the check re-reads the status it has just verified.
+            StatusReadRaced,
+            /// The identity store cannot be read for the length of the check.
+            IdentityStoreUnreadable,
+            /// The product credential store cannot be read for the length of the check.
+            ProductStoreUnreadable,
+            /// The saved identity was signed out, as another process of this user would do.
+            SignedOut,
+            /// The saved identity now belongs to a different sign-in.
+            DifferentLogin,
+            /// Another process published its sign-out marker and holds the identity barrier
+            /// while it deletes credentials, so this process can read neither.
+            SignOutInProgressElsewhere,
+        }
+
+        #[derive(Clone)]
+        pub(crate) struct LiveAccount {
+            pub(super) port: Arc<Mutex<DesktopAccountPort>>,
+            identity_store: TestStore,
+            product_store: TestStore,
+            /// Set while the next check's status read is to be raced; released after the check.
+            race: Arc<Mutex<Option<Receiver<()>>>>,
+        }
+
+        struct Shared(Arc<Mutex<DesktopAccountPort>>);
+
+        impl AccountPort for Shared {
+            fn view(&self) -> AccountView { self.0.lock().unwrap().view() }
+            fn refresh_status(&mut self) -> Result<AccountView, Refusal> { self.0.lock().unwrap().refresh_status() }
+            fn sign_in(&mut self) -> Result<(), Refusal> { self.0.lock().unwrap().sign_in() }
+            fn poll(&mut self) -> Option<AccountView> { self.0.lock().unwrap().poll() }
+            fn sign_out(&mut self) -> Result<(), Refusal> { self.0.lock().unwrap().sign_out() }
+            fn switch_account(&mut self) -> Result<(), Refusal> { self.0.lock().unwrap().switch_account() }
+            fn delete_account_guide(&self) -> DeleteAccountGuide { self.0.lock().unwrap().delete_account_guide() }
+            fn begin_device_code(&self) -> Result<DeviceCode, Refusal> { self.0.lock().unwrap().begin_device_code() }
+            fn own_model_view(&self) -> Option<OwnModelView> { None }
+            fn take_lifecycle_event(&mut self) -> Option<LifecycleEvent> { self.0.lock().unwrap().take_lifecycle_event() }
+        }
+
+        impl LiveAccount {
+            /// A port whose saved sign-in for [`ACCOUNT`] was verified online and adopted.
+            pub(crate) fn signed_in() -> Self {
+                let (identity_store, product_store) = (TestStore::default(), TestStore::default());
+                let session = activate_session(&product_store);
+                let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, status_body_for(ACCOUNT).to_string().into_bytes()))]);
+                let config = account_config();
+                let desktop = DesktopAccountConfig {
+                    client: config.client.clone(),
+                    product: config.product.clone(),
+                    verification_origin: config.authkit.origin.clone(),
+                };
+                let (device, served) = (ScriptedDevice::default(), product.clone());
+                let mut runtime = fixture_runtime(session, desktop, &identity_store, product).with_sign_in_harness(
+                    config,
+                    Arc::new(move || Box::new(Arc::new(device.clone()))),
+                    Arc::new(move || Box::new(Arc::new(served.clone()))),
+                    Arc::new(VirtualTiming::default()),
+                    RecordingOpener::default().opener(),
+                );
+                let scope = runtime.authenticated_scope().unwrap();
+                let bearer = WireCredentials::product_session(&runtime.credentials).unwrap();
+                seed_identity(runtime.identity.as_ref().unwrap(), &scope, bearer);
+                // While armed, the check's worker finds the identity barrier held by a publishing
+                // caller for exactly its follow-up status read.
+                let race: Arc<Mutex<Option<Receiver<()>>>> = Arc::default();
+                let (armed, identity) = (Arc::clone(&race), runtime.identity.clone().unwrap());
+                runtime.after_verify = Some(Arc::new(move || {
+                    let Some(release) = armed.lock().unwrap().take() else { return };
+                    let (held, holding) = channel();
+                    let publisher = identity.clone();
+                    std::thread::spawn(move || {
+                        let lease = publisher.ensure(IdentityTrigger::Background, RESTART_STATUS_TIMEOUT).unwrap();
+                        publisher
+                            .with_current_lease(&lease, RESTART_STATUS_TIMEOUT, || {
+                                held.send(()).unwrap();
+                                // Publishing until the check has finished its status read.
+                                let _ = release.recv();
+                            })
+                            .unwrap();
+                    });
+                    holding.recv().unwrap();
+                }));
+                let startup = runtime.startup();
+                let mut port = DesktopAccountPort::new(runtime, &startup);
+                wait_for_restart(&port);
+                assert!(port.poll().expect("the verified restart is adopted").signed_in);
+                Self { port: Arc::new(Mutex::new(port)), identity_store, product_store, race }
+            }
+
+            /// The port for a window; this handle keeps driving its checks.
+            pub(crate) fn port(&self) -> Box<dyn AccountPort> {
+                Box::new(Shared(Arc::clone(&self.port)))
+            }
+
+            fn barriers(&self, port: &DesktopAccountPort) -> Vec<std::path::PathBuf> {
+                let domains = port.runtime.identity_root.as_ref().unwrap().join("identity");
+                std::fs::read_dir(domains).unwrap().map(|domain| domain.unwrap().path().join("barrier.lock")).filter(|path| path.exists()).collect()
+            }
+
+            /// After a clean check has finished and before the window adopts it: the port's own
+            /// binding moves, so the verified result no longer proves the current login.
+            pub(crate) fn move_the_proof(&self) {
+                self.port.lock().unwrap().identity_binding.as_mut().unwrap().generation += 1;
+            }
+
+            /// Run one due background check to completion under `check`. Its result waits for
+            /// the window's next poll, exactly as a finished worker's does.
+            pub(crate) fn background_check(&self, check: Check) {
+                let mut port = self.port.lock().unwrap();
+                wait_for_restart(&port);
+                let identity = port.runtime.identity.clone().unwrap();
+                let mut publishing = None;
+                match check {
+                    Check::Clean => {}
+                    Check::StatusReadRaced => {
+                        let (release, released) = channel();
+                        *self.race.lock().unwrap() = Some(released);
+                        publishing = Some(release);
+                    }
+                    Check::IdentityStoreUnreadable => self.identity_store.fail_get.store(true, Ordering::SeqCst),
+                    Check::ProductStoreUnreadable => self.product_store.fail_get.store(true, Ordering::SeqCst),
+                    Check::SignedOut => {
+                        identity.sign_out().unwrap();
+                    }
+                    Check::SignOutInProgressElsewhere => {
+                        self.product_store.entries.lock().unwrap().insert("auth/logout_pending".into(), "sign_out".into());
+                        // An unopenable barrier answers Busy at once, as a held one does after its wait.
+                        for barrier in self.barriers(&port) {
+                            std::fs::remove_file(&barrier).unwrap();
+                            std::fs::create_dir(&barrier).unwrap();
+                        }
+                    }
+                    Check::DifferentLogin => {
+                        let now = unix_seconds();
+                        identity
+                            .adopt_verified_login("provider_other", "acct_other_0002", Secret::new("other_bearer"), Secret::new("other_refresh"),
+                                now, now + 600, "other_binding", None)
+                            .unwrap();
+                    }
+                }
+                port.next_identity_poll = Instant::now();
+                assert!(port.poll_identity().is_none(), "a due check starts on its worker and publishes nothing yet");
+                wait_for_restart(&port);
+                drop(publishing);
+                if check == Check::SignOutInProgressElsewhere {
+                    for barrier in self.barriers(&port) {
+                        std::fs::remove_dir(&barrier).unwrap();
+                    }
+                }
+                self.identity_store.fail_get.store(false, Ordering::SeqCst);
+                self.product_store.fail_get.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+
+    use live::{Check, LiveAccount};
+
+    /// What the window would adopt on its next logic tick: the port's poll, else its view.
+    fn adopt(account: &LiveAccount) -> AccountView {
+        let mut port = account.port.lock().unwrap();
+        port.poll().unwrap_or_else(|| port.view())
+    }
+
+    fn signed_in_as_before(view: &AccountView) -> bool {
+        view.signed_in && view.account_label.as_deref() == Some(live::ACCOUNT) && view.sign_in_state == SignInState::Idle
+    }
+
+    #[test]
+    fn a_background_check_that_verifies_the_sign_in_keeps_it() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::Clean);
+        assert!(signed_in_as_before(&adopt(&account)));
+        account.port.lock().unwrap().shutdown();
+    }
+
+    /// The run's first line: `saved sign-in no longer active after verification`, logged in the
+    /// middle of a billed operation. The check verified the sign-in; only its follow-up status
+    /// read lost the identity barrier to the operation publishing its bearer.
+    #[test]
+    fn a_status_read_raced_by_a_billed_operation_does_not_end_the_signed_in_view() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::StatusReadRaced);
+        assert!(signed_in_as_before(&account.port.lock().unwrap().view()), "the pending result does not show through the view");
+        let view = adopt(&account);
+        assert!(signed_in_as_before(&view), "one check that could not re-read its own verified sign-in changed the view: {view:?}");
+        let mut port = account.port.lock().unwrap();
+        assert!(port.take_lifecycle_event().is_none());
+        assert!(port.identity_binding.is_some());
+        port.shutdown();
+    }
+
+    /// The run's second line: `saved sign-in check failed (identity storage could not be used)`.
+    #[test]
+    fn an_unreadable_identity_store_does_not_end_the_signed_in_view_at_once() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::IdentityStoreUnreadable);
+        assert!(signed_in_as_before(&account.port.lock().unwrap().view()), "the pending result does not show through the view");
+        let view = adopt(&account);
+        assert!(signed_in_as_before(&view), "one check that could not read the store changed the view: {view:?}");
+        // The next check reads the store again and settles the question.
+        account.background_check(Check::Clean);
+        assert!(signed_in_as_before(&adopt(&account)));
+        assert!(account.port.lock().unwrap().unsettled.is_none(), "a settled check clears the count");
+        account.port.lock().unwrap().shutdown();
+    }
+
+    /// The product credential store answering nothing is not a different sign-in: the identity
+    /// lifecycle has just confirmed the same login and nothing was revoked in this process.
+    #[test]
+    fn an_unreadable_product_store_is_not_reported_as_a_changed_session() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::ProductStoreUnreadable);
+        let view = adopt(&account);
+        assert!(signed_in_as_before(&view), "{view:?}");
+        account.port.lock().unwrap().shutdown();
+    }
+
+    #[test]
+    fn consecutive_unsettled_checks_keep_the_view_up_to_the_restore_budget_and_no_further() {
+        let account = LiveAccount::signed_in();
+        for attempt in 1..RESTORE_MAX_FAILURES {
+            account.background_check(Check::IdentityStoreUnreadable);
+            let view = adopt(&account);
+            assert!(signed_in_as_before(&view), "unsettled check {attempt} of {RESTORE_MAX_FAILURES}: {view:?}");
+        }
+        account.background_check(Check::IdentityStoreUnreadable);
+        assert_eq!(account.port.lock().unwrap().view().sign_in_state, SignInState::Recovering, "the last one shows through the view");
+        let view = adopt(&account);
+        assert!(!view.signed_in, "the sign-in could not be confirmed {RESTORE_MAX_FAILURES} times in a row: {view:?}");
+        assert_eq!(view.sign_in_state, SignInState::Recovering);
+        assert_eq!(view.account_label.as_deref(), Some(live::ACCOUNT), "the label stays while recovering");
+        {
+            let mut port = account.port.lock().unwrap();
+            assert!(port.take_lifecycle_event().is_none(), "an unconfirmed sign-in is not a sign-out");
+            assert!(port.identity_binding.is_some(), "the same login is still checked");
+        }
+        // The same login confirms on a later check and the view returns by itself.
+        account.background_check(Check::Clean);
+        assert!(signed_in_as_before(&adopt(&account)));
+        account.port.lock().unwrap().shutdown();
+    }
+
+    #[test]
+    fn an_unsettled_check_past_the_restore_time_budget_shows_recovering() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::IdentityStoreUnreadable);
+        assert!(signed_in_as_before(&adopt(&account)));
+        let earlier = Instant::now().checked_sub(RESTORE_BUDGET).expect("the monotonic clock is older than the budget");
+        account.port.lock().unwrap().unsettled.as_mut().expect("one unsettled check is counted").started = earlier;
+        // No further result is needed: the budget is read on every poll.
+        let view = adopt(&account);
+        assert_eq!(view.sign_in_state, SignInState::Recovering, "{view:?}");
+        account.port.lock().unwrap().shutdown();
+    }
+
+    #[test]
+    fn a_signed_out_identity_revokes_at_once_whatever_came_before() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::IdentityStoreUnreadable);
+        assert!(signed_in_as_before(&adopt(&account)));
+        account.background_check(Check::SignedOut);
+        let view = adopt(&account);
+        assert!(!view.signed_in && view.account_label.is_none(), "{view:?}");
+        let mut port = account.port.lock().unwrap();
+        assert_eq!(port.take_lifecycle_event(), Some(LifecycleEvent::SignedOut));
+        assert!(port.identity_binding.is_none());
+        assert!(port.runtime.credentials.is_revoked() || port.runtime.credentials.authenticated_scope().is_none());
+        port.shutdown();
+    }
+
+    #[test]
+    fn a_different_saved_login_ends_the_signed_in_view_at_once() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::DifferentLogin);
+        let view = adopt(&account);
+        assert!(!view.signed_in, "{view:?}");
+        assert_eq!(view.sign_in_state, SignInState::Recovering);
+        assert!(!account.port.lock().unwrap().runtime.identity_ready.load(Ordering::Acquire));
+        account.port.lock().unwrap().shutdown();
+    }
+
+    #[test]
+    fn a_verified_check_whose_proof_no_longer_matches_ends_the_signed_in_view_at_once() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::Clean);
+        // The check verified the login it was started for; the port's own binding moved since.
+        account.port.lock().unwrap().identity_binding.as_mut().unwrap().generation += 1;
+        let view = adopt(&account);
+        assert!(!view.signed_in, "{view:?}");
+        assert_eq!(view.sign_in_state, SignInState::Recovering);
+        account.port.lock().unwrap().shutdown();
+    }
+
+    /// Which results of one check leave the question open. Everything else is an answer and is
+    /// acted on at once, as before.
+    #[test]
+    fn only_a_check_that_could_not_tell_is_unsettled() {
+        let session = active_session();
+        let scope = session.authenticated_scope().unwrap();
+        let account = scope.account().as_str().to_owned();
+        let active = |account: &str, login_generation| IdentityStatus::Active {
+            account_id: account.to_owned(), login_generation, token_generation: 1, expires_at_unix: 0, email: None,
+        };
+        let pending = |account: &str| IdentityStatus::PendingVerification { account_id: account.to_owned() };
+        let verified = || Ok((scope.clone(), 7));
+        for (case, result, status, unsettled) in [
+            ("verified and active", verified(), active(&account, 7), false),
+            ("verified, status read lost the barrier", verified(), IdentityStatus::Recovering, true),
+            ("verified, a renewal by another caller is pending", verified(), pending(&account), true),
+            ("verified, then a newer login", verified(), active(&account, 8), false),
+            ("verified, then another account", verified(), active("acct_other", 7), false),
+            ("verified, then another account pending", verified(), pending("acct_other"), false),
+            ("verified, then signed out", verified(), IdentityStatus::SignedOut, false),
+            ("storage unreadable", Err(IdentityError::Storage), IdentityStatus::Recovering, true),
+            ("lifecycle busy", Err(IdentityError::Busy), active(&account, 7), true),
+            ("service unavailable", Err(IdentityError::Transient), active(&account, 7), true),
+            ("deferred by cooldown", Err(IdentityError::Throttled(Duration::from_secs(5))), active(&account, 7), true),
+            ("service unavailable and no verified login left", Err(IdentityError::Transient), IdentityStatus::Recovering, false),
+            ("deferred with no verified login left", Err(IdentityError::Throttled(Duration::from_secs(5))), IdentityStatus::Recovering, false),
+            ("a replaced credential waits for its verification", Err(IdentityError::VerificationPending), pending(&account), false),
+            ("service unavailable while a renewal is pending", Err(IdentityError::Transient), pending(&account), false),
+            ("unreadable, and the store now holds another account", Err(IdentityError::Storage), active("acct_other", 9), false),
+            ("busy while a sign-out lands", Err(IdentityError::Busy), IdentityStatus::SignedOut, false),
+            ("signed out", Err(IdentityError::SignedOut), IdentityStatus::SignedOut, false),
+            ("session changed", Err(IdentityError::SessionChanged), active(&account, 7), false),
+            ("rejected by the server", Err(IdentityError::Rejected), active(&account, 7), false),
+            ("invalid response", Err(IdentityError::Protocol), active(&account, 7), false),
+            ("client too old", Err(IdentityError::VersionUnsupported), active(&account, 7), false),
+            ("not configured", Err(IdentityError::NotConfigured), IdentityStatus::Recovering, false),
+        ] {
+            assert_eq!(check_unsettled(&account, &result, &status), unsettled, "{case}");
+        }
+    }
+
+    /// A sign-out by another process is an answer even while that process holds the identity
+    /// barrier: its marker is already in the product credential store.
+    #[test]
+    fn a_sign_out_in_progress_in_another_process_ends_the_signed_in_view_at_once() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::SignOutInProgressElsewhere);
+        assert_eq!(account.port.lock().unwrap().view().sign_in_state, SignInState::Recovering, "the pending result shows through the view");
+        let view = adopt(&account);
+        assert!(!view.signed_in, "a busy lifecycle hid another process's sign-out: {view:?}");
+        assert_eq!(view.sign_in_state, SignInState::Recovering);
+        assert!(account.port.lock().unwrap().unsettled.is_none());
+        account.port.lock().unwrap().shutdown();
+    }
+
+    /// The finished check of a port, replaced by a deferred one that could not tell.
+    fn deferred_unsettled_result(account: &LiveAccount) {
+        let port = account.port.lock().unwrap();
+        let mut shared = port.restart.as_ref().expect("the last check's job").shared.lock().unwrap();
+        shared.status = Some(IdentityStatus::Recovering);
+        shared.scope = None;
+        shared.retry_at = Some(Instant::now() + RESTORE_BUDGET);
+        shared.unsettled = true;
+        shared.done = true;
+    }
+
+    /// A deferred check spends time only, and the time budget ends without waiting for it.
+    #[test]
+    fn deferred_unsettled_checks_spend_only_time_and_the_time_budget_ends_between_checks() {
+        let account = LiveAccount::signed_in();
+        account.background_check(Check::Clean);
+        assert!(signed_in_as_before(&adopt(&account)));
+        for _ in 0..=RESTORE_MAX_FAILURES {
+            deferred_unsettled_result(&account);
+            assert!(signed_in_as_before(&adopt(&account)), "a deferred check is not counted as one that ran");
+        }
+        assert_eq!(account.port.lock().unwrap().unsettled.as_ref().map(|window| window.failures), Some(0));
+        // The next check is up to the whole budget away; the view does not wait for it.
+        let earlier = Instant::now().checked_sub(RESTORE_BUDGET).expect("the monotonic clock is older than the budget");
+        account.port.lock().unwrap().unsettled.as_mut().unwrap().started = earlier;
+        let view = adopt(&account);
+        assert_eq!(view.sign_in_state, SignInState::Recovering, "{view:?}");
+        assert!(!view.signed_in);
+        assert_eq!(view.account_label.as_deref(), Some(live::ACCOUNT));
+        let mut port = account.port.lock().unwrap();
+        assert!(port.unsettled.is_none() && port.take_lifecycle_event().is_none() && port.identity_binding.is_some());
+        port.shutdown();
     }
 }
