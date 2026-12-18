@@ -156,9 +156,109 @@ pub struct CreateDraft {
 pub struct GoalDelegation {
     pub description: String,
     pub design: String,
-    pub requirements: Vec<String>,
+    pub requirements: Vec<DelegatedRequirement>,
     #[serde(default)]
     pub extract: bool,
+}
+
+/// One requirement of a handoff: the person's own words, and the limit the app measures
+/// when they chose one. `Manual` is plain text the person checks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DelegatedRequirement {
+    pub text: String,
+    pub constraint: kinds::Constraint,
+}
+
+impl From<&str> for DelegatedRequirement {
+    fn from(text: &str) -> Self {
+        Self { text: text.into(), constraint: kinds::Constraint::Manual }
+    }
+}
+
+impl From<String> for DelegatedRequirement {
+    fn from(text: String) -> Self {
+        Self { text, constraint: kinds::Constraint::Manual }
+    }
+}
+
+/// The limit beside a requirement's text, as the panel's pages send and read it: the same
+/// shape the requirement card uses.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum DelegatedLimit {
+    Manual,
+    Volume { design: String, max_mm3: f64 },
+    Envelope { design: String, max_mm: [f64; 3] },
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TypedRequirement {
+    text: String,
+    constraint: DelegatedLimit,
+}
+
+/// Plain text alone is a requirement a person checks, exactly as the form has always sent it.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum DelegatedRequirementWire {
+    Text(String),
+    Typed(TypedRequirement),
+}
+
+impl<'de> serde::Deserialize<'de> for DelegatedRequirement {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match DelegatedRequirementWire::deserialize(deserializer)? {
+            DelegatedRequirementWire::Text(text) => text.into(),
+            DelegatedRequirementWire::Typed(TypedRequirement { text, constraint }) => Self {
+                text,
+                constraint: match constraint {
+                    DelegatedLimit::Manual => kinds::Constraint::Manual,
+                    DelegatedLimit::Volume { design, max_mm3 } => kinds::Constraint::VolumeLimit { path: design, max_mm3 },
+                    DelegatedLimit::Envelope { design, max_mm } => kinds::Constraint::Envelope { path: design, max_mm },
+                },
+            },
+        })
+    }
+}
+
+impl serde::Serialize for DelegatedRequirement {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let constraint = match &self.constraint {
+            kinds::Constraint::Manual => return DelegatedRequirementWire::Text(self.text.clone()).serialize(serializer),
+            kinds::Constraint::VolumeLimit { path, max_mm3 } => DelegatedLimit::Volume { design: path.clone(), max_mm3: *max_mm3 },
+            kinds::Constraint::Envelope { path, max_mm } => DelegatedLimit::Envelope { design: path.clone(), max_mm: *max_mm },
+        };
+        DelegatedRequirementWire::Typed(TypedRequirement { text: self.text.clone(), constraint }).serialize(serializer)
+    }
+}
+
+impl GoalDelegation {
+    /// What is wrong with a requirement's limit, decided from the handoff alone: a limit must be
+    /// on the design the goal is for and within what the app can measure. It reads nothing.
+    pub fn limit_fault(&self) -> Option<String> {
+        self.requirements.iter().find_map(|requirement| {
+            match &requirement.constraint {
+                kinds::Constraint::VolumeLimit { path, .. } | kinds::Constraint::Envelope { path, .. }
+                    if path != &self.design => return Some("a requirement's limit names a design the goal is not for".into()),
+                _ => {}
+            }
+            kinds::validate_constraint(&requirement.constraint).err().map(|error| error.to_string())
+        })
+    }
+
+    /// Everything a handoff must satisfy before any of it is recorded. It reads nothing.
+    pub fn validate(&self) -> Result<(), StoreError> {
+        if self.description.trim().is_empty() || self.description.len() > 8_000 || self.requirements.len() > 64
+            || self.requirements.iter().any(|requirement| requirement.text.trim().is_empty() || requirement.text.len() > 800)
+        {
+            return Err(StoreError::Refused("the handoff needs a person's goal and valid requirement text".into()));
+        }
+        match self.limit_fault() {
+            Some(fault) => Err(StoreError::Refused(fault)),
+            None => Ok(()),
+        }
+    }
 }
 
 fn require_inventory_design(git: &Git, base: &str, path: &str) -> Result<(), StoreError> {
@@ -707,11 +807,15 @@ impl WorkItems {
         &self, actor: &Actor, request: &str, draft: &GoalDelegation, verify_only: bool,
     ) -> Result<String, StoreError> {
         format::safe_id(request)?;
-        if actor.is_agent() || draft.description.trim().is_empty() || draft.description.len() > 8_000
-            || draft.requirements.len() > 64 || draft.requirements.iter().any(|text| text.trim().is_empty() || text.len() > 800)
-        {
+        if actor.is_agent() {
             return Err(StoreError::Refused("the handoff needs a person's goal and valid requirement text".into()));
         }
+        draft.validate()?;
+        // Build every requirement before the first write: a handoff with one requirement
+        // that cannot be recorded leaves none of the others behind.
+        let detached = draft.requirements.iter()
+            .map(|requirement| self.person_requirement_draft(actor, &requirement.text, "", requirement.constraint.clone()))
+            .collect::<Result<Vec<_>, _>>()?;
         let goal_id = reserved_panel_id(request, "goal");
         let existing = self.local_definition(&goal_id)?;
         if existing.is_none() && !verify_only {
@@ -719,9 +823,8 @@ impl WorkItems {
         }
         let verify_only = verify_only || existing.is_some();
         let mut requirements = Vec::new();
-        for (index, text) in draft.requirements.iter().enumerate() {
+        for (index, detached) in detached.into_iter().enumerate() {
             let id = reserved_panel_id(request, &format!("requirement/{index}"));
-            let detached = self.person_requirement_draft(actor, text, "", kinds::Constraint::Manual)?;
             let (_, bytes, _) = self.ensure_panel_created(actor, &id, detached, verify_only)?;
             requirements.push((id, bytes));
         }

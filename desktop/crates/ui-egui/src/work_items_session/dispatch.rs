@@ -315,6 +315,17 @@ impl WorkFailure {
         Self { words, ..Self::new(Reason::Invalid) }
     }
 
+    /// Any other write whose own parameters the project cannot use. Like a create, it is
+    /// refused from the parameters alone, before the project is opened and before a billing
+    /// operation exists: an invalid request that was not performed.
+    fn write_refused(refusal: command::WindowWriteRefusal) -> Self {
+        let words = match refusal {
+            command::WindowWriteRefusal::CheckInputsAndFiles => Some("ui.window_work_action_check_inputs_or_files"),
+            command::WindowWriteRefusal::Invalid => None,
+        };
+        Self { words, ..Self::new(Reason::Invalid) }
+    }
+
     fn response(self, app: &SolveApp) -> Value {
         self.response_in(crate::i18n::Locale::for_language(&app.preferences.language))
     }
@@ -812,6 +823,19 @@ pub(crate) fn capture(
         )
     {
         return Err(WorkFailure::create_refused(refusal));
+    }
+    // The same for the other writes whose parameters the project checks before it opens
+    // anything (a reported check, a new decision): their shape is decided here, by the
+    // project's own check, so a call it rejects never reaches the worker.
+    if kind != Kind::Create
+        && action.writes()
+        && let Some(refusal) = command::window_write_refusal(
+            &work_host(&lease),
+            kind.command(),
+            params.get("params").unwrap_or(&Value::Null),
+        )
+    {
+        return Err(WorkFailure::write_refused(refusal));
     }
     let phase_destination = if kind == Kind::Create && params["params"]["kind"] == "goal" {
         Some(WorkItems::phase_destination(lease.project(), lease.goal()).map_err(read_failure)?)
@@ -1851,6 +1875,32 @@ fn inspected_item(raw: &Value, summary: Value) -> Value {
     item
 }
 
+/// The project's reason for a requirement that carries no limit at all: a person checks it at
+/// acceptance, so the goal can still go to review.
+const UNCOVERED_NO_LIMIT: &str = "no measurable constraint";
+/// The measurer's own reasons for a limit on a design it does not cover, matched whole: a host
+/// test measures a real design that is not a single box, so a change in this wording fails
+/// there instead of silently becoming the general sentence.
+const UNCOVERED_NOT_A_SINGLE_BOX: [&str; 2] = [
+    "the local volume method only covers a self-contained single box",
+    "the local envelope method only covers a design with one box feature",
+];
+
+/// Why the app could not measure a requirement, in words the Assistant can repeat to a person:
+/// no item id, file or path. Only a requirement without a limit is the person's to check at
+/// acceptance. A limit the app cannot measure keeps the goal from review until the person
+/// changes the requirement (Tickets lets them edit it) or decides about it (a decision can
+/// excuse it for one design version), so those sentences promise nothing else.
+fn uncovered_reason(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some(UNCOVERED_NO_LIMIT) =>
+            "This requirement has no measurable limit, so the app cannot check it. A person checks it.",
+        Some(text) if UNCOVERED_NOT_A_SINGLE_BOX.contains(&text) =>
+            "The app measures only a design that is a single box, so it cannot measure this limit on this design. The goal cannot go to review until the person changes this requirement or decides about it.",
+        _ => "The app could not measure this limit on this design. The goal cannot go to review until the person changes this requirement or decides about it.",
+    }
+}
+
 fn chat_result(kind: Kind, value: Value, bound: Option<&str>) -> Value {
     let item = |item: &Value| {
         let links: Vec<_> = item["links"]
@@ -1885,9 +1935,14 @@ fn chat_result(kind: Kind, value: Value, bound: Option<&str>) -> Value {
         }
         Kind::OpenDecisions => json!({"decisions":items("decisions")}),
         Kind::Gate => {
-            let requirements: Vec<_> = value["requirements"].as_array().into_iter().flatten().map(|row|
-                json!({"id":row["id"], "verdict":row["verdict"], "decision":row["decision"]})
-            ).collect();
+            let requirements: Vec<_> = value["requirements"].as_array().into_iter().flatten().map(|row| {
+                let mut shown = json!({"id":row["id"], "verdict":row["verdict"], "decision":row["decision"]});
+                // An uncovered row says why, so the Assistant does not try to change it with tools.
+                if row["verdict"] == "uncovered" {
+                    shown["reason"] = json!(uncovered_reason(row["reason"].as_str()));
+                }
+                shown
+            }).collect();
             json!({"current":value["current"], "satisfied":value["satisfied"], "openDecisions":value["openDecisions"],
                 "unintegratedTickets":value["unintegratedTickets"], "requirements":requirements,
                 "confirmedRequirements":value["confirmedRequirements"]})

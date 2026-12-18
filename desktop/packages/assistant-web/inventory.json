@@ -258,6 +258,7 @@
     "src/tickets/GitIdentity.tsx",
     "src/tickets/GoalView.tsx",
     "src/tickets/ReadOnlyNotice.tsx",
+    "src/tickets/RequirementLimit.tsx",
     "src/tickets/TicketView.tsx",
     "src/tickets/View.tsx",
     "src/tickets/WorkItemDefinitionForm.tsx",
@@ -1551,8 +1552,8 @@
       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
     },
     "assistant.js": {
-      "bytes": 2043594,
-      "sha256": "4175bc48e504e0e3ac1079924a539ba9c9a67902449cf1c10d6383fcd841e5c5"
+      "bytes": 2046046,
+      "sha256": "a8cc52993de7a572601141329fac0aff842f2d9730a2fa74307f861721a8344b"
     },
     "index.html": {
       "bytes": 822,

@@ -5131,6 +5131,55 @@ fn window_work_create_the_project_cannot_use_is_an_invalid_request_that_was_not_
     }
 }
 
+/// One Assistant Work Items write through the in-app bridge, approved by the person.
+fn bridge_write(host: &mut Host, scope: &intcad_entitlement::AuthenticatedHostScope, name: &str, arguments: Value) -> Value {
+    let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}
+    }));
+    settle_matrix_tool(host, reply, Some(true))
+}
+
+#[test]
+fn window_work_write_the_project_rejects_for_its_shape_is_an_invalid_request_that_was_not_performed() {
+    let mut host = Host::new("write-invalid-shape");
+    let goal = inbox_goal(&host, "Bound goal");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (billing, scope) = SaveBridgeAccount::install(&mut host);
+    let before = host.git_text(&["show-ref"]);
+    let unverified = "The result could not be verified. Check Part Tickets before trying again.";
+    let either = "A check takes either the result you report with its inputs, or the project files and requirements it covers, not both. Nothing was recorded.";
+    let invalid = "This action could not use the information it was given.";
+    let inputs = json!({"paths":[],"requirements":[],"selection":"whole_design","method":"measure","version":"1","units":"mm3"});
+    for (name, arguments, words) in [
+        // The real run: reported inputs together with requirements, and no files.
+        ("work_item.check", json!({"item":goal,"result":"pass","inputs":inputs,"requirements":["limit"]}), either),
+        ("work_item.check", json!({"item":goal,"result":"pass","inputs":inputs,"paths":["Box.sc"]}), either),
+        ("work_item.check", json!({"item":goal,"result":"pass"}), invalid),
+        ("work_item.check", json!({"item":goal,"result":"pass","paths":[]}), invalid),
+        ("work_item.check", json!({"item":goal,"result":"pass","inputs":{"paths":"Box.sc"}}), invalid),
+        // Another write whose own shape the project rejects before it opens the project.
+        ("work_item.open_decision", json!({"title":"Choose","resolves":[goal],"alternatives":[{"id":"only-an-id"}]}), invalid),
+    ] {
+        let reply = bridge_write(&mut host, &scope, name, arguments.clone());
+        let refusal = &reply["result"]["structuredContent"];
+        assert_eq!(reply["result"]["isError"], true, "{name} {arguments}: {reply}");
+        assert_eq!(refusal["errorDetails"]["code"], "INVALID_REQUEST", "{name} {arguments}: {reply}");
+        assert_ne!(refusal["error"], unverified, "{name} {arguments}: nothing was attempted, so nothing is unverified");
+        assert_eq!(refusal["error"], words, "{name} {arguments}: {reply}");
+        assert_eq!(refusal["errorDetails"]["message"], words, "{name} {arguments}: {reply}");
+        assert_eq!(host.git_text(&["show-ref"]), before, "{name} {arguments}: the refused write moved nothing");
+        // Not performed: no operation was opened, so none is left unsettled, unknown or charged.
+        assert!(billing.begun.lock().unwrap().is_empty(), "{name} {arguments}: an operation was billed");
+        assert!(billing.finalized.lock().unwrap().is_empty(), "{name} {arguments}: an operation was settled");
+    }
+    // A well-formed report is still recorded and billed once.
+    let reply = bridge_write(&mut host, &scope, "work_item.check", json!({"item":goal,"result":"pass","inputs":inputs}));
+    assert_eq!(reply["result"]["structuredContent"]["ok"], true, "{reply}");
+    assert_ne!(host.git_text(&["show-ref"]), before, "the well-formed report was recorded");
+    assert_eq!(*billing.finalized.lock().unwrap(), [intcad_entitlement::BillingResult::Succeeded]);
+}
+
 #[test]
 fn window_work_end_to_end_paid_save_and_record_failure() {
     use intcad_entitlement::{BillingResult, OperationStore, SettlementIntent};
