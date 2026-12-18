@@ -166,12 +166,17 @@ await fixture(async function editedRequirementListNeverMovesALimit(page, push, l
   for (const [axis, value] of [[words.axisX, '1'], [words.axisY, '2'], [words.axisZ, '3']]) {
     await rows.nth(0).getByLabel(axis, { exact: true }).fill(value);
   }
-  await list.fill('Weighs little\nLooks good');
-  assert.deepEqual(await kinds(), ['manual', 'manual'], `${name}: a same-length replacement clears the changed lines`);
+  await list.fill('Keep the corners sharp\nVolume at most 20,000 cubic millimeters\nStays put');
+  await list.fill('Weighs little\nLooks good\nStays put');
+  assert.deepEqual(await kinds(), ['manual', 'manual', 'manual'], `${name}: a same-length replacement clears the changed lines`);
   assert.equal(await cleared.count(), 1);
-  // Editing again without clearing anything removes the notice.
+  // Going on typing in a line whose limit was cleared keeps the notice in view.
+  await list.fill('Weighs very little\nLooks good\nStays put');
+  assert.equal(await cleared.count(), 1, `${name}: the notice stays while the person finishes the changed line`);
+  // Editing another line without clearing anything removes it.
+  await list.fill('Weighs very little\nLooks good\nStays put here');
+  assert.equal(await cleared.count(), 0, `${name}: an edit elsewhere that clears nothing removes the notice`);
   await list.fill('Weighs very little\nLooks good');
-  assert.equal(await cleared.count(), 0, `${name}: an edit that clears nothing removes the notice`);
 
   // Splitting a line clears it; so does joining two.
   await setVolume(0, '7');
@@ -205,6 +210,110 @@ await fixture(async function editedRequirementListNeverMovesALimit(page, push, l
     { text: 'Fits the pocket', constraint: { kind: 'envelope', design: 'Box.sc', max_mm: [5.7, 11, 23] } },
     { text: 'Is small', constraint: { kind: 'volume', design: 'Box.sc', max_mm3: 4350 } },
   ], `${name}: converted limits are stored as the person meant them`);
+  console.log(`${name}: passed`);
+});
+
+await fixture(async function replacedRequirementLineLosesItsLimit(page, push, language, strings) {
+  const zh = language === 'zh';
+  const name = `replacedRequirementLineLosesItsLimit (${language})`;
+  const words = { type: strings.workItemsInboxCheckType, manual: strings.workItemsInboxManual, volume: strings.workItemsInboxVolume,
+    envelope: strings.workItemsInboxEnvelope, units: strings.workItemsInboxUnits, design: strings.workItemsHandoffDesign,
+    axisX: strings.workItemsInboxAxisX, axisY: strings.workItemsInboxAxisY, axisZ: strings.workItemsInboxAxisZ };
+  const designs = [{ path: 'Box.sc', name: 'Box' }];
+  await push({
+    workItems: { context: '1', items: [], detail: null, error: null, createBase: { reference: 'refs/heads/main', tip: 'private' } },
+    workItemsInbox: { loaded: true, goals: [], requests: [], designs, words },
+    workItemsDelegationDesigns: designs,
+  });
+  await page.getByRole('button', { name: zh ? '新目标' : 'New goal', exact: true }).click();
+  await page.locator('#work-item-title').fill('Make the box fit the pocket');
+  const list = page.locator('#work-item-goal-requirements');
+  const rows = page.locator('[data-work-items-handoff-requirement]');
+  const kinds = () => rows.evaluateAll(nodes => nodes.map(node => node.querySelector('select').value));
+  const cleared = page.getByText(strings.workItemsHandoffLimitsCleared, { exact: true });
+  const second = 'Keep the corners sharp';
+  // Start each case from the reviewer's line with its 20000 mm3 limit.
+  const start = async () => {
+    await list.fill('placeholder');
+    await list.fill(`Volume at most 20000\n${second}`);
+    await rows.nth(0).getByLabel(words.type, { exact: true }).selectOption('volume');
+    await rows.nth(0).getByLabel(words.volume, { exact: true }).fill('20000');
+    assert.deepEqual(await kinds(), ['volume', 'manual']);
+    assert.equal(await cleared.count(), 0);
+  };
+  const select = (from, to) => list.evaluate((node, [from, to]) => { node.focus(); node.setSelectionRange(from, to); }, [from, to]);
+  // What a paste does to the field: the selected range is replaced in one input of type insertFromPaste.
+  const paste = (from, to, text) => list.evaluate((node, [from, to, text]) => {
+    node.focus();
+    node.setSelectionRange(from, to);
+    node.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertFromPaste', data: text, bubbles: true, cancelable: true }));
+    const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    set.call(node, node.value.slice(0, from) + text + node.value.slice(to));
+    node.setSelectionRange(from + text.length, from + text.length);
+    node.dispatchEvent(new InputEvent('input', { inputType: 'insertFromPaste', data: text, bubbles: true }));
+  }, [from, to, text]);
+  const line = 'Volume at most 20000'.length;
+  const volumeStays = async why => {
+    assert.deepEqual(await kinds(), ['volume', 'manual'], `${name}: ${why}`);
+    assert.equal(await rows.nth(0).getByLabel(words.volume, { exact: true }).inputValue(), '20000', `${name}: ${why}`);
+    assert.equal(await cleared.count(), 0, `${name}: ${why}`);
+  };
+  const volumeGone = async why => {
+    assert.deepEqual(await kinds(), ['manual', 'manual'], `${name}: ${why}`);
+    assert.equal(await cleared.count(), 1, `${name}: ${why} (the notice shows)`);
+  };
+
+  // The whole requirement replaced by a different one, by paste.
+  await start();
+  await paste(0, line, 'Fits in 10 x 10 x 10 mm');
+  assert.equal(await list.inputValue(), `Fits in 10 x 10 x 10 mm\n${second}`);
+  await volumeGone('a pasted replacement does not inherit the old limit');
+  // The same when the pasted line happens to begin like the old one.
+  await start();
+  await paste(0, line, 'Volume of the pocket is free');
+  await volumeGone('a whole line replaced by paste is a new requirement even if it starts alike');
+  // Select the line and type the new requirement over it.
+  await start();
+  await select(0, line);
+  await page.keyboard.type('Fits in 10 x 10 x 10 mm');
+  assert.equal(await list.inputValue(), `Fits in 10 x 10 x 10 mm\n${second}`);
+  await volumeGone('typing over the selected line does not inherit the old limit');
+  await start();
+  await select(0, line);
+  await page.keyboard.type('Very smooth finish');
+  await volumeGone('typing over the selected line resets even when the first letter is the same');
+  // Nothing of the old line survives, however the change arrived.
+  await start();
+  await list.fill(`Fits in 10 x 10 x 10 mm\n${second}`);
+  await volumeGone('a line with nothing left of the old words is a new requirement');
+  // Clear the line, then type new words.
+  await start();
+  await select(0, line);
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('Looks good');
+  assert.equal(await list.inputValue(), `Looks good\n${second}`);
+  await volumeGone('a cleared and retyped line starts again as plain text');
+
+  // Edits inside the line keep its limit.
+  await start();
+  await select('Volume at most '.length, line);
+  await page.keyboard.type('25000');
+  assert.equal(await list.inputValue(), `Volume at most 25000\n${second}`);
+  await volumeStays('correcting the number in the line keeps its limit');
+  await start();
+  await select(line, line);
+  await page.keyboard.type(' in total');
+  assert.equal(await list.inputValue(), `Volume at most 20000 in total\n${second}`);
+  await volumeStays('appending words keeps the limit');
+  await start();
+  await select(line, line);
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  await volumeStays('backspacing in the line keeps the limit');
+  await start();
+  await paste('Volume'.length, 'Volume'.length, ' of the part');
+  assert.equal(await list.inputValue(), `Volume of the part at most 20000\n${second}`);
+  await volumeStays('a paste into the middle of a line keeps the limit');
   console.log(`${name}: passed`);
 });
 

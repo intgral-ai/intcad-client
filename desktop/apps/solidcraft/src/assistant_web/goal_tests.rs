@@ -13921,7 +13921,9 @@ fn the_model_only_chain_says_what_an_uncovered_requirement_means() {
     assert!(text.contains("If the reason says the requirement has no measurable limit, the person checks it themselves."), "{text}");
     assert!(text.contains("Any other reason means the app could not measure this design for that limit: stop and tell the person which requirement the app could not measure and that they need to change it or decide about it, and do not say the goal is ready for review."), "{text}");
     // Ready for review is said only when the gate would really let the person open the review.
-    assert!(text.contains("only when every requirement is `pass` or is `uncovered` for having no measurable limit, no verdict is `miss`, and `openDecisions` and `unintegratedTickets` are both empty"), "{text}");
+    // It mirrors the gate's own rule for opening the review, waived requirements included.
+    assert!(text.contains("only when `current` is true, `openDecisions` and `unintegratedTickets` are both empty, and every requirement is `pass`, `waived`, `pending`, or `uncovered` for having no measurable limit"), "{text}");
+    assert!(text.contains("Any other verdict (`miss`, `not_in_candidate`, `missing_task_branch`) is not ready."), "{text}");
     assert!(text.contains("naming the requirements they must check themselves"), "{text}");
     assert!(!text.contains("every requirement is either `pass` or `uncovered`"), "{text}");
     // The stop rule replaces "repeat until the gate passes", which an uncovered row never does.
