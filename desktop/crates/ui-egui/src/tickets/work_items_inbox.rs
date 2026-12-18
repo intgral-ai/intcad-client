@@ -9,6 +9,13 @@ use crate::{SolveApp, account::RecordWriter, work_items_session::{self, WindowCo
 
 const RECHECK: Duration = Duration::from_secs(2);
 const INCOMPLETE_RECHECK: Duration = Duration::from_secs(10);
+/// How many scans in a row may be overtaken by a write and simply be made again. A write the
+/// Assistant makes can land during a routine scan; its usual burst is four writes close
+/// together (save, integrate, publish, integrate), each of which can overtake one scan. A
+/// fifth overtaken scan in a row means the records are not holding still, and the read is
+/// reported incomplete like any other read that could not finish. Scans made again start at
+/// once and each takes a fraction of a second, so that point is reached in about a second.
+const OVERTAKEN_RETRIES: u32 = 4;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -699,6 +706,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             ctx.request_repaint_after(Duration::from_millis(50));
             return;
         }
+        let mut again = false;
         if *requested == state.snapshot.generation {
             if !matches!(result, Ok(Ok(Scan::Overtaken))) {
                 state.overtaken = 0;
@@ -738,13 +746,31 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                     state.overtaken += 1;
                     #[cfg(feature = "test-support")]
                     { state.overtaken_total += 1; }
-                    read_failed(state, false);
+                    // A write landed while this scan was reading. That is no failure to read:
+                    // the last complete reading stays exactly as it is, as it does between any
+                    // write and the next scan, and the scan is made again at once. Every write
+                    // checks the records themselves, never this reading. With no complete
+                    // reading to keep, or when scan after scan is overtaken, it is an incomplete
+                    // read as before.
+                    let complete = state.snapshot.loaded && state.snapshot.read_notice.is_none();
+                    if complete && state.overtaken <= OVERTAKEN_RETRIES {
+                        again = true;
+                    } else {
+                        state.overtaken = 0;
+                        read_failed(state, false);
+                    }
                 }
                 result => read_failed(state, matches!(result, Ok(Err(StoreError::Git(GitError::ReadLimited))))),
             }
         }
         state.reading = None;
-        let delay = if state.snapshot.read_notice.is_some() { INCOMPLETE_RECHECK } else { RECHECK };
+        let delay = if again {
+            Duration::ZERO
+        } else if state.snapshot.read_notice.is_some() {
+            INCOMPLETE_RECHECK
+        } else {
+            RECHECK
+        };
         state.next = Some(Instant::now() + delay);
     }
     let Some(scope) = state.scope.clone().filter(|scope| scope.live.copy().is_some()) else { return };
