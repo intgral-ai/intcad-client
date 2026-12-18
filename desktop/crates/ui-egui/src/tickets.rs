@@ -3879,6 +3879,21 @@ fn refuse_page_form(app: &mut SolveApp, kind: &str, action: &serde_json::Value, 
 /// taken here ([`act`]); the Assistant's view has no way to them (its `web::act` refuses them).
 /// Every message is answered in the next state (`answered`, the latest few): the page's own number for it (`ask`)
 /// and whether the step was taken, so the page shows a success only for a step that was.
+/// Reread the Work Items list and the selected item, and retire what the older read supported:
+/// the page's Refresh, and an item opened after its branch moved. `false` when the context is
+/// no longer current or a comparison is open, and then nothing was reread.
+#[cfg(not(target_arch = "wasm32"))]
+fn reread_work_items(app: &mut SolveApp, context: &str) -> bool {
+    if !app.tickets.work_items.refresh(context) {
+        return false;
+    }
+    snapshot::dismiss(&mut app.tickets);
+    goal::after_refresh(&mut app.tickets);
+    contribution::after_refresh(&mut app.tickets);
+    work_items_record::read_again(app);
+    true
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result<(), String> {
     // For the Tickets page, a web view: reading order, for whatever this words on the way (#122).
@@ -4409,7 +4424,15 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             let context = action.get("context").and_then(serde_json::Value::as_str).unwrap_or_default();
             let accepted = match kind {
                 "ticket_work_items_open" => action.get("id").and_then(serde_json::Value::as_str)
-                    .is_some_and(|id| app.tickets.work_items.open(context, id)),
+                    .is_some_and(|id| {
+                        // The item's branch moved since the list was read (the Assistant
+                        // integrated into it, say): reread exactly as Refresh does, so the item
+                        // opens as it is now and what the person does next is pinned to that.
+                        if app.tickets.work_items.item_moved(context, id) {
+                            reread_work_items(app, context);
+                        }
+                        app.tickets.work_items.open(context, id)
+                    }),
                 "ticket_work_items_refresh" => {
                     // The legacy board and the unavailable view have no Work Items snapshot.
                     // Refresh is still a real read there: reread the tickets and the saved-changes
@@ -4419,11 +4442,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
                         refresh(app);
                         work_items_record::read_again(app);
                         true
-                    } else if app.tickets.work_items.refresh(context) {
-                        snapshot::dismiss(&mut app.tickets);
-                        goal::after_refresh(&mut app.tickets);
-                        contribution::after_refresh(&mut app.tickets);
-                        work_items_record::read_again(app);
+                    } else if reread_work_items(app, context) {
                         true
                     } else {
                         // A stale context or an open comparison refuses the full reread. It is

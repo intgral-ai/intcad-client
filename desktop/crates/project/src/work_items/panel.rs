@@ -2479,6 +2479,23 @@ impl Panel {
             && self.store.is_some() && self.discovered.iter().any(|item| item.id == id)
     }
 
+    /// Whether a branch that carries this item has moved since the item list was read. The list
+    /// is read when the panel opens a project, after the person's own writes and on Refresh;
+    /// the Assistant's writes and other windows move branches without it. One ref lookup for
+    /// each branch that carries the item, usually one.
+    pub fn item_moved(&self, context: &str, id: &str) -> bool {
+        if !self.snapshot.as_ref().is_some_and(|view| view.context == context && view.comparison.is_none()) {
+            return false;
+        }
+        let (Some(store), Some(item)) = (&self.store, self.discovered.iter().find(|item| item.id == id)) else {
+            return false;
+        };
+        // A ref that cannot be read changes nothing here: the open that follows reports it.
+        item.found.iter().any(|found| {
+            store.git().ref_target(&found.ref_name).is_ok_and(|tip| tip.as_deref() != Some(found.tip.as_str()))
+        })
+    }
+
     pub fn open(&mut self, context: &str, id: &str) -> bool {
         let previous = match self.snapshot.as_ref().filter(|view| view.context == context && view.comparison.is_none()) {
             Some(view) => view.detail.as_ref().filter(|detail| detail.id == id)
