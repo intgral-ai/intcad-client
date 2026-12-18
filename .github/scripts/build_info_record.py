@@ -25,8 +25,8 @@ digest of the reviewed production account file.
 Trust: run this only in a job that has run no candidate code (design W,
 section 3, rule R). The reader never executes the program; it maps its bytes.
 
-The candidate pin on ``main`` (``develop`` at ``3e09e6e``) contains #232 and
-carries this record; a protected build at that pin emits one.
+The candidate pin on ``main`` (``release-candidate/0.1.4`` at ``5c0b918``)
+contains #232 and carries this record; a protected build at that pin emits one.
 """
 from __future__ import annotations
 

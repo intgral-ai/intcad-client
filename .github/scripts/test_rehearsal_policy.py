@@ -140,7 +140,7 @@ class RehearsalBindingTests(unittest.TestCase):
         self.tree = TREE
         self.approved = admission.ApprovedAdmission(
             source=admission.ClientSourcePins(
-                ref="refs/heads/develop",
+                ref="refs/heads/release-candidate/0.1.4",
                 revision=self.source,
                 tree=self.tree,
                 lock_sha256="sha256:" + "3" * 64,
