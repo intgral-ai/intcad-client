@@ -975,6 +975,9 @@ def main(argv=None, environ=None):
     except release_publish.ReleaseListingOverCap:
         print(release_publish.RELEASE_LISTING_REFUSED, file=sys.stderr)
         return 1
+    except intake.producer.Refused:
+        print(REFUSED_MESSAGE, file=sys.stderr)
+        return 1
     except Refused as error:
         print(f"{REFUSED_MESSAGE} {error}", file=sys.stderr)
         return 1

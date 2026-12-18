@@ -864,7 +864,7 @@ def main(argv=None, environ=None):
         else:
             {"prepare": prepare, "readback": readback}[args.phase](
                 args.kind, env, work, context, token=token)
-    except (intake.Refused, intake.Held):
+    except (intake.Refused, Refused, intake.Held):
         print(REFUSED_MESSAGE, file=sys.stderr)
         return 1
     except Exception:

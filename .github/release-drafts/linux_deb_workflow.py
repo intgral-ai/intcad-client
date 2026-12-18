@@ -131,7 +131,8 @@ def main():
             zsync(os.environ)
         else:
             readback(os.environ, args.format)
-    except intake.Refused:
+    except (intake.Refused, deb.Refused, appimage.Refused,
+            appimage_zsync.Refused):
         print(REFUSED_MESSAGE, file=sys.stderr)
         return 1
     except Exception:

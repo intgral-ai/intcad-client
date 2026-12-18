@@ -563,7 +563,7 @@ def main():
         work = intake._runner_temp(env) / f"intcad-format-{args.kind}"
         {"prepare": prepare_format, "build": build_format, "readback": readback}[args.phase](
             args.kind, env, work)
-    except (Refused, intake.Held):
+    except (Refused, intake.Held, intake.producer.Refused):
         print(REFUSED_MESSAGE, file=sys.stderr)
         return 1
     except Exception:

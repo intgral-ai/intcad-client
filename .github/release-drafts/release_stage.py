@@ -1524,7 +1524,7 @@ def main(argv=None, environ=None):
         if arguments.phase != "stage":
             raise Refused("invalid release stage phase")
         stage_from_environment(env, token=token)
-    except (Refused, SystemExit):
+    except (Refused, appimage_producer.Refused, SystemExit):
         print(REFUSED_MESSAGE, file=sys.stderr)
         return 1
     except Exception:

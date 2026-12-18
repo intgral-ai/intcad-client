@@ -1399,7 +1399,7 @@ def main(argv=None, environ=None):
             if token is not None:
                 raise Refused("credential-free step received a read token")
             emit_pins_from_environment(env)
-    except (Refused, SystemExit):
+    except (Refused, producer.Refused, SystemExit):
         print(REFUSED_MESSAGE, file=sys.stderr)
         return 1
     except Exception:

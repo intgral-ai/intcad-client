@@ -3101,6 +3101,9 @@ def main(argv=None):
         else:
             print(HELD_MESSAGE, file=sys.stderr)
         return 78
+    except producer.Refused:
+        print(REFUSED, file=sys.stderr)
+        return 1
     except Refused as error:
         if arguments.mode in ("smoke", "intake", "track"):
             print(f"Linux tarball staging refused: {error}", file=sys.stderr)
