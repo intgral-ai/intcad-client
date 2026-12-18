@@ -2284,14 +2284,11 @@ fn bound_work_items_goal(app: &mut SolveApp) -> Option<String> {
 /// Tool names come from the offered catalog, never a second hard-coded list.
 #[cfg(not(target_arch = "wasm32"))]
 fn work_items_measured_chain(tools: &[String]) -> Option<String> {
+    // The packaged lane's exact spelling of a catalog name, so `execute` never picks another
+    // tool that merely ends in `_execute`.
     let find = |bare: &str| {
-        tools
-            .iter()
-            .find(|name| {
-                name.as_str() == bare
-                    || name.strip_suffix(bare).is_some_and(|prefix| prefix.ends_with('_'))
-            })
-            .cloned()
+        let name = format!("{}_{bare}", crate::agent_chat::acp::BRIDGE_NAME);
+        tools.iter().find(|offered| **offered == name).cloned()
     };
     let measure = find("measure")?;
     let inspect = find("inspect_design")?;

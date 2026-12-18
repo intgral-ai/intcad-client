@@ -12695,17 +12695,21 @@ fn the_builtin_assistants_running_helper_is_admitted_without_billing() {
 
 #[test]
 fn a_windows_scratch_path_is_recognised_and_other_paths_ask_plainly() {
-    use ui::agent_chat::gate::{request, Verdict};
+    use ui::agent_chat::gate::{request, test_is_scratch, Verdict};
     let scratch = json!({
         "path": r"C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3\shot-1.png",
         "allow_paths": [r"\\?\C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3"]
     });
-    assert_eq!(request("ui.screenshot", &scratch, 0), Verdict::Run { change: false });
     let reverse = json!({
         "path": r"\\?\C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3\shot-1.png",
         "allow_paths": [r"C:\Users\u\AppData\Local\Temp\solidcraft-mcp-41-a3"]
     });
-    assert_eq!(request("ui.render", &reverse, 0), Verdict::Run { change: false });
+    // The Windows rule, wherever the test runs; the gate itself applies it on Windows only.
+    assert!(test_is_scratch(&scratch, true) && test_is_scratch(&reverse, true));
+    if cfg!(windows) {
+        assert_eq!(request("ui.screenshot", &scratch, 0), Verdict::Run { change: false });
+        assert_eq!(request("ui.render", &reverse, 0), Verdict::Run { change: false });
+    }
     for outside in [
         json!({
             "path": r"C:\Users\u\Desktop\shot.png",

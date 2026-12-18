@@ -292,7 +292,8 @@ fn file_name(path: &str) -> &str {
 
 /// A path in the form its own namespace compares: native Unix paths keep `std::path` semantics;
 /// Windows absolute paths (plain, verbatim `\\?\`, and UNC) are compared by root and components,
-/// case-insensitively, with only the equivalent verbatim prefix removed.
+/// case-insensitively, with only the equivalent verbatim prefix removed. A path is read by the
+/// rule of the platform the app runs on, never the other's: `C:\…` is not absolute on Unix.
 #[derive(PartialEq, Eq)]
 enum PathKey {
     Native(std::path::PathBuf),
@@ -333,7 +334,18 @@ fn parse_windows_unc(rest: &str) -> Option<PathKey> {
     Some(PathKey::Unc { server, share, parts })
 }
 
-fn parse_path(text: &str) -> Option<PathKey> {
+fn parse_path(text: &str, windows: bool) -> Option<PathKey> {
+    if !windows {
+        // The native rule is Unix's; a Windows build has only the Windows rule.
+        if cfg!(windows) {
+            return None;
+        }
+        let path = std::path::Path::new(text);
+        if !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            return None;
+        }
+        return Some(PathKey::Native(path.to_path_buf()));
+    }
     if let Some(rest) = text.strip_prefix(r"\\?\") {
         if let Some(unc) = rest.strip_prefix("UNC\\").or_else(|| rest.strip_prefix("unc\\")) {
             return parse_windows_unc(unc);
@@ -343,20 +355,10 @@ fn parse_path(text: &str) -> Option<PathKey> {
     if let Some(rest) = text.strip_prefix(r"\\") {
         return parse_windows_unc(rest);
     }
-    if cfg!(windows) && let Some(rest) = text.strip_prefix("//") {
+    if let Some(rest) = text.strip_prefix("//") {
         return parse_windows_unc(rest);
     }
-    if let Some(drive) = parse_windows_drive(text) {
-        return Some(drive);
-    }
-    if cfg!(windows) {
-        return None;
-    }
-    let path = std::path::Path::new(text);
-    if !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-        return None;
-    }
-    Some(PathKey::Native(path.to_path_buf()))
+    parse_windows_drive(text)
 }
 
 fn named_scratch_root(name: &str) -> bool {
@@ -408,13 +410,17 @@ impl PathKey {
 /// Host tests: the scratch rule of one platform (`windows`), wherever the test runs.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
-pub fn test_is_scratch(params: &Value, _windows: bool) -> bool {
-    is_scratch(params)
+pub fn test_is_scratch(params: &Value, windows: bool) -> bool {
+    is_scratch_under(params, windows)
 }
 
 fn is_scratch(params: &Value) -> bool {
+    is_scratch_under(params, cfg!(windows))
+}
+
+fn is_scratch_under(params: &Value, windows: bool) -> bool {
     let Some(path) = params.get("path").and_then(Value::as_str) else { return false };
-    let Some(path_key) = parse_path(path) else { return false };
+    let Some(path_key) = parse_path(path, windows) else { return false };
     if !path_key.is_png() {
         return false;
     }
@@ -422,7 +428,7 @@ fn is_scratch(params: &Value) -> bool {
         roots
             .iter()
             .filter_map(Value::as_str)
-            .filter_map(parse_path)
+            .filter_map(|root| parse_path(root, windows))
             .any(|root| path_key.is_inside_scratch(&root))
     })
 }

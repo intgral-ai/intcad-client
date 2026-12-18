@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { fixture } from './work-items-browser/fixture.mjs';
+import { fixture } from './fixture.mjs';
 
 await fixture(async function approvalDetailsAreCollapsedAndCopyable(page, push, language, strings) {
   const details = 'ui.screenshot: C:\\Users\\u\\Desktop\\shot.png';

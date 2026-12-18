@@ -3175,17 +3175,21 @@ pub fn answer_permission(app: &mut SolveApp, index: usize, option: Option<&str>)
     app.agent_chat.answer(index, option);
 }
 
-/// What a permission card or its automatic notice says: a Work Items tool the packaged agent
+/// What a permission card or its automatic notice says: a Work Items tool the built-in Assistant
 /// named under its own spelling (`intcad-app_work_item_create`, or the dotted command) is shown
 /// with the same plain sentence the window's Work Items approval uses, never the raw tool name.
-/// Only tools the exact [`acp::bridge_tool`] rule calls Intcad's get the plain Intcad title.
+/// A title is a string the agent writes, so another agent keeps the name it wrote: only the
+/// built-in Assistant gets the Work Items sentence, and only tools the exact
+/// [`acp::bridge_tool`] rule calls Intcad's get the plain Intcad title.
 #[cfg(not(target_arch = "wasm32"))]
 fn plain_permission_title(app: &SolveApp, title: &str, kind: Option<&str>, built_in: bool) -> String {
     use crate::work_items_session::dispatch;
-    let command = title.strip_prefix("intcad-app_").and_then(dispatch::command_of_agent_tool)
-        .or_else(|| dispatch::tool_label(title).map(|_| title));
-    if let Some(command) = command {
-        return dispatch::approval_title(app, command);
+    if built_in {
+        let command = title.strip_prefix("intcad-app_").and_then(dispatch::command_of_agent_tool)
+            .or_else(|| dispatch::tool_label(title).map(|_| title));
+        if let Some(command) = command {
+            return dispatch::approval_title(app, command);
+        }
     }
     if acp::bridge_tool(title, kind, built_in) {
         if let Some(plain) = plain_intcad_tool_title(title) {
