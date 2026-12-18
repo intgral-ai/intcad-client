@@ -376,6 +376,11 @@ pub(super) fn viewed(state: &mut super::State) {
     state.work_items_goal.retire_generation();
 }
 
+fn hidden(state: &mut super::State, current: Option<&str>) {
+    revoke_reviews(state, current);
+    state.work_items_goal.retire_generation();
+}
+
 fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
     revoke_reviews(state, current);
     state.work_items_goal.retire_instance();
@@ -611,7 +616,16 @@ pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
 pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool) {
     let shown = visible(app) && !closing(app, ctx);
     if !shown && !finishing_confirmed_change_on_quit(app) && app.tickets.work_items_goal.reply.is_some() {
-        invalidate_from_design(&mut app.tickets, app.session.path.as_deref());
+        if closing(app, ctx) || app.tickets.web_host != Some(true) {
+            invalidate_from_design(&mut app.tickets, app.session.path.as_deref());
+        } else {
+            // The loaded page is only out of sight: covered by a dialog, or behind another rail
+            // panel. What it showed the person is withdrawn as before and cannot be confirmed
+            // afterwards, but the page instance is the same one, so a running turn keeps its
+            // admission. Closing the panel or showing Tickets again from another panel go
+            // through `tickets::page_closed` / `page_reopened`, which replace it themselves.
+            hidden(&mut app.tickets, app.session.path.as_deref());
+        }
     }
     if shown || app.tickets.work_items_goal.busy() || app.tickets.work_items_snapshot.busy() {
         observe(app);
