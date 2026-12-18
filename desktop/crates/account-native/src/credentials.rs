@@ -114,6 +114,36 @@ pub struct PruneReport {
 
 /// Keys one sweep pass removes at most.
 pub const PRUNE_BATCH: usize = 64;
+/// Lease proofs one settled operation takes with it. Each operation adds one, so the count
+/// falls whenever more than one is left.
+const FORGET_LEASES: usize = 16;
+
+/// A tracked key that belongs to one operation or one authorization, not to the sign-in.
+enum Prunable<'a> {
+    /// `scope/<digest>/operation/<id>/{proof,settlement}`, with the operation id.
+    Operation(&'a str),
+    /// `scope/<digest>/lease/<grant>/proof`.
+    Lease,
+}
+
+impl<'a> Prunable<'a> {
+    fn parse(key: &'a str) -> Option<Self> {
+        let mut parts = key.split('/');
+        let shape = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next());
+        match shape {
+            ("scope", _, "operation", operation, "proof" | "settlement", None) => Some(Self::Operation(operation)),
+            ("scope", _, "lease", _, "proof", None) => Some(Self::Lease),
+            _ => None,
+        }
+    }
+}
+
+enum Verdict {
+    Delete,
+    Keep,
+    /// Drop the tracked key only when the store holds no secret under it.
+    DropIfAbsent,
+}
 
 fn lock_product_authority_write() -> Result<MutexGuard<'static, ()>, CredentialError> {
     PRODUCT_AUTHORITY_WRITE.lock().map_err(|_| unavailable())
@@ -716,20 +746,102 @@ impl CredentialSession {
         self.inner.lock().map_or(true, |state| state.locked)
     }
 
-    /// Delete the stored proof and settlement credential of one operation.
+    /// Delete the stored proof and settlement credential of one operation, and a bounded number
+    /// of lease proofs.
+    ///
+    /// The caller has just made the operation's ledger row terminal, or found it terminal. From
+    /// then on nothing reads these two credentials: the proof is sent only while the operation
+    /// runs, and every settlement path stops at a terminal row before it reads the settlement
+    /// credential. A lease proof is stored when an authorization is granted and has no reader at
+    /// all, so it goes whenever a pass has room for it.
     pub fn forget_operation(&self, operation: &OperationId) -> Result<PruneReport, CredentialError> {
-        let _ = operation;
-        Ok(PruneReport::default())
+        if !valid_operation(operation) {
+            return Err(unavailable());
+        }
+        self.prune(2 + FORGET_LEASES, |key| match key {
+            Prunable::Operation(tracked) if tracked == operation.as_str() => Verdict::Delete,
+            Prunable::Operation(_) => Verdict::Keep,
+            Prunable::Lease => Verdict::Delete,
+        })
     }
 
-    /// One bounded pass over the tracked per-operation credentials.
+    /// One bounded pass over every tracked per-operation credential, for stores that filled up
+    /// before credentials were pruned at settlement.
+    ///
+    /// `terminal` answers from the durable ledger: `Some(true)` for a terminal row, `Some(false)`
+    /// for a row that may still be settled or a ledger that could not be read, `None` for no row.
+    /// A missing row cannot be told from an operation admitted a moment ago whose row is not
+    /// written yet, so its credentials stay; only a tracked key with no secret behind it is
+    /// dropped. At most `limit` keys go in one pass; [`PruneReport::more`] asks for another.
     pub fn prune_operation_credentials(
         &self,
         limit: usize,
         terminal: impl Fn(&OperationId) -> Option<bool>,
     ) -> Result<PruneReport, CredentialError> {
-        let _ = (limit, &terminal);
-        Ok(PruneReport::default())
+        self.prune(limit, |key| match key {
+            Prunable::Lease => Verdict::Delete,
+            Prunable::Operation(tracked) => match OperationId::parse(tracked).ok().filter(valid_operation) {
+                Some(operation) => match terminal(&operation) {
+                    Some(true) => Verdict::Delete,
+                    Some(false) => Verdict::Keep,
+                    None => Verdict::DropIfAbsent,
+                },
+                None => Verdict::Keep,
+            },
+        })
+    }
+
+    /// Secrets first, then the index, in one hold of the session lock.
+    ///
+    /// A stop in between leaves tracked keys with nothing behind them, which every reader
+    /// answers as no credential and a sweep or a wipe removes; the reverse order would leave a
+    /// secret no index names. A secret that cannot be deleted stays tracked. Nothing here creates
+    /// an entry: deletes, then rewrites of index chunks that exist, deletes of surplus chunks from
+    /// the highest slot down, and a rewrite of the head. Only an index still in its single-key
+    /// form is converted, after the deletes have made room.
+    ///
+    /// Refused while a sign-out is published or cannot be ruled out, and after one in this
+    /// process: that cleanup owns every key.
+    fn prune(&self, limit: usize, verdict: impl Fn(Prunable<'_>) -> Verdict) -> Result<PruneReport, CredentialError> {
+        if self.revoked.load(Ordering::SeqCst) {
+            return Err(unavailable());
+        }
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        let _write = lock_product_authority_write()?;
+        let mut state = self.lock()?;
+        if !self.epoch_unchanged(epoch) || logout_tombstone(&state) != Some(false) {
+            return Err(unavailable());
+        }
+        load_index(&mut state)?;
+        let mut operations = Vec::new();
+        let mut leases = Vec::new();
+        for key in &state.index_order {
+            let Some(parsed) = Prunable::parse(key) else { continue };
+            let lease = matches!(parsed, Prunable::Lease);
+            let ready = match verdict(parsed) {
+                Verdict::Delete => true,
+                Verdict::Keep => false,
+                Verdict::DropIfAbsent => matches!(state.store.get(key), Ok(None)),
+            };
+            if ready {
+                if lease { &mut leases } else { &mut operations }.push(key.clone());
+            }
+        }
+        // An operation's own credentials go before the lease proofs nobody reads.
+        operations.append(&mut leases);
+        let more = operations.len() > limit;
+        operations.truncate(limit);
+        let mut removed = 0;
+        for key in operations {
+            if state.store.delete(&key).is_ok() {
+                state.index.remove(&key);
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            write_index(&mut state)?;
+        }
+        Ok(PruneReport { removed, more })
     }
 
     /// Read the bearer only while the original scope and authority generation are still current.
@@ -3327,7 +3439,8 @@ mod tests {
         // A process that only opens the store, as a restart does.
         let reader = CredentialSession::new(Box::new(store.clone()));
         let state = &mut *reader.inner.lock().unwrap();
-        load_index(state).unwrap()
+        // The sign-in's own tracked keys (the installation credential) are not per-operation.
+        load_index(state).unwrap().into_iter().filter(|key| key.starts_with("scope/")).collect()
     }
 
     /// The Windows defect: every billed operation left three credentials behind, and a store
@@ -3344,7 +3457,9 @@ mod tests {
             assert!(operation_keys(&store).is_empty(), "operation {index} left {:?}", operation_keys(&store));
         }
         assert!(!session.storage_failed());
-        assert!(store.index_keys().is_empty(), "an empty index keeps no entry: {:?}", store.index_keys());
+        assert!(tracked_keys(&store).is_empty(), "the index names no operation: {:?}", tracked_keys(&store));
+        assert_eq!(store.index_keys().len(), 2, "one chunk and its head: {:?}", store.index_keys());
+        assert!(store.keys().len() < 20, "the store holds the sign-in only: {:?}", store.keys());
         assert!(session.authenticated_scope().is_some(), "the sign-in is untouched");
     }
 
