@@ -10422,4 +10422,71 @@ mod tests {
         assert_eq!(lease.access_token().expose_secret(), "rotated_bearer");
         assert_eq!(sent.load(Ordering::SeqCst), 1);
     }
+
+    /// A replayed Direct Control id whose journal row is terminal is finalized, whatever the
+    /// server lookup would say: after the prune the lookup has no credential to send.
+    #[test]
+    fn a_replayed_direct_control_id_with_a_terminal_row_is_finalized_without_a_server_lookup() {
+        struct Billing;
+        impl intcad_entitlement::BillingPort for Billing {
+            fn admit(&mut self, _: &OperationId, _: Capability, _: EntryCategory) -> Result<Grant, Refusal> {
+                panic!("a finalized operation is not admitted")
+            }
+            fn commit(&mut self, _: &OperationId, result: BillingResult) -> Result<BillingResult, Refusal> {
+                Ok(result)
+            }
+            fn release(&mut self, _: &OperationId, _: RefusalCode) -> Result<(), Refusal> {
+                Ok(())
+            }
+        }
+        struct Clock;
+        impl MonotonicClock for Clock {
+            fn now(&self) -> MonotonicInstant {
+                MonotonicInstant::from_millis(20_000)
+            }
+            fn wall_now(&self) -> SystemTime {
+                UNIX_EPOCH
+            }
+        }
+        /// Available, but its operation lookup refuses, as the product client does once the
+        /// operation's stored credential is gone.
+        struct NoLookup;
+        impl AccountService for NoLookup {
+            fn status(&self) -> Result<Availability, Refusal> {
+                Ok(Availability { online: true, version_supported: true, model_available: true, balance: 10, held: 0, reasons: Vec::new() })
+            }
+            fn authorize(&mut self, _: &AuthenticatedHostScope, _: Capability) -> Result<Grant, Refusal> {
+                Err(account_unavailable("not reached"))
+            }
+            fn begin(&mut self, _: &AuthenticatedHostScope, _: &OperationId, _: Capability, _: EntryCategory) -> Result<Admission, Refusal> {
+                Err(account_unavailable("not reached"))
+            }
+            fn finalize(&mut self, _: &AuthenticatedHostScope, _: &OperationId, _: BillingResult) -> Result<OperationStatus, Refusal> {
+                Err(account_unavailable("not reached"))
+            }
+            fn operation(&self, _: &AuthenticatedHostScope, _: &OperationId) -> Result<OperationStatus, Refusal> {
+                Err(account_unavailable("no stored credential for this operation"))
+            }
+        }
+        let scratch = IdentityScratch::new();
+        let session = active_session();
+        let scope = session.authenticated_scope().unwrap();
+        let (mut request, _) = solidcraft_ui_egui::ControlRequest::trusted_control("document.inspect", json!({}));
+        let operation = request.operation().unwrap().clone();
+        let mut ledger = FileOperationStore::open(&scratch.0).unwrap();
+        let row = intcad_entitlement::OperationRecord::held(operation.clone(), scope.account().clone(), Capability::Control, EntryCategory::DirectControl, 1);
+        ledger.save_new(&row).unwrap();
+        ledger.mark_terminal(&operation, OperationStatus::Charged).unwrap();
+
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        let mut budget = BudgetTable::unverified_default();
+        budget.set_verified(Capability::Control, EntryCategory::DirectControl, Duration::from_secs(1));
+        app.install_billing(Box::new(Billing), budget);
+        app.install_commit_authority(scope, Box::new(NoLookup), Box::new(Clock));
+        app.install_review_store(Box::new(PrunedOperationStore::new(ledger, session)));
+        let control::Outcome::Done(reply) = control::handle(&mut app, &egui::Context::default(), &mut request) else {
+            panic!("a replayed id is answered at once");
+        };
+        assert_eq!(reply["errorDetails"]["code"], "OperationFinalized", "{reply}");
+    }
 }
