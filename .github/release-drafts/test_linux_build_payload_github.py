@@ -22,6 +22,7 @@ from zipfile import ZipInfo
 import linux_build_payload as payload
 import linux_build_payload_github as bridge
 import package_inputs_workflow as inputs_workflow
+import release_rehearsal as rehearsal
 import test_linux_build_payload as fixture
 
 
@@ -83,7 +84,9 @@ class GitHubPayloadTests(fixture.PayloadFixture):
         }
 
     def pins_document(self):
-        pins = self.pins
+        return self.pins_document_for(self.pins)
+
+    def pins_document_for(self, pins):
         return {
             "artifact_id": pins.artifact_id,
             "run_id": pins.run_id,
@@ -342,6 +345,74 @@ class TransportAcceptanceTests(GitHubPayloadTests):
         broken[-1] ^= 1
         self.assert_refused(responses=self.responses(payload_zip=bytes(broken)))
         self.assertEqual(list(self.root.iterdir()), [])
+
+
+class TransportPurposeTests(GitHubPayloadTests):
+    def configure_inventory_purpose(self, inventory, *, payload_name, receipt_name):
+        raw = fixture.encode(inventory)
+        archive = self.make_archive(raw, fixture.BINARIES)
+        pins = self.make_pins(archive, raw)
+        producer = self.make_producer(archive)
+        payload_artifact = self.make_artifact(archive) | {"name": payload_name}
+        receipt_raw = fixture.encode(producer)
+        receipt_zip = self.make_zip([("receipt.json", receipt_raw)])
+        self.receipt_path.write_bytes(receipt_raw)
+        self.write_pins(self.pins_document_for(pins))
+        receipt_artifact = self.make_artifact_record(
+            RECEIPT_ARTIFACT, receipt_name, receipt_zip)
+        responses = self.responses(
+            payload_artifact=payload_artifact,
+            receipt_artifact=receipt_artifact,
+            payload_zip=archive, receipt_zip=receipt_zip,
+        )
+        return archive, raw, pins, producer, payload_artifact, responses
+
+    def test_rehearsal_caller_verifies_rehearsal_inventory_for_each_lane(self):
+        event = self.directory / "rehearsal-event.json"
+        event.write_text(json.dumps({"inputs": {"lane": "linux"}}), encoding="utf-8")
+        environment = self.environment(
+            GITHUB_WORKFLOW_REF=rehearsal.REHEARSAL_CALLER_REF,
+            GITHUB_EVENT_PATH=str(event),
+        )
+        for lane in ("linux", "msi", "dmg"):
+            with self.subTest(lane=lane):
+                inventory = fixture.base_inventory(purpose="rehearsal", lane=lane)
+                archive, raw, pins, producer, payload_artifact, responses = (
+                    self.configure_inventory_purpose(
+                        inventory,
+                        payload_name=rehearsal.artifact_name(
+                            payload.ARTIFACT_NAME, "rehearsal"),
+                        receipt_name=rehearsal.artifact_name(
+                            RECEIPT_NAME, "rehearsal"),
+                    ))
+                event.write_text(json.dumps({"inputs": {"lane": lane}}),
+                                 encoding="utf-8")
+                status, stdout, stderr, _ = self.run_main(
+                    environment=environment, responses=responses)
+                self.assertEqual((status, stderr), (0, ""))
+                expected = payload.verify_linux_build_payload(
+                    artifact=payload_artifact, producer=producer,
+                    raw_archive=archive, inventory_raw=raw, pins=pins,
+                    expected_name=payload_artifact["name"],
+                    expected_purpose="rehearsal", expected_lane=lane,
+                )
+                self.assertEqual(json.loads(stdout), expected)
+                other = "msi" if lane == "linux" else "linux"
+                event.write_text(json.dumps({"inputs": {"lane": other}}),
+                                 encoding="utf-8")
+                status, stdout, stderr, _ = self.run_main(environment=environment)
+                self.assertEqual((status, stdout), (1, ""))
+                self.assertEqual(stderr, bridge._FAILURE + "\n")
+
+    def test_release_caller_refuses_rehearsal_inventory(self):
+        inventory = fixture.base_inventory(purpose="rehearsal", lane="linux")
+        _, _, _, _, _, responses = self.configure_inventory_purpose(
+            inventory, payload_name=payload.ARTIFACT_NAME,
+            receipt_name=RECEIPT_NAME,
+        )
+        status, stdout, stderr, _ = self.run_main(responses=responses)
+        self.assertEqual((status, stdout, stderr),
+                         (1, "", bridge._FAILURE + "\n"))
 
 
 class TransportMetadataRefusalTests(GitHubPayloadTests):

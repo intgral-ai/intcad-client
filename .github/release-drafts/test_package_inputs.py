@@ -258,6 +258,8 @@ class ReleaseFixture(unittest.TestCase):
         inventory = linux_fixture.base_inventory(
             run_id=RUN_ID, run_attempt=1, workflow_sha=self.head_sha,
             engine=ENGINE_REVISION, source=self.source_revision,
+            purpose=self.PURPOSE,
+            lane="linux" if self.PURPOSE == "rehearsal" else None,
         )
         inventory["candidate"] = {
             "ref": SOURCE_REF, "commit": self.source_revision,
@@ -825,6 +827,8 @@ class SameRunFixture(ReleaseFixture):
         self.inventory_document = linux_fixture.base_inventory(
             run_id=RUN_ID, run_attempt=1, workflow_sha=self.head_sha,
             engine=ENGINE_REVISION, source=self.source_revision,
+            purpose=self.PURPOSE,
+            lane="linux" if self.PURPOSE == "rehearsal" else None,
         )
         self.inventory_document["candidate"] = {
             "ref": SOURCE_REF, "commit": self.source_revision,
@@ -2081,6 +2085,31 @@ class LoadInputsTests(SameRunFixture):
         ):
             with self.subTest(allowed=path):
                 self.assertIsNotNone(package_inputs._ROUTE.fullmatch(path))
+
+
+class RehearsalLinuxPayloadTests(SameRunFixture):
+    """A rehearsal binding accepts only its own rehearsal-lane inventory."""
+
+    PURPOSE = "rehearsal"
+
+    def replace_run(self, run):
+        self.inventory_document["run"] = run
+        self._refresh_linux()
+        self.locators = self.make_locators()
+
+    def test_rehearsal_linux_loads_only_the_rehearsal_lane_inventory(self):
+        result = self.load_inputs("linux", work=self.work)
+        self.assertEqual(result.shared.purpose, "rehearsal")
+        self.assertEqual(result.facts["runId"], RUN_ID)
+        other_lane = dict(self.inventory_document["run"], lane="msi")
+        self.replace_run(other_lane)
+        with self.assertRaisesRegex(package_inputs.Refused, "lane mismatch"):
+            self.load_inputs("linux")
+        release_run = linux_fixture.producer_run(
+            run_id=RUN_ID, workflow_sha=self.head_sha)
+        self.replace_run(release_run)
+        with self.assertRaisesRegex(package_inputs.Refused, "purpose mismatch"):
+            self.load_inputs("linux")
 
 
 class WorkflowOutputContractTests(unittest.TestCase):
