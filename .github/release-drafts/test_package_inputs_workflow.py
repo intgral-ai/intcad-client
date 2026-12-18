@@ -2581,6 +2581,39 @@ class ZstdDebTests(ZstdDebWorkflowFixture):
 
 
 class CliRefusalTests(PackageInputsWorkflowFixture):
+    def test_fixed_refusal_reason_is_printed_without_input_echo(self):
+        env, _, _ = self.make_env("msi")
+        reason = (
+            "the tar lane's producer refused: local Jammy tool bytes do not "
+            "match approval; predicting the tarball needs the measured Jammy "
+            "tar and gzip"
+        )
+        for error in (package_inputs.Refused(reason), producer.Refused(reason)):
+            with self.subTest(error=type(error).__name__):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with patch.object(module, "assemble_from_environment",
+                                  side_effect=error), \
+                        redirect_stdout(stdout), redirect_stderr(stderr):
+                    code = module.main(["assemble"], environ=dict(env))
+                self.assertEqual(code, 1)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(
+                    stderr.getvalue().strip(),
+                    f"{module.REFUSED_MESSAGE} {reason}",
+                )
+        unsafe = f"{SENTINEL} https://example.test/private {self.source}"
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(module, "assemble_from_environment",
+                          side_effect=package_inputs.Refused(unsafe)), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            code = module.main(["assemble"], environ=dict(env))
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue().strip(), module.REFUSED_MESSAGE)
+        self.assertNotIn(SENTINEL, stderr.getvalue())
+        self.assertNotIn("example.test", stderr.getvalue())
+        self.assertNotIn(str(self.source), stderr.getvalue())
+
     def test_cli_refusals_print_only_fixed_categories_without_sensitive_text(self):
         env, _, _ = self.make_env("msi")
         for phase, target, error in (
