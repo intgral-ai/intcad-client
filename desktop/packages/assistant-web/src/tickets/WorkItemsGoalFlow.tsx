@@ -39,6 +39,14 @@ export function goalReviewSecond(goal: Goal, words: Words) {
     ? { kind: 'review' as const, action: words.workItemsGoalReviewWork } : undefined;
 }
 
+/// The goal's own record shows work to review: a requirement the app measured as met or a
+/// person waived, or every task included. A hand-off whose turn never started has neither.
+function workToReview(goal: Goal) {
+  const { passed, waived } = counts(goal);
+  const included = goal.scanLayout?.allTasksIntegrated ?? goal.tasks.every(task => task.integrated);
+  return passed + waived > 0 || (goal.tasks.length > 0 && included);
+}
+
 export function goalNextStep(goal: Goal, request: Request | undefined, words: Words, stalled?: boolean, turn?: Turn): NextStep {
   const next = describeGoal(goal, request, words, stalled, turn);
   // A stopped hand-off keeps the gate's review beside it as the one secondary action.
@@ -74,10 +82,16 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words, st
     state: goal.session && goal.assistantAvailable ? words.workItemsGoalUndone : words.workItemsGoalStopped, step: 3 };
   if (outcome === 'returned') return { ...stopped,
     state: goal.session && goal.assistantAvailable ? words.workItemsAcceptFeedbackRecorded : words.workItemsAcceptStopped, step: 3 };
-  // A recorded hand-off whose Assistant turn never started: offer the hand-off again
-  // first, even when the gate would let a person review, and keep the gate's review as
-  // the secondary action.
+  // No conversation in this window is bound to the goal (the turn never started, the window
+  // changed tabs, or the app restarted). Readiness comes from the goal's record, not from the
+  // binding: with work to review and the gate open, the review is first and the Assistant stays
+  // beside it. A recorded hand-off whose turn never started has no such work: offer the
+  // hand-off again first and keep the gate's review as the secondary action.
   if (!goal.session && goal.designPath && !goal.readOnly && outcome !== 'closed') {
+    if (canOpenAcceptance(goal) && workToReview(goal)) {
+      return { kind: 'review', group: 'active', state: words.workItemsGoalReviewReady, action: words.workItemsGoalReviewWork, step: 3,
+        second: { kind: 'openAssistant', action: words.workItemsHandoffOpen } };
+    }
     return { kind: 'openAssistant', group: 'active', state: words.workItemsGoalStopped, action: words.workItemsHandoffOpen, step: 3 };
   }
   const step = !integrated ? 1 : goal.requirements.length ? 2 : 0;

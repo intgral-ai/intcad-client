@@ -539,6 +539,16 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
       onContinue={flowGoal ? () => post({ type: 'ticket_work_items_continue_goal', context, goal: flowGoal.goal, conflict: true }) : undefined}
       onHandBack={flowGoal?.assistantAvailable && flowGoal.session ? () => openAssistant(flowGoal) : undefined}
       onDoItMyself={flowGoal?.target?.tip ? () => setManualPage({ goal: flowGoal.goal, kind: 'update' }) : undefined}
+      onReopen={tip => {
+        const request = { ...acceptance, tip, request: workItemRequestId() };
+        setAcceptanceRequest(request);
+        ask({ type: 'ticket_work_items_goal_accept_review', ...request }, ok => {
+          if (!ok) {
+            setAcceptanceRequest(undefined);
+            setOpenNotice(words.workItemsOpenStale);
+          }
+        });
+      }}
       onClose={() => {
         returnFromAcceptance.current = true;
         setAcceptanceRequest(undefined);
@@ -675,7 +685,14 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     const reviewBlocked = canComment && !goalReadOnly && goalPage && goalPin && acceptanceBlocked &&
       <p data-work-items-review-blocked className="text-xs text-muted-foreground">{words.workItemsAcceptReviewBlocked}</p>;
     switch (next.kind) {
-      case 'review': return <>{reviewEntry('primary')}{reviewBlocked}</>;
+      case 'review': return next.second?.kind === 'openAssistant' && canWrite ? <>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {reviewEntry('primary')}
+          <Button size="sm" variant="ghost" disabled={owned || goalBlocks}
+            onClick={() => openAssistant(flowGoal)}>{next.second.action}</Button>
+        </div>
+        {reviewBlocked}
+      </> : <>{reviewEntry('primary')}{reviewBlocked}</>;
       case 'new': return canWrite && <Button size="sm" variant="primary" disabled={!view.createBase || owned || !designs.length}
         onClick={() => createGoal(flowGoal)}>{next.action}</Button>;
       case 'retry': return <Button size="sm" onClick={refresh}>{next.action}</Button>;
