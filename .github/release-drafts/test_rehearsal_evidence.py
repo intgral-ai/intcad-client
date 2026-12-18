@@ -949,6 +949,23 @@ class EvidenceRefusalTests(EvidenceFixture):
             + " missing rehearsal evidence token")
         self.assertEqual(stdout.getvalue(), "")
 
+    def test_cli_producer_refusal_prints_only_the_fixed_category(self):
+        import contextlib
+        sentinel = "intcad-evidence-producer-refusal-sentinel"
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(rehearsal_evidence, "collect_from_environment",
+                          side_effect=rehearsal_evidence.intake.producer.Refused(
+                              sentinel)), \
+                contextlib.redirect_stdout(stdout), \
+                contextlib.redirect_stderr(stderr):
+            code = rehearsal_evidence.main(
+                ["collect"], environ={"INTCAD_REHEARSAL_EVIDENCE_TOKEN": TOKEN})
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue().strip(),
+                         rehearsal_evidence.REFUSED_MESSAGE)
+        self.assertNotIn(sentinel, stderr.getvalue())
+
 
 if __name__ == "__main__":
     import unittest.mock

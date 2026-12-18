@@ -747,6 +747,8 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
                  package_inputs.Refused(f"{SENTINEL} /secret/path")),
                 ("prepare", "prepare_from_environment",
                  package_inputs.Refused(f"{SENTINEL} candidate/desktop")),
+                ("assemble", "assemble_from_environment",
+                 producer.Refused(f"{SENTINEL} /secret/path")),
                 ("runtime", "runtime_from_environment",
                  RuntimeError(f"{SENTINEL} /secret/token")),
                 ("assemble", "assemble_from_environment",
@@ -765,7 +767,8 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
             self.assertNotIn(SENTINEL, output)
             self.assertNotIn(str(self.directory), output)
             expected = (module.REFUSED_MESSAGE
-                        if isinstance(error, package_inputs.Refused)
+                        if isinstance(error, (package_inputs.Refused,
+                                              module.producer.Refused))
                         else module.FAILED_MESSAGE)
             self.assertEqual(stdout.getvalue(), "")
             self.assertEqual(stderr.getvalue().strip(), expected)

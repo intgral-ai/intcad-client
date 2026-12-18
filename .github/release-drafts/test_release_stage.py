@@ -1433,6 +1433,19 @@ class TokenAndCliTests(ReleaseStageFixture):
                     self.assertNotIn(token, text)
                 self.assertNotIn(release_stage.TOKEN_ENV, os.environ)
                 self.assertNotIn(release_stage.TOKEN_ENV, passed)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        passed = {release_stage.TOKEN_ENV: token}
+        with patch.object(release_stage, "stage_from_environment",
+                          side_effect=release_stage.appimage_producer.Refused(
+                              token)), \
+                patch.dict(os.environ, passed, clear=True), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            status = release_stage.main(["stage"], environ=passed)
+        self.assertEqual(status, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue().strip(),
+                         release_stage.REFUSED_MESSAGE)
+        self.assertNotIn(token, stderr.getvalue())
 
     def test_cli_stage_succeeds_with_injected_reader_and_fixed_passes(self):
         env, runner, output = self.fresh_environment()

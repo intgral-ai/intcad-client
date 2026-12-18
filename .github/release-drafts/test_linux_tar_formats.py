@@ -832,6 +832,8 @@ class CliCategoryTests(unittest.TestCase):
         sentinel = "intcad-format-sentinel-token"
         cases = (
             (formats.Refused(f"{sentinel} /secret/path"), formats.REFUSED_MESSAGE),
+            (formats.intake.producer.Refused(f"{sentinel} /secret/path"),
+             formats.REFUSED_MESSAGE),
             (RuntimeError(f"{sentinel} https://example.test/api"), formats.FAILED_MESSAGE),
         )
         for error, expected in cases:

@@ -1501,6 +1501,8 @@ class PhaseOutputTests(ConsumerFixture):
             for error, expected_status, expected in (
                 (consumer.Refused(f"{sentinel} {self.directory}"),
                  1, consumer.REFUSED),
+                (producer.Refused(f"{sentinel} {self.directory}"),
+                 1, consumer.REFUSED),
                 (consumer.Held(f"{sentinel} {self.directory}"),
                  78, consumer.HELD_MESSAGE),
                 (RuntimeError(f"{sentinel} {self.directory}"),

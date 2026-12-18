@@ -2381,6 +2381,8 @@ class NativeCliCategoryTests(PackageInputsWorkflowFixture):
         cases = (
             (native_workflow.intake.Refused(f"{sentinel} /secret/path"),
              native_workflow.REFUSED_MESSAGE),
+            (native_workflow.Refused(f"{sentinel} /secret/path"),
+             native_workflow.REFUSED_MESSAGE),
             (RuntimeError(f"{sentinel} https://example.test/api"),
              native_workflow.FAILED_MESSAGE),
         )
@@ -2584,6 +2586,8 @@ class CliRefusalTests(PackageInputsWorkflowFixture):
         for phase, target, error in (
             ("assemble", "assemble_from_environment", package_inputs.Refused(
                 f"{SENTINEL} candidate/desktop/secret {self.source}")),
+            ("assemble", "assemble_from_environment", producer.Refused(
+                f"{SENTINEL} candidate/desktop/secret {self.source}")),
             ("assemble", "assemble_from_environment",
              RuntimeError(f"{SENTINEL} /secret/token")),
             ("pins", "emit_pins_from_environment", package_inputs.Refused(
@@ -2601,7 +2605,8 @@ class CliRefusalTests(PackageInputsWorkflowFixture):
             self.assertNotIn(str(self.directory), output)
             self.assertNotIn("candidate/desktop", output)
             expected = (module.REFUSED_MESSAGE
-                        if isinstance(error, package_inputs.Refused)
+                        if isinstance(error, (package_inputs.Refused,
+                                              module.producer.Refused))
                         else module.FAILED_MESSAGE)
             self.assertEqual(stdout.getvalue(), "")
             self.assertEqual(stderr.getvalue().strip(), expected)
