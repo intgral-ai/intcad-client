@@ -48,7 +48,8 @@ exactly one build-info record (``build_info_record``), equal to the release
 record the caller expects from control data: ``release=1``, the binding's
 version, the pinned candidate commit, the UTC date of the admitted commit's
 committer time and the production account digest. It runs in the
-``linux_build_payload`` job, which runs no candidate code. The pinned candidate (``develop`` at ``3e09e6e``) includes develop #232, so a
+``linux_build_payload`` job, which runs no candidate code. The pinned candidate
+(``release-candidate/0.1.4`` at ``5c0b918``) includes develop #232, so a
 release build carries this record.
 
 The inventory's ``qualification`` object is only the persistence-only Platform

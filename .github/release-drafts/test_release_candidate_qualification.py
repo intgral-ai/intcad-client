@@ -12,9 +12,9 @@ import test_platform_eligibility_artifact as platform
 from test_platform_release_eligibility import SOURCE, digest
 
 
-CLIENT_REF = "refs/heads/develop"
-CLIENT_SHA = "3e09e6edad9ab5fb8cb29ed0cb9b4410995921fc"
-CLIENT_TREE = "122866496fecf857c6b4d732499941621a9c256d"
+CLIENT_REF = "refs/heads/release-candidate/0.1.4"
+CLIENT_SHA = "5c0b918c38f4e80178428c346d3126b9ce8318a3"
+CLIENT_TREE = "7dfe2d0609261e96f7fc02038f04d6a96ae7dc37"
 LOCK = b"# a synthetic desktop Cargo.lock\r\nversion = 4\r\n"
 SECOND_REF = "refs/heads/int1501/desktop-test-0.1.5"
 SECOND_SHA = "9" * 40
