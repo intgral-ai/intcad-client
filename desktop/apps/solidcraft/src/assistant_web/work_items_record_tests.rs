@@ -5095,9 +5095,9 @@ fn window_work_create_the_project_cannot_use_is_an_invalid_request_that_was_not_
     for (arguments, words) in [
         // The window supplies the goal; the Assistant cannot file its work under another one.
         (json!({"kind":"ticket","title":"Elsewhere","links":[{"rel":"parent","id":other}]}),
-            "New work items here always go under the goal you are working on. Leave out the parent link and try again."),
+            "New work items here always go under the goal you are working on. Leave out the link that names a goal and try again."),
         (json!({"kind":"ticket","title":"Both","links":[{"rel":"parent","id":goal},{"rel":"parent","id":other}]}),
-            "New work items here always go under the goal you are working on. Leave out the parent link and try again."),
+            "New work items here always go under the goal you are working on. Leave out the link that names a goal and try again."),
         // A member that belongs to another kind is rejected before the project is opened too.
         (json!({"kind":"ticket","title":"Wrong member","decision":{"alternatives":[]}}),
             "This action could not use the information it was given."),

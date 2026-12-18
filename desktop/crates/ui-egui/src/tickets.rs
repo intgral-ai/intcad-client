@@ -460,8 +460,10 @@ pub fn test_page_generation(app: &SolveApp) -> String {
 }
 
 /// Everything a Work Items write admission depends on: the window's page activation, the bound
-/// goal page's generation, the signed-in account epoch, and the bound conversation. Any change
-/// mints a new admission id, so a write admitted under the old one is revoked.
+/// goal page's loaded instance, the signed-in account epoch, and the bound conversation. Any
+/// change mints a new admission id, so a write admitted under the old one is revoked. The
+/// instance is not the page's review generation: the person opening or closing an item in the
+/// same loaded page retires what the page showed, not the admission (`goal::viewed`).
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReadinessKey {
@@ -490,7 +492,7 @@ pub(crate) fn readiness_key(app: &SolveApp) -> Option<ReadinessKey> {
         return None;
     }
     let binding = app.work_items_session.active_binding()?;
-    let goal_page: u64 = app.tickets.work_items_goal.page()?.parse().ok()?;
+    let goal_page = app.tickets.work_items_goal.instance()?;
     if !app.tickets.work_items_inbox.goal_controls_ready(binding.goal(), binding.session()) {
         return None;
     }
@@ -3916,7 +3918,13 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     if kind.starts_with("ticket_work_items_") && kind != "ticket_work_items_refresh"
         && action.get("context").and_then(serde_json::Value::as_str) == Some(app.tickets.work_items.context().as_str())
     {
-        goal::invalidate(&mut app.tickets);
+        if matches!(kind, "ticket_work_items_open" | "ticket_work_items_close") {
+            // Opening or closing an item only changes what the person reads. The reviews go as
+            // they always did; the loaded page stays the one the Assistant's turn was admitted on.
+            goal::viewed(&mut app.tickets);
+        } else {
+            goal::invalidate(&mut app.tickets);
+        }
     }
     app.tickets.error = None;
     app.tickets.refusal = None;

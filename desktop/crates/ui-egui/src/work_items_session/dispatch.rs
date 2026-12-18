@@ -290,6 +290,9 @@ pub struct WorkFailure {
     pub reason: Reason,
     pub requests: Vec<String>,
     pub unintegrated_tickets: Vec<String>,
+    /// A plainer sentence than the reason's own, where the window knows exactly what was wrong.
+    /// The reason, and so the code and the settlement, stay as they are.
+    pub words: Option<&'static str>,
 }
 
 impl WorkFailure {
@@ -298,7 +301,18 @@ impl WorkFailure {
             reason,
             requests: Vec::new(),
             unintegrated_tickets: Vec::new(),
+            words: None,
         }
+    }
+
+    /// A create whose own parameters the project cannot use. It is refused before the project
+    /// is opened, so nothing was attempted: an invalid request, never an unverified result.
+    fn create_refused(refusal: command::WindowCreateRefusal) -> Self {
+        let words = match refusal {
+            command::WindowCreateRefusal::ParentNotBoundGoal => Some("ui.window_work_action_parent_not_goal"),
+            command::WindowCreateRefusal::Invalid => None,
+        };
+        Self { words, ..Self::new(Reason::Invalid) }
     }
 
     fn response(self, app: &SolveApp) -> Value {
@@ -341,7 +355,7 @@ impl WorkFailure {
             Reason::Dirty => ("SAVE_OR_DISCARD", "ui.window_work_action_save_or_discard"),
             Reason::Unverified => ("RESULT_UNVERIFIED", "ui.window_work_action_unverified"),
         };
-        let mut message = locale.format(message, &[]);
+        let mut message = locale.format(self.words.unwrap_or(message), &[]);
         if self.reason == Reason::WaitForDecision && !self.unintegrated_tickets.is_empty() {
             message.push(' ');
             message.push_str(&locale.format("ui.window_work_action_integrate_ticket", &[]));
@@ -783,6 +797,20 @@ pub(crate) fn capture(
         params.get("params").unwrap_or(&Value::Null),
     )?;
     let kind = action.kind();
+    // The project decides what a create's parameters may say (a `parent` link may name only the
+    // bound goal). Ask it here, from the parameters alone: a create it cannot use is refused as
+    // an invalid request before approval is spent on it, before a billing operation is opened
+    // and before any writer starts, instead of failing inside the worker where a failure has
+    // to be read as a write that may have happened.
+    if kind == Kind::Create
+        && let Some(refusal) = command::window_create_refusal(
+            &work_host(&lease),
+            params.get("params").unwrap_or(&Value::Null),
+            lease.goal(),
+        )
+    {
+        return Err(WorkFailure::create_refused(refusal));
+    }
     let phase_destination = if kind == Kind::Create && params["params"]["kind"] == "goal" {
         Some(WorkItems::phase_destination(lease.project(), lease.goal()).map_err(read_failure)?)
     } else {
@@ -1071,6 +1099,19 @@ pub(crate) fn lease_checkouts(lease: &WorkLease) -> [crate::tickets::WorkItemsRo
     ]
 }
 
+/// The project host every command of this lease runs under: its actor, with Work Items on.
+fn work_host(lease: &WorkLease) -> Host {
+    Host {
+        enabled: true,
+        account: Some(Person {
+            account: lease.actor().account.clone(),
+            name: String::new(),
+        }),
+        agent: lease.actor().agent.clone(),
+        limit: Default::default(),
+    }
+}
+
 fn read_failure<T>(_: T) -> WorkFailure {
     WorkFailure::new(Reason::Incomplete)
 }
@@ -1106,6 +1147,7 @@ fn gate_failure(report: work_items::gate::GateReport) -> WorkFailure {
         reason,
         requests: report.open_decisions,
         unintegrated_tickets: report.unintegrated_tickets,
+        words: None,
     }
 }
 
@@ -1295,15 +1337,7 @@ fn execute(
             Err(WorkFailure::new(Reason::Invalid))
         }
     };
-    let host = Host {
-        enabled: true,
-        account: Some(Person {
-            account: lease.actor().account.clone(),
-            name: String::new(),
-        }),
-        agent: lease.actor().agent.clone(),
-        limit: Default::default(),
-    };
+    let host = work_host(&lease);
     let mut session = Session::default();
     session.path = Some(
         root.to_str()
