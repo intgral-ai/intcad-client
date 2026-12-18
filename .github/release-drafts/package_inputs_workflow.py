@@ -80,6 +80,10 @@ import build_info_record
 Refused = intake.Refused
 
 
+class _ArgumentRefused(Refused):
+    """Invalid command-line arguments print only the fixed category."""
+
+
 class _RefusingArgumentParser(argparse.ArgumentParser):
     """Argument errors become fixed refusals without usage or argv output.
 
@@ -93,10 +97,10 @@ class _RefusingArgumentParser(argparse.ArgumentParser):
         super().__init__(*args, **kwargs)
 
     def error(self, message):
-        raise Refused("invalid command line")
+        raise _ArgumentRefused("invalid command line")
 
     def exit(self, status=0, message=None):
-        raise Refused("invalid command line")
+        raise _ArgumentRefused("invalid command line")
 
 
 CALLER_WORKFLOW_REF = (
@@ -142,6 +146,8 @@ _FIXED_REASON = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ,.:;()'_-]{0,240}")
 
 
 def _refusal_message(error):
+    if isinstance(error, _ArgumentRefused):
+        return REFUSED_MESSAGE
     reason = str(error)
     if (_FIXED_REASON.fullmatch(reason) is not None
             and "/" not in reason and "\\" not in reason
