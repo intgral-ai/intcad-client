@@ -393,7 +393,7 @@ fn a_cancelled_permission_is_worded_when_shown() {
     for locale in ["he", "ar"] {
         let catalog = catalog(locale);
         let mut app = app(locale);
-        app.agent_chat.items.push(Item::Permission { key: 7, title: "rm -rf build".into(), options: Vec::new(), answer: None });
+        app.agent_chat.items.push(Item::Permission { key: 7, title: "rm -rf build".into(), tool: "rm -rf build".into(), options: Vec::new(), answer: None });
         {
             let _language = solidcraft_ui_egui::i18n::scope(locale);
             solidcraft_ui_egui::agent_chat::cancel(&mut app);

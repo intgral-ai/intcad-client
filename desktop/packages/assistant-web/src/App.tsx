@@ -32,7 +32,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import type { AssistantState, Connect, ContextChip, ContextGroups, Item, MissingAgent, PermissionOption, PictureRef, QueuedMessage, Strings, TurnProblem } from './host';
@@ -168,6 +168,37 @@ function nameOf(title: string): { name: string; detail?: string } {
 function activityStatus(tool: Tool, waiting: boolean) {
   if (tool.status === 'failed') return 'error' as const;
   return tool.status === 'running' && !waiting ? ('running' as const) : ('idle' as const);
+}
+
+/** The request's full method and path, collapsed until the person asks for it, and copyable. */
+function ApprovalDetails({ text, strings }: { text: string; strings: Strings }) {
+  const [open, setOpen] = useState(false);
+  const details = useId();
+  return (
+    <div className="min-w-0">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={details}
+        onClick={() => setOpen(value => !value)}
+        className="inline-flex items-center gap-1 text-start text-xs underline underline-offset-2"
+      >
+        {strings.details}
+      </button>
+      {open && (
+        <div id={details} data-approval-details className="mt-1">
+          <pre dir="auto" tabIndex={0} className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-border bg-muted p-2 font-mono text-[11px]">{text}</pre>
+          <button
+            type="button"
+            onClick={() => post({ type: 'copy', text })}
+            className="mt-1 inline-flex text-start text-xs underline underline-offset-2"
+          >
+            {strings.copy}
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** The app's three answers to its own approval request, as Mastra buttons. */
@@ -324,6 +355,7 @@ function ToolRow({ tool, approval, strings, own }: { tool: Tool; approval?: Appr
       {/* Outside the row's fold: a request that arrives after the row is drawn must still be seen. */}
       {waiting && approval && (
         <div className="pl-7">
+          {approval.details && <ApprovalDetails text={approval.details} strings={strings} />}
           <ApprovalChoices approval={approval} strings={strings} />
         </div>
       )}
@@ -654,6 +686,7 @@ function Response({
           case 'approval':
             return (
               <Notice key={key} variant={part.item.answer === null ? 'warning' : 'note'} title={part.item.title}>
+                {part.item.details && <ApprovalDetails text={part.item.details} strings={strings} />}
                 {part.item.answer === null ? (
                   <div className="pt-2">
                     <ApprovalChoices approval={part.item} strings={strings} />
@@ -2928,6 +2961,7 @@ function WaitingRow({ item, strings }: { item: Approval | Of<'permission'>; stri
           </Badge>
           <span className="line-clamp-2 min-w-0">{item.kind === 'approval' ? item.title : item.heading}</span>
         </span>
+        {item.kind === 'approval' && item.details && <ApprovalDetails text={item.details} strings={strings} />}
         {item.kind === 'approval' ? (
           <ApprovalChoices approval={item} strings={strings} />
         ) : (

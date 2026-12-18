@@ -2267,8 +2267,40 @@ fn bound_work_items_goal(app: &mut SolveApp) -> Option<String> {
     let key = item.key.as_deref().unwrap_or_default();
     let title = cut(&item.title, TITLE_CHARS);
     let named = if key.is_empty() { format!("\"{title}\"") } else { format!("{key} \"{title}\"") };
-    Some(format!(
+    let line = format!(
         "Work Items goal in hand: {named}, and the id the Work Items tools take is {goal}; it is this chat's bound goal."
+    );
+    // Only a session offered the Work Items catalog gets the lane's own rules: the controlled
+    // design reads are refused there and the app measures through the Work Items gate.
+    let chain = app.agent_chat.model_tools_offered().and_then(|tools| work_items_measured_chain(&tools));
+    Some(match chain {
+        Some(chain) => format!("{line} {chain}"),
+        None => line,
+    })
+}
+
+/// Model-only guidance for a goal-bound packaged Assistant session offered the Work Items catalog:
+/// the controlled design reads are refused on this lane, and the app measures through the gate.
+/// Tool names come from the offered catalog, never a second hard-coded list.
+#[cfg(not(target_arch = "wasm32"))]
+fn work_items_measured_chain(tools: &[String]) -> Option<String> {
+    // The packaged lane's exact spelling of a catalog name, so `execute` never picks another
+    // tool that merely ends in `_execute`.
+    let find = |bare: &str| {
+        let name = format!("{}_{bare}", crate::agent_chat::acp::BRIDGE_NAME);
+        tools.iter().find(|offered| **offered == name).cloned()
+    };
+    let measure = find("measure")?;
+    let inspect = find("inspect_design")?;
+    let execute = find("execute")?;
+    let batch = find("batch")?;
+    let set_parameter = find("set_parameter")?;
+    let save = find("work_item_save")?;
+    let integrate = find("work_item_integrate")?;
+    let publish = find("work_item_integrate_publish")?;
+    let gate = find("work_item_gate")?;
+    Some(format!(
+        "Work Items turn: `{measure}`, `{inspect}` and `expect` on `{execute}`/`{batch}` are not available here — do not call or retry them. Read sizes with `{execute}` `parameters.list` and change geometry with `{set_parameter}` (or `parameters.change` / timeline edits) in your own contribution copy. After editing, call `{save}` with `{{}}`. Then for the copy → ticket: `{integrate}` with `{{\"item\":\"<ticket>\"}}`, then `{publish}` with `{{}}`. Then for ticket → goal: `{integrate}` with `{{\"item\":\"<ticket>\"}}`, then `{publish}` with `{{}}`. Then call `{integrate}` with `{{}}` for the goal review, and `{gate}` with `{{}}`: it returns the app's verdict for each requirement (pass or not yet, measured by the app) and any open decisions, not measured numbers — compute expected sizes from the parameters you set. Repeat until the gate passes. You cannot confirm requirements, accept or deliver: when the gate passes, tell the person the goal is ready for review."
     ))
 }
 

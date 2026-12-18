@@ -34,7 +34,10 @@ pub enum Verdict {
 
 /// Methods the bridged MCP server uses; nothing else (clicks, preferences, quitting, the chat
 /// itself) is the agent's.
-const METHODS: &[&str] = &["engine.commands", "document.inspect", "engine.execute", "engine.batch", "ui.view", "ui.render", "ui.screenshot"];
+const METHODS: &[&str] = &[
+    "engine.commands", "document.inspect", "engine.execute", "engine.batch", "ui.view", "ui.render", "ui.screenshot",
+    "control.running", "control.pending",
+];
 
 /// Parameter names that hold a file or folder and nothing else.
 const FILE_KEYS: &[&str] = &["file", "files", "dir", "folder", "out", "output", "filename", "target_path"];
@@ -240,7 +243,7 @@ pub fn request(method: &str, params: &Value, undo_left: usize) -> Verdict {
         // A picture saved to a file names it.
         "ui.screenshot" | "ui.render" => match names_a_file("ui.render.export", params) {
             Some(_) if is_scratch(params) => Verdict::Run { change: false },
-            Some(p) => Verdict::Ask(format!("{method}: {p}")),
+            Some(p) => Verdict::Ask(crate::i18n::format("ui.agent_chat_approval_file", &[("file", file_name(&p))])),
             None => Verdict::Run { change: false },
         },
         _ => Verdict::Run { change: false },
@@ -274,21 +277,159 @@ pub fn describe(method: &str, params: &Value) -> String {
     }
 }
 
+/// The full method and path of an approval card's request, for its expandable details only.
+pub fn details(method: &str, params: &Value) -> Option<String> {
+    match method {
+        "ui.screenshot" | "ui.render" => params.get("path").and_then(Value::as_str).map(|p| format!("{method}: {p}")),
+        _ => None,
+    }
+}
+
+/// The file name alone, with either separator, for a plain approval sentence.
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).find(|p| !p.is_empty()).unwrap_or(path)
+}
+
+/// A path in the form its own namespace compares: native Unix paths keep `std::path` semantics;
+/// Windows absolute paths (plain, verbatim `\\?\`, and UNC) are compared by root and components,
+/// case-insensitively, with only the equivalent verbatim prefix removed. A path is read by the
+/// rule of the platform the app runs on, never the other's: `C:\…` is not absolute on Unix.
+#[derive(PartialEq, Eq)]
+enum PathKey {
+    Native(std::path::PathBuf),
+    Drive { drive: char, parts: Vec<String> },
+    Unc { server: String, share: String, parts: Vec<String> },
+}
+
+fn split_windows_parts(text: &str) -> Option<Vec<String>> {
+    let mut parts = Vec::new();
+    for part in text.split(['\\', '/']) {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            return None;
+        }
+        parts.push(part.to_owned());
+    }
+    Some(parts)
+}
+
+fn parse_windows_drive(text: &str) -> Option<PathKey> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || !matches!(bytes[2], b'\\' | b'/') {
+        return None;
+    }
+    let drive = (bytes[0] as char).to_ascii_lowercase();
+    Some(PathKey::Drive { drive, parts: split_windows_parts(&text[3..])? })
+}
+
+fn parse_windows_unc(rest: &str) -> Option<PathKey> {
+    let mut parts = split_windows_parts(rest)?;
+    if parts.len() < 2 {
+        return None;
+    }
+    let server = parts.remove(0);
+    let share = parts.remove(0);
+    Some(PathKey::Unc { server, share, parts })
+}
+
+fn parse_path(text: &str, windows: bool) -> Option<PathKey> {
+    if !windows {
+        // The native rule is Unix's; a Windows build has only the Windows rule.
+        if cfg!(windows) {
+            return None;
+        }
+        let path = std::path::Path::new(text);
+        if !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            return None;
+        }
+        return Some(PathKey::Native(path.to_path_buf()));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        if let Some(unc) = rest.strip_prefix("UNC\\").or_else(|| rest.strip_prefix("unc\\")) {
+            return parse_windows_unc(unc);
+        }
+        return parse_windows_drive(rest);
+    }
+    if let Some(rest) = text.strip_prefix(r"\\") {
+        return parse_windows_unc(rest);
+    }
+    if let Some(rest) = text.strip_prefix("//") {
+        return parse_windows_unc(rest);
+    }
+    parse_windows_drive(text)
+}
+
+fn named_scratch_root(name: &str) -> bool {
+    name.starts_with("solidcraft-mcp-")
+}
+
+impl PathKey {
+    fn is_png(&self) -> bool {
+        match self {
+            PathKey::Native(path) => path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png")),
+            PathKey::Drive { parts, .. } | PathKey::Unc { parts, .. } => {
+                parts.last().and_then(|f| f.rsplit_once('.')).is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("png"))
+            }
+        }
+    }
+
+    /// Whether `self` is a file strictly inside scratch root `root` (component-wise, same namespace).
+    fn is_inside_scratch(&self, root: &PathKey) -> bool {
+        match (self, root) {
+            (PathKey::Native(path), PathKey::Native(root)) => {
+                path.is_absolute()
+                    && root.is_absolute()
+                    && path.starts_with(root)
+                    && path != root
+                    && root.file_name().and_then(|n| n.to_str()).is_some_and(named_scratch_root)
+            }
+            (PathKey::Drive { drive: d1, parts: p1 }, PathKey::Drive { drive: d2, parts: r }) => {
+                d1 == d2
+                    && r.len() < p1.len()
+                    && r.iter().zip(p1).all(|(a, b)| a.eq_ignore_ascii_case(b))
+                    && r.last().is_some_and(|n| named_scratch_root(n))
+            }
+            (PathKey::Unc { server: s1, share: sh1, parts: p1 }, PathKey::Unc { server: s2, share: sh2, parts: r }) => {
+                s1.eq_ignore_ascii_case(s2)
+                    && sh1.eq_ignore_ascii_case(sh2)
+                    && r.len() < p1.len()
+                    && r.iter().zip(p1).all(|(a, b)| a.eq_ignore_ascii_case(b))
+                    && r.last().is_some_and(|n| named_scratch_root(n))
+            }
+            _ => false,
+        }
+    }
+}
+
 /// The MCP server saves the pictures it hands back in its own scratch folder, inside its
-/// `allow_paths`; those need no question.
+/// `allow_paths`; those need no question. Only equivalent Windows absolute forms (`\\?\C:\…` and
+/// `C:\…`, `\\?\UNC\server\share` and `\\server\share`) are normalised; relative paths, other
+/// roots/namespaces, sibling names and any `..` never match.
+/// Host tests: the scratch rule of one platform (`windows`), wherever the test runs.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_is_scratch(params: &Value, windows: bool) -> bool {
+    is_scratch_under(params, windows)
+}
+
 fn is_scratch(params: &Value) -> bool {
+    is_scratch_under(params, cfg!(windows))
+}
+
+fn is_scratch_under(params: &Value, windows: bool) -> bool {
     let Some(path) = params.get("path").and_then(Value::as_str) else { return false };
-    let path = std::path::Path::new(path);
-    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+    let Some(path_key) = parse_path(path, windows) else { return false };
+    if !path_key.is_png() {
         return false;
     }
-    let ok = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png"));
-    ok && params.get("allow_paths").and_then(Value::as_array).is_some_and(|roots| {
+    params.get("allow_paths").and_then(Value::as_array).is_some_and(|roots| {
         roots
             .iter()
             .filter_map(Value::as_str)
-            .map(std::path::Path::new)
-            .any(|r| r.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("solidcraft-mcp-")) && path.starts_with(r))
+            .filter_map(|root| parse_path(root, windows))
+            .any(|root| path_key.is_inside_scratch(&root))
     })
 }
 

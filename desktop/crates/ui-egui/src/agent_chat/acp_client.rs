@@ -202,8 +202,10 @@ struct PackagedCad {
     /// The ACP session that was offered the Work Items tools at `session/new`, if any. A mapped
     /// name from another session is refused before it reaches the bridge.
     work_tools_offered: Option<String>,
+    /// The model-facing names of the tools that session was offered.
+    work_tools_names: Vec<String>,
     /// What each outstanding `session/new` was offered, by request id, until its id arrives.
-    pending_work_tools: HashMap<u64, bool>,
+    pending_work_tools: HashMap<u64, (bool, Vec<String>)>,
 }
 
 impl PackagedCad {
@@ -386,6 +388,7 @@ impl AcpBackend {
             stale: Vec::new(),
             last_effect: false,
             work_tools_offered: None,
+            work_tools_names: Vec::new(),
             pending_work_tools: HashMap::new(),
         });
         Ok(backend)
@@ -600,25 +603,30 @@ impl AcpBackend {
         });
         // A guessing session is never handed the design's tools.
         let mut work_tools = false;
+        let mut work_tool_names = Vec::new();
         if self.cad.is_some() && !guesses {
             // The part tickets' tools go only with the Tickets block (part tickets on); the Work
             // Items catalog goes with it too, under the packaged agent's safe names, when the
             // window can also prove the host's account for this session.
-            let (offered, tools) = self.cad_bridge_tools();
+            let (offered, mut tools) = self.cad_bridge_tools();
             work_tools = offered;
-            params["_meta"]["intcad"]["cadBridge"] = json!({"version":1,"tools":tools});
-        }
-        // INT-1533: the tools whose calls the app never runs here are not offered: a save, which
-        // is the person's (the guard refuses `file.save`), and `check_parameters`, whose later
-        // steps the app refuses (`edit.checkpoint` is outside the guarded commands, and a signed-in
-        // call with several steps is refused before work).
-        if let Some(tools) = params.pointer_mut("/_meta/intcad/cadBridge/tools").and_then(Value::as_array_mut) {
+            // INT-1533: the tools whose calls the app never runs here are not offered: a save,
+            // which is the person's (the guard refuses `file.save`), and `check_parameters`,
+            // whose later steps the app refuses (`edit.checkpoint` is outside the guarded
+            // commands, and a signed-in call with several steps is refused before work).
             tools.retain(|tool| !matches!(tool["name"].as_str(), Some("save" | "check_parameters")));
+            if offered {
+                work_tool_names = tools
+                    .iter()
+                    .filter_map(|tool| tool["name"].as_str().map(|name| format!("{}_{name}", acp::BRIDGE_NAME)))
+                    .collect();
+            }
+            params["_meta"]["intcad"]["cadBridge"] = json!({"version":1,"tools":tools});
         }
         self.request(Pending::SessionNew, "session/new", params);
         let id = self.next_id;
         if let Some(cad) = self.cad.as_mut() {
-            cad.pending_work_tools.insert(id, work_tools);
+            cad.pending_work_tools.insert(id, (work_tools, work_tool_names));
         }
         self.lean_request = sent_lean.then_some(self.next_id);
         self.lean_session = sent_lean;
@@ -877,8 +885,9 @@ impl AcpBackend {
                             }
                             self.session = Some(s.to_string());
                             if let Some(cad) = self.cad.as_mut() {
-                                let offered = cad.pending_work_tools.remove(&id).unwrap_or(false);
+                                let (offered, names) = cad.pending_work_tools.remove(&id).unwrap_or((false, Vec::new()));
                                 cad.work_tools_offered = offered.then(|| s.to_string());
+                                cad.work_tools_names = if offered { names } else { Vec::new() };
                             }
                             // The panel retires the previous session's state with this id before
                             // anything else the new session sends.
@@ -1259,6 +1268,12 @@ impl ChatBackend for AcpBackend {
         })
     }
 
+    fn offered_model_tools(&self) -> Option<Vec<String>> {
+        let cad = self.cad.as_ref()?;
+        self.session.as_deref().filter(|session| cad.work_tools_offered.as_deref() == Some(*session))?;
+        Some(cad.work_tools_names.clone())
+    }
+
     #[cfg(feature = "test-support")]
     fn queued_calls(&self) -> usize {
         self.cad.as_ref().map_or(0, |cad| cad.waiting.len())
@@ -1495,6 +1510,7 @@ pub(super) fn test_packaged_session_new(tickets: Option<&str>, guess: bool, prov
         stale: Vec::new(),
         last_effect: false,
         work_tools_offered: None,
+        work_tools_names: Vec::new(),
         pending_work_tools: HashMap::new(),
     });
     backend.set_tickets(tickets);
@@ -1582,6 +1598,7 @@ awk -v rec="$rec" '
         stale: Vec::new(),
         last_effect: false,
         work_tools_offered: None,
+        work_tools_names: Vec::new(),
         pending_work_tools: HashMap::new(),
     });
     backend
@@ -1692,6 +1709,7 @@ awk -v rec="$rec" -v first="$2" -v firstargs="$3" -v second="$4" -v secondargs="
         stale: Vec::new(),
         last_effect: false,
         work_tools_offered: None,
+        work_tools_names: Vec::new(),
         pending_work_tools: HashMap::new(),
     });
     backend
@@ -1761,6 +1779,7 @@ awk -v rec="$rec" '
         stale: Vec::new(),
         last_effect: false,
         work_tools_offered: None,
+        work_tools_names: Vec::new(),
         pending_work_tools: HashMap::new(),
     });
     backend
@@ -1828,6 +1847,7 @@ awk -v rec="$rec" -v first="$2" -v second="$3" '
         stale: Vec::new(),
         last_effect: false,
         work_tools_offered: None,
+        work_tools_names: Vec::new(),
         pending_work_tools: HashMap::new(),
     });
     backend
@@ -1890,6 +1910,7 @@ awk -v rec="$rec" '
         stale: Vec::new(),
         last_effect: false,
         work_tools_offered: None,
+        work_tools_names: Vec::new(),
         pending_work_tools: HashMap::new(),
     });
     backend
@@ -1976,6 +1997,7 @@ awk -v rec="$rec" -v argsfile="$argsfile" '
         stale: Vec::new(),
         last_effect: false,
         work_tools_offered: None,
+        work_tools_names: Vec::new(),
         pending_work_tools: HashMap::new(),
     });
     backend
@@ -2066,6 +2088,7 @@ awk -v rec="$rec" '
         stale: Vec::new(),
         last_effect: false,
         work_tools_offered: None,
+        work_tools_names: Vec::new(),
         pending_work_tools: HashMap::new(),
     });
     backend
@@ -2305,6 +2328,7 @@ mod tests {
                 stale: Vec::new(),
                 last_effect: false,
                 work_tools_offered: None,
+                work_tools_names: Vec::new(),
                 pending_work_tools: HashMap::new(),
             };
             cad.retire();
@@ -2375,6 +2399,7 @@ mod tests {
             stale: Vec::new(),
             last_effect: false,
             work_tools_offered: None,
+            work_tools_names: Vec::new(),
             pending_work_tools: HashMap::new(),
         });
         let call = |turn: &str, name: &str| json!({"sessionId":"s1","turn":turn,"name":name,"arguments":{"compact":true}});
