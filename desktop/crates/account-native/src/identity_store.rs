@@ -33,9 +33,12 @@ const RECORD_VERSION: u32 = 1;
 const COMMIT_KEY: &str = "session/commit";
 const ACTIVE_KEY: &str = "session/active";
 const OWNED_KEY: &str = "session/owned";
-/// One byte of a reserved generation key's value. No commit names a reserved generation, so it
-/// is never read; and if it were, a control character is neither a valid token nor valid meta.
-const RESERVED: &str = "\u{1f}";
+/// How a reserved generation key's value begins. No commit names a reserved generation, so it
+/// is never read; and if it were, [`valid_token`] refuses this prefix and it is not JSON, so it
+/// is neither a token nor meta. Printable ASCII on one line, which every platform store and its
+/// text paths keep unchanged.
+const RESERVED_PREFIX: &str = "intcad-reserved/";
+const RESERVED_FILL: &str = ".";
 // A single generation that did not fit in the owned index during logout.
 const LOGOUT_REPAIR_KEY: &str = "session/logout-repair";
 const COMMIT_MAGIC: &str = "intcad-identity/1";
@@ -178,11 +181,14 @@ fn valid_domain(domain: &str) -> bool {
 
 /// The value a reserved generation key holds until the renewal's answer replaces it.
 fn reserved_value(bytes: usize) -> String {
-    RESERVED.repeat(bytes)
+    let mut value = String::with_capacity(bytes);
+    value.push_str(RESERVED_PREFIX);
+    value.push_str(&RESERVED_FILL.repeat(bytes.saturating_sub(RESERVED_PREFIX.len())));
+    value
 }
 
 fn valid_token(token: &str) -> bool {
-    !token.is_empty() && token.len() <= MAX_TOKEN_BYTES && !has_control(token)
+    !token.is_empty() && token.len() <= MAX_TOKEN_BYTES && !has_control(token) && !token.starts_with(RESERVED_PREFIX)
 }
 
 fn valid_record(record: &StoredIdentity) -> bool {

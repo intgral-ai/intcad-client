@@ -2138,6 +2138,10 @@ impl DesktopAccountPort {
         self.view = AccountView {
             sign_in_state: SignInState::RecoveryFailed,
             account_label: self.view.account_label.clone(),
+            // Every route here carries the reason: a store that refused a request stays
+            // closed until Intcad restarts, whether the check was automatic, at startup or
+            // asked for with Retry.
+            storage_refused: self.runtime.credentials.storage_failed(),
             ..AccountView::unavailable()
         };
         solidcraft_engine::note!("account: saved sign-in could not be confirmed; automatic checks stopped");
@@ -2778,7 +2782,6 @@ impl DesktopAccountPort {
                 // credentials. Stop in the state that offers Retry and Sign out.
                 solidcraft_engine::note!("account: the credential store refused a request earlier; the saved sign-in cannot be confirmed until Intcad restarts");
                 self.fail_restore();
-                self.view.storage_refused = true;
             }
             return Some(self.view.clone());
         }
