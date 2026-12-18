@@ -1491,13 +1491,16 @@ def _linux_payload_from_download(archive_path, receipt_path, artifact, *,
     )
     try:
         try:
+            binding_purpose = rehearsal.binding_purpose(binding)
             expected_name = rehearsal.artifact_name(
-                payload.ARTIFACT_NAME, rehearsal.binding_purpose(binding))
+                payload.ARTIFACT_NAME, binding_purpose)
         except ValueError as error:
             raise Refused(str(error)) from None
         facts = payload.verify_linux_build_payload(
             artifact=artifact, producer=receipt, raw_archive=raw_archive,
             inventory_raw=inventory, pins=pins, expected_name=expected_name,
+            expected_purpose=binding_purpose,
+            expected_lane="linux" if binding_purpose == "rehearsal" else None,
         )
     except payload.LinuxBuildPayloadError as error:
         raise Refused(str(error)) from None

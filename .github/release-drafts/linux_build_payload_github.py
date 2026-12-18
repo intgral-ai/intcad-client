@@ -636,7 +636,8 @@ def _verify_from_environment(environ):
     facts = payload.verify_linux_build_payload(
         artifact=payload_metadata, producer=receipt,
         raw_archive=raw_archive, inventory_raw=inventory_raw, pins=pins,
-        expected_name=payload_name,
+        expected_name=payload_name, expected_purpose=caller["purpose"],
+        expected_lane=caller["lane"],
     )
     payload.verify_linux_build_info(raw_archive=raw_archive, pins=pins, expected=expected)
     output_path = environ.get("INTCAD_LINUX_BUILD_FACTS_OUTPUT")
