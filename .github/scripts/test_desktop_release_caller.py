@@ -237,7 +237,12 @@ def build_contexts(*, release, result="success", approved="true", run_id=RUN_ID,
         run_attempt=run_attempt, workflow_sha=workflow_sha,
         source_revision=source_revision,
     ) if release else SimpleNamespace(result="skipped", outputs=_EmptyOutputs())
-    return {"admit": admitted, "release_admission": gate}
+    policy = SimpleNamespace(
+        result="success" if release else "skipped",
+        outputs=SimpleNamespace(enabled="true" if release else ""),
+    )
+    return {"admit": admitted, "release_admission": gate,
+            "linux_tar_policy": policy}
 
 
 def step_block(job, step_id):
@@ -761,6 +766,121 @@ class ProtectedBuildGateTests(unittest.TestCase):
                     gate = gate_value(self.jobs, job)
                     self.assertIn("!cancelled()", gate)
                     self.assertNotIn("always()", gate)
+
+    def _skippable_dependency_gate_problems(self):
+        """Return (skippable-by-design jobs, gate problems) from workflow text.
+
+        A job without a status function in its ``if:`` gets GitHub's implicit
+        ``success()``, which is false when any job in its transitive ``needs``
+        closure was skipped. Derive the by-design skippable set from valid
+        release and rehearsal runs (all jobs that do run succeed) instead of
+        naming jobs: a fresh release with packaging enabled, a reuse release,
+        and each rehearsal lane. These include the cache restore/save jobs,
+        reuse_payloads, lane-gated jobs of other lanes, rehearsal_evidence
+        and failed-policy/reuse variants. Every job whose transitive closure
+        contains one must carry an explicit ``!cancelled()`` or ``always()``
+        status function, and every dependency that succeeds in such a run must
+        be explicitly required to have succeeded: flipping it to failure must
+        make the gate false, so adding a status function stays fail-closed.
+        The final evidence_gate runs on !cancelled() and checks its
+        dependencies in its own step, covered by test_rehearsal_jobs.
+        """
+        import test_rehearsal_jobs as rehearsal_tests
+
+        jobs = self.jobs
+        release_ref = f"{REPOSITORY}/.github/workflows/desktop-release.yml@refs/heads/main"
+        rehearsal_ref = f"{REPOSITORY}/.github/workflows/desktop-rehearsal.yml@refs/heads/main"
+        cache_vars = {f"INTCAD_DESKTOP_CACHE_{key}": "true"
+                      for key in ("LINUX", "WINDOWS", "MACOS")}
+        scenarios = {
+            "release": {"workflow_ref": release_ref, "lane": "", "reuse": ""},
+            "reuse": {"workflow_ref": release_ref, "lane": "", "reuse": "18"},
+            "rehearsal-linux": {"workflow_ref": rehearsal_ref, "lane": "linux",
+                                "reuse": ""},
+            "rehearsal-msi": {"workflow_ref": rehearsal_ref, "lane": "msi",
+                              "reuse": ""},
+            "rehearsal-dmg": {"workflow_ref": rehearsal_ref, "lane": "dmg",
+                              "reuse": ""},
+        }
+
+        def evaluate_gate(name, settings, results, outputs, *,
+                          failed=None):
+            needs_here = tuple(rehearsal_tests.job_needs(jobs, name))
+            contexts = {
+                needed: SimpleNamespace(
+                    result="failure" if needed == failed else results[needed],
+                    outputs=rehearsal_tests.ContextOutputs(
+                        outputs.get(needed, {})))
+                for needed in needs_here
+            }
+            github = github_context(
+                workflow_ref=settings["workflow_ref"],
+                event_name="workflow_dispatch", event=PRIVATE)
+            return evaluate(
+                gate_value(jobs, name), github, contexts,
+                inputs={"lane": settings["lane"],
+                        "reuse_run_id": settings["reuse"]},
+                variables=cache_vars, cancelled=False,
+                needs_names=needs_here)
+
+        sims, skippable = {}, set()
+        for label, settings in scenarios.items():
+            results, outputs = {}, {}
+            for name in rehearsal_tests.topological_jobs(jobs):
+                allowed = evaluate_gate(name, settings, results, outputs)
+                results[name] = "success" if allowed else "skipped"
+                if allowed:
+                    outputs[name] = rehearsal_tests.success_outputs(
+                        name, reuse=bool(settings["reuse"]))
+            sims[label] = (settings, results, outputs)
+            skippable.update(name for name, result in results.items()
+                             if result == "skipped")
+
+        def transitive_needs(name):
+            seen, pending = set(), list(rehearsal_tests.job_needs(jobs, name))
+            while pending:
+                item = pending.pop()
+                if item not in seen:
+                    seen.add(item)
+                    pending.extend(rehearsal_tests.job_needs(jobs, item))
+            return seen
+
+        problems = []
+        for name in jobs:
+            if not transitive_needs(name) & skippable:
+                continue
+            gate = gate_value(jobs, name)
+            if not re.search(r"!\s*cancelled\s*\(\)|\balways\s*\(\)", gate):
+                problems.append(
+                    f"{name}: lacks an explicit !cancelled() or always() gate")
+            if name == "evidence_gate":
+                continue
+            for label, (settings, results, outputs) in sims.items():
+                if results.get(name) != "success":
+                    continue
+                for dependency in rehearsal_tests.job_needs(jobs, name):
+                    if results.get(dependency) != "success":
+                        continue
+                    if evaluate_gate(name, settings, results, outputs,
+                                     failed=dependency):
+                        problems.append(
+                            f"{name}: runs when required dependency "
+                            f"{dependency} failed in {label}")
+        return skippable, problems
+
+    def test_skippable_dependencies_need_explicit_fail_closed_gates(self):
+        skippable, problems = self._skippable_dependency_gate_problems()
+        # The derivation must see the by-design skipped jobs in the workflow.
+        for expected in ("cache_restore_linux_x64", "cache_save_macos_arm64",
+                         "reuse_payloads", "rehearsal_evidence",
+                         "agent_windows", "windows_msi"):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, skippable)
+        self.assertEqual(
+            problems, [],
+            "jobs with a by-design skippable dependency need an explicit "
+            "status function and fail-closed result checks:\n"
+            + "\n".join(problems))
 
     def test_direct_dispatch_restore_fails_closed(self):
         # Each case must deny: (github overrides, facts mutation, variables, cancelled)

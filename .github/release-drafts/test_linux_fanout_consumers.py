@@ -618,6 +618,7 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                         "needs.inputs_flatpak.outputs.pins != ''", body)
 
     FANOUT_COMMON_PREFIX = (
+        "!cancelled()",
         "(github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call')",
         "(github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' || github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-rehearsal.yml@refs/heads/main')",
         "github.repository == 'intgral-ai/intcad-client'",

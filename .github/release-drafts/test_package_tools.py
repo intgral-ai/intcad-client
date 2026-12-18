@@ -157,7 +157,7 @@ def apple_row(name, identifier, runner="macos-15", **more):
 RUNNERS = {
     "ubuntu-22.04": {"imageOS": "ubuntu22", "architecture": "X64",
                      "imageVersion": None},
-    "windows-2025": {"imageOS": "win25", "architecture": "X64",
+    "windows-2025": {"imageOS": "win25-vs2026", "architecture": "X64",
                      "imageVersion": None},
     "macos-15": {"imageOS": "macos15", "architecture": "ARM64",
                  "imageVersion": None},
@@ -222,7 +222,7 @@ class LockTests(Case):
             {label: (row["imageOS"], row["architecture"], row["imageVersion"])
              for label, row in lock.runners.items()},
             {"ubuntu-22.04": ("ubuntu22", "X64", None),
-             "windows-2025": ("win25", "X64", None),
+             "windows-2025": ("win25-vs2026", "X64", None),
              "macos-15": ("macos15", "ARM64", None)})
         self.assertEqual([name for name, tool in lock.tools.items()
                           if not tool.measured], [])
@@ -350,12 +350,45 @@ class LockTests(Case):
         with self.assertRaisesRegex(tools.Refused, "not in the tool lock"):
             lock.tool("absent")
 
+    def test_reviewed_lock_accepts_the_windows_vs2026_runner_image(self):
+        lock = tools.load_tool_lock(HERE / "package_tools.lock.json")
+        self.assertEqual(lock.runners["windows-2025"]["imageOS"], "win25-vs2026")
+        environ = {"ImageOS": "win25-vs2026", "ImageVersion": "20261213.340.1",
+                   "RUNNER_ARCH": "X64"}
+        self.assertEqual(
+            tools.host_image(lock, environ),
+            tools.HostImage("windows-2025", "win25-vs2026",
+                            "20261213.340.1", "X64"))
+        # The migrated label serves one locked image; the old id is refused.
+        with self.assertRaisesRegex(tools.Refused, "not a runner image"):
+            tools.host_image(lock, {**environ, "ImageOS": "win25"})
+
+    def test_image_os_pattern_accepts_lowercase_hyphen_segments_only(self):
+        good = ("win25-vs2026", "ubuntu22", "macos15", "ab", "a1",
+                "a" * 32, "ab-cd-ef", "a" + "b" * 10 + "-" + "c" * 20)
+        bad = ("", "a", "win25-", "-win25", "win25--vs2026", "Win25",
+               "WIN25-VS2026", "win25_vs2026", "win25 vs2026", "1win25",
+               "a" * 33, "win25-vs2026-", "win25--", "win25-1--2")
+        for value in good:
+            with self.subTest(accepted=value):
+                self.assertIsNotNone(tools._IMAGE_OS.fullmatch(value), value)
+        for value in bad:
+            with self.subTest(refused=value):
+                self.assertIsNone(tools._IMAGE_OS.fullmatch(value), value)
+
     def test_host_image_is_read_from_the_runner_environment(self):
         lock = self.load([entry("tool", b"x", "raw")])
         self.assertEqual(tools.host_image(lock, JAMMY_ENV), JAMMY)
+        windows = {"ImageOS": "win25-vs2026", "ImageVersion": "20261213.340.1",
+                   "RUNNER_ARCH": "X64"}
+        self.assertEqual(
+            tools.host_image(lock, windows),
+            tools.HostImage("windows-2025", "win25-vs2026",
+                            "20261213.340.1", "X64"))
         cases = {
             "not a runner": {},
             "unknown image": {**JAMMY_ENV, "ImageOS": "ubuntu24"},
+            "old windows image": {**windows, "ImageOS": "win25"},
             "other architecture": {**JAMMY_ENV, "RUNNER_ARCH": "ARM64"},
             "no version": {**JAMMY_ENV, "ImageVersion": ""},
         }

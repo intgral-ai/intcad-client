@@ -8,7 +8,7 @@
       "imageVersion": null
     },
     "windows-2025": {
-      "imageOS": "win25",
+      "imageOS": "win25-vs2026",
       "architecture": "X64",
       "imageVersion": null
     },

@@ -216,8 +216,10 @@ def _host_image(value):
         return None
     intake._require(
         type(value) is dict and tuple(value) != () and set(value) == set(_HOST_KEYS)
+        and (value["imageOS"] is None
+             or intake._matches(package_tools._IMAGE_OS, value["imageOS"]))
         and all(value[key] is None or intake._matches(_TEXT, value[key])
-                for key in _HOST_KEYS),
+                for key in _HOST_KEYS if key != "imageOS"),
         "invalid agent tree record host image")
     return package_tools.HostImage(*(value[key] for key in _HOST_KEYS))
 
