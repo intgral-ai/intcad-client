@@ -112,12 +112,12 @@ NATIVE_LABELS = {"msi": "windows-2025", "dmg": "macos-15"}
 NATIVE_RUNNERS = {"msi": "Windows", "dmg": "macOS"}
 NATIVE_ARCHES = {"msi": "X64", "dmg": "ARM64"}
 PLATFORM_PINS = {
-    "workflowId": 442788727, "gateJobId": 149609126882,
-    "artifactId": 16469545983,
+    "workflowId": 442788727, "gateJobId": 154870721616,
+    "artifactId": 17190417778,
     "archiveSha256": "sha256:" + "a" * 64,
     "record": {
-        "controlSha": "721c67ad6462a01b46994260e2f56bb8706ead4c",
-        "runId": 48664651911, "policySha256": "b" * 64,
+        "controlSha": "caf589440c2c6bdaab3a5d473dd3fb181123252d",
+        "runId": 50209702960, "policySha256": "b" * 64,
         "sourceRevision": ENGINE_REVISION, "sourceTree": "c" * 40,
         "sourceLockSha256": "d" * 64, "recordSha256": "sha256:" + "e" * 64,
     },

@@ -283,7 +283,7 @@ class DesktopReleaseAdmissionWorkflowTests(unittest.TestCase):
             top,
         )
         # Historical IDs are evidence, not protected active approval pins.
-        for historical in ("48664651911", "149609126882", "16469545983"):
+        for historical in ("50209702960", "154870721616", "17190417778"):
             with self.subTest(historical=historical):
                 self.assertNotIn(historical, text)
 
