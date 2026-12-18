@@ -1467,10 +1467,13 @@ fn check_operation_before_admission(
     } else {
         false
     };
+    if journal_terminal {
+        // The journal answers for a terminal row. Its stored credentials are gone, so the
+        // server lookup below could only fail.
+        return Err(Refusal::new(RefusalCode::OperationFinalized, "this operation is already settled"));
+    }
     match account.operation(scope, operation) {
-        Ok(status) if journal_terminal || status.is_terminal() => {
-            Err(Refusal::new(RefusalCode::OperationFinalized, "this operation is already settled"))
-        }
+        Ok(status) if status.is_terminal() => Err(Refusal::new(RefusalCode::OperationFinalized, "this operation is already settled")),
         Ok(_) => Ok(()),
         Err(_) => Err(Refusal::new(RefusalCode::AuthUnavailable, "the durable operation state is unavailable")),
     }

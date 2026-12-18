@@ -33,6 +33,12 @@ const RECORD_VERSION: u32 = 1;
 const COMMIT_KEY: &str = "session/commit";
 const ACTIVE_KEY: &str = "session/active";
 const OWNED_KEY: &str = "session/owned";
+/// How a reserved generation key's value begins. No commit names a reserved generation, so it
+/// is never read; and if it were, [`valid_token`] refuses this prefix and it is not JSON, so it
+/// is neither a token nor meta. Printable ASCII on one line, which every platform store and its
+/// text paths keep unchanged.
+const RESERVED_PREFIX: &str = "intcad-reserved/";
+const RESERVED_FILL: &str = ".";
 // A single generation that did not fit in the owned index during logout.
 const LOGOUT_REPAIR_KEY: &str = "session/logout-repair";
 const COMMIT_MAGIC: &str = "intcad-identity/1";
@@ -111,6 +117,11 @@ impl std::error::Error for IdentityStoreError {}
 pub(crate) trait IdentityStore: Send {
     fn load(&self) -> Result<Option<StoredIdentity>, IdentityStoreError>;
     fn store_pending(&mut self, record: &StoredIdentity) -> Result<(), IdentityStoreError>;
+    /// Make sure the keys of `token_generation` exist before a renewal is sent, so that storing
+    /// its answer only rewrites entries. A store that keeps a record in one value needs nothing.
+    fn reserve(&mut self, _token_generation: u64) -> Result<(), IdentityStoreError> {
+        Ok(())
+    }
     fn activate(&mut self, record: &StoredIdentity) -> Result<(), IdentityStoreError>;
     fn delete(&mut self) -> Result<(), IdentityStoreError>;
 }
@@ -168,8 +179,16 @@ fn valid_domain(domain: &str) -> bool {
     !domain.is_empty() && domain.len() <= MAX_DOMAIN_BYTES && !has_control(domain) && !domain.bytes().any(|byte| byte.is_ascii_whitespace())
 }
 
+/// The value a reserved generation key holds until the renewal's answer replaces it.
+fn reserved_value(bytes: usize) -> String {
+    let mut value = String::with_capacity(bytes);
+    value.push_str(RESERVED_PREFIX);
+    value.push_str(&RESERVED_FILL.repeat(bytes.saturating_sub(RESERVED_PREFIX.len())));
+    value
+}
+
 fn valid_token(token: &str) -> bool {
-    !token.is_empty() && token.len() <= MAX_TOKEN_BYTES && !has_control(token)
+    !token.is_empty() && token.len() <= MAX_TOKEN_BYTES && !has_control(token) && !token.starts_with(RESERVED_PREFIX)
 }
 
 fn valid_record(record: &StoredIdentity) -> bool {
@@ -372,6 +391,10 @@ impl IdentityStore for CredentialIdentityStore {
         if !owned.contains(&generation) {
             owned.push(generation);
         }
+        if owned.len() > MAX_OWNED_GENERATIONS {
+            // A longer list could not be read back; refuse before writing it.
+            return Err(IdentityStoreError::Unavailable);
+        }
         // Track the generation before writing any of its keys, so an interrupted write can
         // always be cleaned up by a later commit or delete.
         self.write_owned(&owned)?;
@@ -401,6 +424,51 @@ impl IdentityStore for CredentialIdentityStore {
         }
         let _ = self.write_owned(&retained);
         Ok(())
+    }
+
+    /// The provider spends the refresh token when it answers, so the replacement must be
+    /// storable before the request goes out. A store at capacity may refuse a new entry, or a
+    /// larger value, while it still accepts a smaller one in an entry it holds. So write the
+    /// three entries now at the largest size this store accepts for each (the token and meta
+    /// bounds `store_pending` enforces): storing the answer then only shrinks them. Readers go
+    /// through the commit marker, which still names the current generation, and the generation
+    /// is tracked in the owned list like any staged one. A renewal that then fails leaves the
+    /// placeholders for its retry, which is for the same generation. A refused reservation puts
+    /// back what it changed and sends nothing.
+    fn reserve(&mut self, token_generation: u64) -> Result<(), IdentityStoreError> {
+        let old_owned = self.read_owned()?;
+        let mut owned = old_owned.clone();
+        if !owned.contains(&token_generation) {
+            owned.push(token_generation);
+            if owned.len() > MAX_OWNED_GENERATIONS {
+                // A longer list could not be read back; refuse before writing it.
+                return Err(IdentityStoreError::Unavailable);
+            }
+            self.write_owned(&owned)?;
+        }
+        let mut changed = Vec::new();
+        let result = [("access", MAX_TOKEN_BYTES), ("refresh", MAX_TOKEN_BYTES), ("meta", MAX_META_BYTES)].into_iter().try_for_each(|(suffix, bytes)| {
+            let key = Self::generation_key(token_generation, suffix);
+            let previous = self.store.get(&key).map_err(|_| IdentityStoreError::Unavailable)?;
+            self.store.set(&key, &reserved_value(bytes)).map_err(|_| IdentityStoreError::Unavailable)?;
+            changed.push((key, previous));
+            Ok(())
+        });
+        if result.is_err() {
+            let mut cleared = true;
+            for (key, previous) in changed {
+                cleared &= match previous {
+                    // What an interrupted earlier attempt left; smaller than the placeholder.
+                    Some(value) => self.store.set(&key, &value).is_ok(),
+                    None => self.store.delete(&key).is_ok(),
+                };
+            }
+            // Keep the generation tracked unless everything is confirmed as it was.
+            if cleared && owned != old_owned {
+                let _ = self.write_owned(&old_owned);
+            }
+        }
+        result
     }
 
     fn activate(&mut self, record: &StoredIdentity) -> Result<(), IdentityStoreError> {
@@ -497,7 +565,21 @@ impl IdentityStore for CredentialIdentityStore {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
-    use super::{IdentityMeta, StoredIdentity};
+    use super::{IdentityMeta, MAX_META_BYTES, MAX_TOKEN_BYTES, StoredIdentity, reserved_value, valid_token};
+
+    /// A reserved value must be storable by every platform store as plain text and must never
+    /// load as a credential, whichever key a reader finds it under.
+    #[test]
+    fn a_reserved_value_is_printable_single_line_ascii_and_neither_a_token_nor_meta() {
+        for bytes in [MAX_TOKEN_BYTES, MAX_META_BYTES] {
+            let value = reserved_value(bytes);
+            assert_eq!(value.len(), bytes, "the reservation is as large as the largest real value");
+            assert!(value.bytes().all(|byte| byte.is_ascii_graphic()), "printable ASCII with no space, line break or NUL");
+            assert!(!valid_token(&value), "a reserved value must not pass as a token");
+            assert!(serde_json::from_str::<IdentityMeta>(&value).is_err(), "a reserved value must not parse as meta");
+        }
+        assert!(valid_token("eyJhbGciOiJSUzI1NiJ9.payload.signature") && valid_token("opaque_refresh-token.01"), "real tokens are unaffected");
+    }
 
     fn record(email: Option<&str>) -> StoredIdentity {
         StoredIdentity {

@@ -384,30 +384,7 @@ impl SessionBilling {
             SettlementIntent::Commit(result) => result,
             SettlementIntent::Release(_) => BillingResult::FailedNoEffect,
         };
-        let matches_intent = |recorded| match (recorded, intent) {
-            (Some(SettlementIntent::Release(_)), SettlementIntent::Release(_)) => true,
-            (recorded, intent) => recorded == Some(intent),
-        };
-        let inspect = |ledger: &FileOperationStore| {
-            let row = ledger.load(operation).map_err(|_| unavailable())?.ok_or_else(unavailable)?;
-            if row.account != *scope.account() {
-                return Err(unavailable());
-            }
-            let existing = ledger.settlement_intent(operation).map_err(|_| unavailable())?;
-            if (existing.is_some() || row.status.is_terminal()) && !matches_intent(existing) {
-                return Err(refusal(RefusalCode::OperationFinalized));
-            }
-            if row.status.is_terminal()
-                && !matches!(
-                    (row.status, result),
-                    (OperationStatus::Charged, BillingResult::Succeeded | BillingResult::PartialRetained)
-                        | (OperationStatus::Released, BillingResult::FailedNoEffect)
-                )
-            {
-                return Err(refusal(RefusalCode::OperationFinalized));
-            }
-            Ok((row.status, existing))
-        };
+        let inspect = |ledger: &FileOperationStore| Self::inspect(ledger, operation, scope, intent);
         // An immutable terminal receipt is safe to return even if another process
         // currently holds the retry lock. Re-read nonterminal rows after taking it.
         if inspect(&ledger)?.0.is_terminal() {
@@ -445,11 +422,70 @@ impl SessionBilling {
         };
         if status.is_terminal() {
             match ledger.mark_terminal(operation, status) {
-                Ok(()) | Err(intcad_entitlement::OperationStoreError::TerminalState) => {}
+                // The row is terminal: nothing settles this operation again, so the settlement
+                // credential kept for its recovery has no reader left.
+                Ok(()) | Err(intcad_entitlement::OperationStoreError::TerminalState) => {
+                    let _ = self.session.forget_operation(operation);
+                }
                 Err(_) => return Err(unavailable()),
             }
         }
         Ok(result)
+    }
+
+    /// The row and its recorded intent, checked against the intent now asked for.
+    fn inspect(
+        ledger: &FileOperationStore,
+        operation: &OperationId,
+        scope: &AuthenticatedHostScope,
+        intent: SettlementIntent,
+    ) -> Result<(OperationStatus, Option<SettlementIntent>), Refusal> {
+        let result = match intent {
+            SettlementIntent::Commit(result) => result,
+            SettlementIntent::Release(_) => BillingResult::FailedNoEffect,
+        };
+        let matches_intent = |recorded| match (recorded, intent) {
+            (Some(SettlementIntent::Release(_)), SettlementIntent::Release(_)) => true,
+            (recorded, intent) => recorded == Some(intent),
+        };
+        let row = ledger.load(operation).map_err(|_| unavailable())?.ok_or_else(unavailable)?;
+        if row.account != *scope.account() {
+            return Err(unavailable());
+        }
+        let existing = ledger.settlement_intent(operation).map_err(|_| unavailable())?;
+        if (existing.is_some() || row.status.is_terminal()) && !matches_intent(existing) {
+            return Err(refusal(RefusalCode::OperationFinalized));
+        }
+        if row.status.is_terminal()
+            && !matches!(
+                (row.status, result),
+                (OperationStatus::Charged, BillingResult::Succeeded | BillingResult::PartialRetained)
+                    | (OperationStatus::Released, BillingResult::FailedNoEffect)
+            )
+        {
+            return Err(refusal(RefusalCode::OperationFinalized));
+        }
+        Ok((row.status, existing))
+    }
+
+    /// The answer of a terminal row, or `None` for a row that is absent or can still be settled.
+    /// A terminal row is immutable and its stored credentials are gone, so a retry is answered
+    /// here, exactly as [`Self::settle`] answers it, before any credential is asked for.
+    fn terminal_receipt(
+        &self,
+        operation: &OperationId,
+        scope: &AuthenticatedHostScope,
+        intent: SettlementIntent,
+    ) -> Result<Option<BillingResult>, Refusal> {
+        let ledger = self.ledger()?;
+        if !matches!(ledger.load(operation), Ok(Some(row)) if row.status.is_terminal()) {
+            return Ok(None);
+        }
+        Self::inspect(&ledger, operation, scope, intent)?;
+        Ok(Some(match intent {
+            SettlementIntent::Commit(result) => result,
+            SettlementIntent::Release(_) => BillingResult::FailedNoEffect,
+        }))
     }
 
     fn settle_active(&mut self, operation: &OperationId, intent: SettlementIntent) -> Result<BillingResult, Refusal> {
@@ -468,6 +504,9 @@ impl SessionBilling {
         // Recovery can only read settlement credentials belonging to the current account and
         // installation. No retry path reloads a grant or dispatches work.
         let scope = self.scope().ok_or_else(unavailable)?;
+        if let Some(settled) = self.terminal_receipt(operation, &scope, intent)? {
+            return Ok(settled);
+        }
         let credential = self.session.settlement_credential(operation).ok_or_else(unavailable)?;
         self.settle(operation, &scope, &credential, intent, None)
     }
@@ -482,7 +521,9 @@ impl SessionBilling {
             && (ledger.record_settlement_intent(operation, SettlementIntent::Release(RefusalCode::AuthUnavailable)).is_ok()
                 || ledger.settlement_intent(operation).ok().flatten().is_some_and(|intent| matches!(intent, SettlementIntent::Release(_))))
         {
-            let _ = ledger.mark_terminal(operation, result);
+            if matches!(ledger.mark_terminal(operation, result), Ok(()) | Err(intcad_entitlement::OperationStoreError::TerminalState)) {
+                let _ = self.session.forget_operation(operation);
+            }
         }
         Ok(())
     }
@@ -505,6 +546,9 @@ impl SessionBilling {
         let mut ledger = self.ledger()?;
         if !ledger.has_admission_cleanup(operation) || !binding.unchanged(&self.session) {
             return Err(unavailable());
+        }
+        if self.terminal_receipt(operation, scope, SettlementIntent::Release(reason))?.is_some() {
+            return Ok(());
         }
         if let Some(credential) = self.session.settlement_credential(operation) {
             return self.settle(operation, scope, &credential, SettlementIntent::Release(reason), None).map(|_| ());
@@ -533,6 +577,7 @@ impl SessionBilling {
         if let Ok(Admission::AlreadyExists { status: status @ (OperationStatus::Released | OperationStatus::Expired) }) = response {
             // The same-installation server response already proves there is no live hold.
             ledger.mark_terminal(operation, status).map_err(|_| unavailable())?;
+            let _ = self.session.forget_operation(operation);
             return Ok(());
         }
         let credential = handoff.0.borrow_mut().settlement.take().ok_or_else(unavailable)?;
@@ -734,5 +779,151 @@ impl BillingPort for SessionBilling {
             return Err(error);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::collections::{BTreeMap, VecDeque};
+    use std::sync::{Arc, Mutex};
+
+    use intcad_entitlement::{CredentialError, CredentialStore};
+    use serde_json::json;
+
+    use super::*;
+    use crate::credentials::{ProductSession, ProviderSession};
+    use crate::http::{TransportFailure, WireRequest, WireResponse};
+
+    #[derive(Clone, Default)]
+    struct Store(Arc<Mutex<BTreeMap<String, String>>>);
+
+    impl CredentialStore for Store {
+        fn get(&self, key: &str) -> Result<Option<String>, CredentialError> {
+            Ok(self.0.lock().unwrap().get(key).cloned())
+        }
+        fn set(&mut self, key: &str, secret: &str) -> Result<(), CredentialError> {
+            self.0.lock().unwrap().insert(key.to_owned(), secret.to_owned());
+            Ok(())
+        }
+        fn delete(&mut self, key: &str) -> Result<(), CredentialError> {
+            self.0.lock().unwrap().remove(key);
+            Ok(())
+        }
+        fn persistent(&self) -> bool {
+            true
+        }
+    }
+
+    /// Answers in order and records what was asked; with nothing left it is offline.
+    #[derive(Clone, Default)]
+    struct Wire(Rc<RefCell<VecDeque<serde_json::Value>>>, Rc<RefCell<Vec<String>>>);
+
+    impl Transport for Wire {
+        fn send(&self, request: &WireRequest) -> Result<WireResponse, TransportFailure> {
+            self.1.borrow_mut().push(format!("{} {}", request.method(), request.url()));
+            let reply = self.0.borrow_mut().pop_front().ok_or(TransportFailure::Network)?;
+            Ok(WireResponse::new(200, reply.to_string().into_bytes()))
+        }
+    }
+
+    struct Still;
+    impl MonotonicClock for Still {
+        fn now(&self) -> MonotonicInstant {
+            MonotonicInstant::from_millis(1_000)
+        }
+        fn wall_now(&self) -> std::time::SystemTime {
+            std::time::UNIX_EPOCH
+        }
+    }
+
+    struct Headless {
+        billing: SessionBilling,
+        session: CredentialSession,
+        ledger: FileOperationStore,
+        wire: Wire,
+        operation: OperationId,
+        root: PathBuf,
+    }
+
+    impl Drop for Headless {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// The headless adapter over a signed-in store, with one admitted operation whose
+    /// credentials are stored and whose row is held.
+    fn headless(name: &str, replies: Vec<serde_json::Value>) -> Headless {
+        let root = std::env::temp_dir().join(format!("intcad-billing-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut session = CredentialSession::new(Box::new(Store::default()));
+        let provider = ProviderSession::from_authorized("provider_account_one".to_owned(), Secret::new("provider_access_token_one"));
+        let product = ProductSession::from_trusted_exchange("account_one", Secret::new("product_session_one"), None);
+        session.persist_verified_login(&provider, &product, 1, &|| true).unwrap();
+        CredentialHandoff::installation_credential(&mut session, "installation_one", Secret::new("installation_credential_one")).unwrap();
+        let scope = session.authenticated_scope().unwrap();
+        let operation = OperationId::parse("op_headless_0001").unwrap();
+        CredentialHandoff::execution_session_proof(&mut session, Capability::Mcp, &operation, Secret::new("proof_one")).unwrap();
+        CredentialHandoff::settlement_credential(&mut session, &operation, Secret::new("settlement_one")).unwrap();
+        let mut ledger = FileOperationStore::open(&root).unwrap();
+        let row = OperationRecord::held(operation.clone(), scope.account().clone(), Capability::Mcp, EntryCategory::HeadlessMcp, 1);
+        assert_eq!(ledger.save_new(&row).unwrap(), SaveOutcome::Saved);
+        let wire = Wire(Rc::new(RefCell::new(replies.into())), Rc::default());
+        let connection = WireConnection::product_origin("https://api.example", "1.0.0").unwrap();
+        let billing = SessionBilling::new(session.clone(), connection, Box::new(wire.clone()), root.clone(), Still);
+        Headless { billing, session, ledger, wire, operation, root }
+    }
+
+    fn stored(fixture: &Headless) -> (bool, bool) {
+        (
+            WireCredentials::execution_session_proof(&fixture.session, &fixture.operation).is_some(),
+            WireCredentials::settlement_credential(&fixture.session, &fixture.operation).is_some(),
+        )
+    }
+
+    /// A release that the server confirms makes the row terminal and takes the stored
+    /// credentials. Asking again is answered by the row, without a credential and without a request.
+    #[test]
+    fn a_release_retry_after_the_terminal_row_answers_from_the_ledger() {
+        let mut fixture = headless("release", vec![json!({
+            "operation_id": "op_headless_0001", "state": "RELEASED", "terminal": true, "result": "FAILED_NO_EFFECT",
+            "finalized_at": "2026-01-01T00:00:00.000Z", "settlement_deadline": "2026-01-01T00:10:00.000Z"
+        })]);
+        fixture.ledger.record_admission_cleanup(&fixture.operation).unwrap();
+        assert_eq!(stored(&fixture), (true, true));
+
+        fixture.billing.release(&fixture.operation, RefusalCode::AuthUnavailable).unwrap();
+        assert_eq!(fixture.ledger.load(&fixture.operation).unwrap().unwrap().status, OperationStatus::Released);
+        assert_eq!(stored(&fixture), (false, false), "the terminal row took the stored credentials");
+        assert_eq!(fixture.wire.1.borrow().len(), 1);
+
+        fixture.billing.release(&fixture.operation, RefusalCode::AuthUnavailable).expect("a released operation is released");
+        assert_eq!(fixture.wire.1.borrow().len(), 1, "the retry asked the server: {:?}", fixture.wire.1.borrow());
+        assert_eq!(
+            fixture.billing.commit(&fixture.operation, BillingResult::Succeeded).unwrap_err().code,
+            RefusalCode::OperationFinalized,
+            "a different outcome for a terminal row is refused as before"
+        );
+    }
+
+    #[test]
+    fn a_commit_retry_after_the_terminal_row_answers_from_the_ledger() {
+        let mut fixture = headless("commit", vec![json!({
+            "operation_id": "op_headless_0001", "state": "CHARGED", "terminal": true, "result": "SUCCEEDED",
+            "authorization_expires_at": null, "settlement_deadline": "2026-01-01T00:10:00.000Z"
+        })]);
+        // The first attempt recorded its intent and lost the reply.
+        fixture.ledger.record_settlement_intent(&fixture.operation, SettlementIntent::Commit(BillingResult::Succeeded)).unwrap();
+
+        assert_eq!(fixture.billing.commit(&fixture.operation, BillingResult::Succeeded).unwrap(), BillingResult::Succeeded);
+        assert_eq!(fixture.ledger.load(&fixture.operation).unwrap().unwrap().status, OperationStatus::Charged);
+        assert_eq!(stored(&fixture), (false, false), "the terminal row took the stored credentials");
+
+        assert_eq!(fixture.billing.commit(&fixture.operation, BillingResult::Succeeded).expect("a charged operation is charged"), BillingResult::Succeeded);
+        assert_eq!(fixture.wire.1.borrow().len(), 1, "the retry asked the server: {:?}", fixture.wire.1.borrow());
+        assert_eq!(fixture.billing.commit(&fixture.operation, BillingResult::PartialRetained).unwrap_err().code, RefusalCode::OperationFinalized);
+        assert_eq!(fixture.billing.release(&fixture.operation, RefusalCode::AuthUnavailable).unwrap_err().code, RefusalCode::AuthUnavailable,
+            "a release of an operation that was never cleanup-recorded stays refused");
     }
 }

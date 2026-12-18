@@ -884,6 +884,10 @@ impl IdentityLifecycle {
             Self::check_unchanged(&old, &current)?;
             let now = self.clock.now_unix_seconds();
             wait.check_cancelled()?;
+            // Before an attempt is spent or anything is sent: the answer rotates the refresh
+            // token, so the replacement must have somewhere to go.
+            let next = old.record.token_generation.checked_add(1).ok_or(IdentityError::Storage)?;
+            self.store()?.reserve(next)?;
             self.mark_send(current, trigger, now)?
         };
         self.check_local_barrier()?;

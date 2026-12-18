@@ -815,11 +815,18 @@ fn needs_sign_out_attention(view: &AccountView) -> bool {
 fn identity_recovery_controls(app: &SolveApp, ui: &mut Ui, view: &AccountView, focus_on_open: bool) -> (bool, bool) {
     let t = Tokens::get();
     let message = match view.sign_in_state {
+        // Retrying cannot help until Intcad restarts; say so, with the store's own guidance.
+        SignInState::RecoveryFailed if view.storage_refused => "account.storage_unavailable",
         SignInState::RecoveryFailed => "account.identity_recovery_failed",
         SignInState::PendingVerification => "account.identity_pending",
         _ => "account.identity_recovering",
     };
-    panel_detail(ui, crate::i18n::tr_reading(message));
+    if message == "account.storage_unavailable" {
+        // A paragraph, as where the same guidance stands alone: it is too long for a detail line.
+        panel_paragraph(ui, crate::i18n::tr_reading(message), Text::Hint("account_panel_storage_unavailable"));
+    } else {
+        panel_detail(ui, crate::i18n::tr_reading(message));
+    }
     if let Some(label) = &view.account_label {
         panel_detail(ui, label);
     }

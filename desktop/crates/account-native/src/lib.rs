@@ -29,7 +29,7 @@ mod token_expiry;
 pub use account_paths::AccountPaths;
 pub use billing::SessionBilling;
 pub use credentials::{
-    ACCOUNT_KEYRING_SERVICE, BlockedProductExchange, CredentialLogoutFence, CredentialSession, KeyringStore, MemorySession, NoPersistentStore,
+    ACCOUNT_KEYRING_SERVICE, BlockedProductExchange, CredentialLogoutFence, CredentialSession, KeyringStore, MemorySession, NoPersistentStore, PRUNE_BATCH, PruneReport,
     ProductExchangeError, ProductLogin, ProductSession, ProductSessionExchange, ProviderLogin, ProviderRefresh, ProviderSession, StagedLogin,
 };
 pub use device_code::{
@@ -47,7 +47,7 @@ pub use identity::{
 };
 pub use identity_status::StatusSessionVerifier;
 pub use identity_transport::{IdentityTransport, RefreshResponse, RefreshTransportError};
-pub use ledger::{FileOperationStore, InMemoryOperationStore};
+pub use ledger::{FileOperationStore, InMemoryOperationStore, PrunedOperationStore, make_room_for_sign_out_marker, prune_terminal_operations};
 pub use session_verification::ServerVerifiedProductSession;
 pub use intcad_entitlement::{
     AuthenticatedHostScope, Capability, EntryCategory, FreshIntent, OperationId, OperationRecord, OperationStatus, OperationStore,
