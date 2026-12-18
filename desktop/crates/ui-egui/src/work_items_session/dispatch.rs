@@ -315,6 +315,17 @@ impl WorkFailure {
         Self { words, ..Self::new(Reason::Invalid) }
     }
 
+    /// Any other write whose own parameters the project cannot use. Like a create, it is
+    /// refused from the parameters alone, before the project is opened and before a billing
+    /// operation exists: an invalid request that was not performed.
+    fn write_refused(refusal: command::WindowWriteRefusal) -> Self {
+        let words = match refusal {
+            command::WindowWriteRefusal::CheckInputsAndFiles => Some("ui.window_work_action_check_inputs_or_files"),
+            command::WindowWriteRefusal::Invalid => None,
+        };
+        Self { words, ..Self::new(Reason::Invalid) }
+    }
+
     fn response(self, app: &SolveApp) -> Value {
         self.response_in(crate::i18n::Locale::for_language(&app.preferences.language))
     }
@@ -812,6 +823,19 @@ pub(crate) fn capture(
         )
     {
         return Err(WorkFailure::create_refused(refusal));
+    }
+    // The same for the other writes whose parameters the project checks before it opens
+    // anything (a reported check, a new decision): their shape is decided here, by the
+    // project's own check, so a call it rejects never reaches the worker.
+    if kind != Kind::Create
+        && action.writes()
+        && let Some(refusal) = command::window_write_refusal(
+            &work_host(&lease),
+            kind.command(),
+            params.get("params").unwrap_or(&Value::Null),
+        )
+    {
+        return Err(WorkFailure::write_refused(refusal));
     }
     let phase_destination = if kind == Kind::Create && params["params"]["kind"] == "goal" {
         Some(WorkItems::phase_destination(lease.project(), lease.goal()).map_err(read_failure)?)

@@ -905,9 +905,32 @@ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     check_in_scope(s, host, p)
 }
 
-pub(super) fn check_in_scope(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    const ID: &str = "work_item.check";
-    let root = root(s, host, p, ID)?;
+/// Where a check's inputs come from: reported by the caller, or pinned from the repository.
+enum CheckSource {
+    Reported(work_items::Inputs),
+    Pinned { revision: String, paths: Vec<String>, requirements: Vec<String> },
+}
+
+/// Why a check's own parameters cannot be used. Both are decided before the store is opened.
+enum CheckRefusal {
+    /// Reported `inputs` together with repository `paths` or `requirements`.
+    InputsAndFiles,
+    Invalid(EngineError),
+}
+
+impl From<EngineError> for CheckRefusal {
+    fn from(error: EngineError) -> Self {
+        Self::Invalid(error)
+    }
+}
+
+const CHECK: &str = "work_item.check";
+
+/// Everything `check` decides from its parameters alone: the item, where its inputs come from
+/// and the reported result. It reads no project and writes nothing, so a refusal here is a
+/// refusal before any write.
+fn check_draft(p: &Value) -> std::result::Result<(&str, CheckSource, work_items::CheckResult), CheckRefusal> {
+    const ID: &str = CHECK;
     only(
         p,
         ID,
@@ -929,13 +952,12 @@ pub(super) fn check_in_scope(s: &Session, host: &Host, p: &Value) -> Result<Valu
             "path",
         ],
     )?;
-    let actor = actor_for(host, ID)?;
     let item = str_(p, "item").ok_or_else(|| bad(ID, "missing `item`"))?;
-    let inputs = match (p.get("inputs"), p.get("paths")) {
-        (Some(inputs), None) if p.get("requirements").is_none() =>
-            serde_json::from_value::<work_items::Inputs>(inputs.clone())
-                .map_err(|error| bad(ID, error.to_string()))?,
-        (Some(_), _) => return Err(bad(ID, "supply either reported `inputs` or repository `paths` and `requirements`, not both")),
+    let source = match (p.get("inputs"), p.get("paths")) {
+        (Some(inputs), None) if p.get("requirements").is_none() => CheckSource::Reported(
+            serde_json::from_value::<work_items::Inputs>(inputs.clone()).map_err(|error| bad(ID, error.to_string()))?,
+        ),
+        (Some(_), _) => return Err(CheckRefusal::InputsAndFiles),
         (None, Some(paths)) => {
             let revision = match p.get("revision") {
                 Some(value) => value.as_str().ok_or_else(|| bad(ID, "`revision` must be text"))?,
@@ -948,11 +970,34 @@ pub(super) fn check_in_scope(s: &Session, host: &Host, p: &Value) -> Result<Valu
             };
             let paths = strings("paths", paths)?;
             if paths.is_empty() {
-                return Err(bad("work_item.check", "`paths` names no file to pin"));
+                return Err(bad(ID, "`paths` names no file to pin").into());
             }
             let requirements = p.get("requirements").map(|value| strings("requirements", value))
                 .transpose()?.unwrap_or_default();
-            let (pins, requirements) = work_items::check::pin_inputs(&root, revision, &paths, &requirements)
+            CheckSource::Pinned { revision: revision.to_string(), paths, requirements }
+        }
+        (None, None) => return Err(bad(ID, "missing `inputs` or `paths`").into()),
+    };
+    let result = serde_json::from_value(p.get("result").cloned().unwrap_or(Value::Null))
+        .map_err(|error| bad(ID, error.to_string()))?;
+    Ok((item, source, result))
+}
+
+pub(super) fn check_in_scope(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    const ID: &str = CHECK;
+    let root = root(s, host, p, ID)?;
+    let (item, source, result) = check_draft(p).map_err(|refusal| match refusal {
+        CheckRefusal::InputsAndFiles => bad(
+            ID,
+            "supply either reported `inputs` or repository `paths` and `requirements`, not both",
+        ),
+        CheckRefusal::Invalid(error) => error,
+    })?;
+    let actor = actor_for(host, ID)?;
+    let inputs = match source {
+        CheckSource::Reported(inputs) => inputs,
+        CheckSource::Pinned { revision, paths, requirements } => {
+            let (pins, requirements) = work_items::check::pin_inputs(&root, &revision, &paths, &requirements)
                 .map_err(|error| bad(ID, error.to_string()))?;
             work_items::Inputs {
                 paths: pins,
@@ -963,7 +1008,6 @@ pub(super) fn check_in_scope(s: &Session, host: &Host, p: &Value) -> Result<Valu
                 units: str_(p, "units").unwrap_or_default().to_string(),
             }
         }
-        (None, None) => return Err(bad("work_item.check", "missing `inputs` or `paths`")),
     };
     let check = work_items::Check {
         inputs,
@@ -977,8 +1021,7 @@ pub(super) fn check_in_scope(s: &Session, host: &Host, p: &Value) -> Result<Valu
             .filter_map(Value::as_str)
             .map(str::to_string)
             .collect(),
-        result: serde_json::from_value(p.get("result").cloned().unwrap_or(Value::Null))
-            .map_err(|error| bad("work_item.check", error.to_string()))?,
+        result,
     };
     let action = str_(p, "action");
     let commit = work_items::check::record_report(&root, item, &actor, &check, action)
@@ -1074,15 +1117,18 @@ fn open_decision(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     open_decision_in_scope(s, host, p)
 }
 
-pub(super) fn open_decision_in_scope(s: &Session, host: &Host, p: &Value) -> Result<Value> {
-    const ID: &str = "work_item.open_decision";
-    let root = root(s, host, p, ID)?;
+const OPEN_DECISION: &str = "work_item.open_decision";
+
+/// Everything `open_decision` decides from its parameters alone: the title, the description,
+/// what the decision resolves and the alternatives it offers. It reads no project and writes
+/// nothing, so a refusal here is a refusal before any write.
+fn open_decision_draft(p: &Value) -> Result<(&str, &str, Vec<String>, Vec<kinds::Alternative>)> {
+    const ID: &str = OPEN_DECISION;
     only(
         p,
         ID,
         &["title", "description", "resolves", "alternatives", "path"],
     )?;
-    let actor = actor_for(host, ID)?;
     let title = str_(p, "title").ok_or_else(|| bad(ID, "missing `title`"))?;
     let description = str_(p, "description").unwrap_or("");
     let resolves: Vec<String> = p
@@ -1103,6 +1149,32 @@ pub(super) fn open_decision_in_scope(s: &Session, host: &Host, p: &Value) -> Res
             .ok_or_else(|| bad(ID, "missing `alternatives`"))?,
     )
     .map_err(|error| bad(ID, format!("`alternatives`: {error}")))?;
+    Ok((title, description, resolves, alternatives))
+}
+
+/// Whether a bound window's write would be refused for its own parameters, before the project
+/// is opened and before any write could start. Only the commands whose parameter checks are
+/// separate from their store access are judged here; `None` for the others, for usable
+/// parameters, and when the refusal would not be about them (no signed-in actor): that stays
+/// with the command.
+pub(super) fn window_write_refusal(host: &Host, command: &str, p: &Value) -> Option<super::WindowWriteRefusal> {
+    work_items::actor::actor(host).ok()?;
+    match command {
+        CHECK => match check_draft(p) {
+            Ok(_) => None,
+            Err(CheckRefusal::InputsAndFiles) => Some(super::WindowWriteRefusal::CheckInputsAndFiles),
+            Err(CheckRefusal::Invalid(_)) => Some(super::WindowWriteRefusal::Invalid),
+        },
+        OPEN_DECISION => open_decision_draft(p).err().map(|_| super::WindowWriteRefusal::Invalid),
+        _ => None,
+    }
+}
+
+pub(super) fn open_decision_in_scope(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+    const ID: &str = OPEN_DECISION;
+    let root = root(s, host, p, ID)?;
+    let (title, description, resolves, alternatives) = open_decision_draft(p)?;
+    let actor = actor_for(host, ID)?;
     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
     let created = store
         .open_decision(&actor, title, description, &resolves, alternatives)
