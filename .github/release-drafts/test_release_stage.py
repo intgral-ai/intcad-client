@@ -35,6 +35,7 @@ from test_linux_appimage_producer import synthetic_appimage
 from test_linux_appimage_zsync import zsync_bytes
 from test_package_inputs import FakeReader, encode, git, sha
 
+import release_publish
 import release_stage
 
 
@@ -738,6 +739,14 @@ class PositiveStageTests(ReleaseStageFixture):
         for marker in (b"sourceBinarySha256", b'"evidence"', b'"install"',
                        b'"launch"', b'"upgrade"'):
             self.assertNotIn(marker, manifest_raw)
+        # The publish verifier accepts the real staged manifest and file rows.
+        release_publish._validate_state_files(manifest["files"])
+        expected_map = release_publish._expected_release_map(
+            (self.control / CONTRACT_RELATIVE).read_bytes(),
+            package_tools.load_tool_lock(self.control / LOCK_RELATIVE),
+            VERSION,
+        )
+        release_publish._validate_manifest_roles(manifest, expected_map)
 
     def test_stage_refuses_missing_lane_output_before_any_reader_request(self):
         env, runner, output = self.fresh_environment()
@@ -1424,6 +1433,19 @@ class TokenAndCliTests(ReleaseStageFixture):
                     self.assertNotIn(token, text)
                 self.assertNotIn(release_stage.TOKEN_ENV, os.environ)
                 self.assertNotIn(release_stage.TOKEN_ENV, passed)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        passed = {release_stage.TOKEN_ENV: token}
+        with patch.object(release_stage, "stage_from_environment",
+                          side_effect=release_stage.appimage_producer.Refused(
+                              token)), \
+                patch.dict(os.environ, passed, clear=True), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            status = release_stage.main(["stage"], environ=passed)
+        self.assertEqual(status, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue().strip(),
+                         release_stage.REFUSED_MESSAGE)
+        self.assertNotIn(token, stderr.getvalue())
 
     def test_cli_stage_succeeds_with_injected_reader_and_fixed_passes(self):
         env, runner, output = self.fresh_environment()

@@ -22,6 +22,7 @@ if SCRIPTS not in sys.path:
     sys.path.append(SCRIPTS)
 import build_info_fixture as info  # noqa: E402
 import build_info_record as reader  # noqa: E402
+import desktop_build_policy as policy  # noqa: E402
 
 
 CONTROL = "a" * 40
@@ -73,6 +74,48 @@ def encode(document):
     return json.dumps(document, indent=2, sort_keys=True).encode("utf-8")
 
 
+def producer_run(*, purpose="release", lane=None, run_id=RUN, workflow_sha=CONTROL):
+    """Build the inventory run object with the real protected producer."""
+    if purpose == "rehearsal":
+        caller = policy.REHEARSAL_CALLER_WORKFLOW_REF
+        inputs = {"lane": lane}
+    elif purpose == "release":
+        caller = policy.CALLER_WORKFLOW_REF
+        inputs = {"reuse_run_id": ""}
+    elif purpose == "direct":
+        caller = policy.WORKFLOW_REF
+        inputs = None
+    else:
+        raise AssertionError(purpose)
+    environment = {
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REF": policy.MAIN_REF,
+        "GITHUB_REF_PROTECTED": "true",
+        "GITHUB_REPOSITORY": policy.REPOSITORY,
+        "GITHUB_REPOSITORY_ID": str(policy.REPOSITORY_ID),
+        "GITHUB_ACTOR_ID": str(policy.ACTOR_ID),
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_RUN_ID": str(run_id),
+        "GITHUB_WORKFLOW_SHA": workflow_sha,
+        "GITHUB_SHA": workflow_sha,
+        "GITHUB_WORKFLOW_REF": caller,
+        "CONTROL_JOB_CONTEXT": json.dumps({
+            "workflow_ref": policy.WORKFLOW_REF,
+            "workflow_sha": workflow_sha,
+        }),
+    }
+    event = {
+        "repository": {
+            "id": policy.REPOSITORY_ID, "full_name": policy.REPOSITORY,
+            "private": True, "default_branch": "main",
+        },
+        "sender": {"id": policy.ACTOR_ID},
+    }
+    if inputs is not None:
+        event["inputs"] = inputs
+    return policy.admit_run(environment, event)
+
+
 class StreamingBuffer(io.BytesIO):
     def seek(self, *args):
         raise OSError("fixture upload is not seekable")
@@ -87,14 +130,13 @@ def provider_info(name):
     return info
 
 
-def base_inventory(*, run_id=RUN, run_attempt=1, workflow_sha=CONTROL, engine=ENGINE, source=SOURCE):
+def base_inventory(*, run_id=RUN, run_attempt=1, workflow_sha=CONTROL, engine=ENGINE, source=SOURCE,
+                   purpose="release", lane=None):
     return {
         "schema": "intcad-desktop-build/1",
-        "run": {
-            "repository_id": payload.REPOSITORY_ID, "actor_id": payload.ACTOR_ID,
-            "run_id": run_id, "run_attempt": run_attempt,
-            "workflow_ref": payload.WORKFLOW_REF, "workflow_sha": workflow_sha,
-        },
+        "run": producer_run(
+            purpose=purpose, lane=lane, run_id=run_id, workflow_sha=workflow_sha,
+        ),
         "candidate": {
             "ref": "refs/heads/release-candidate/0.1.4",
             "commit": SOURCE, "tree": TREE, "lock_sha256": hashlib.sha256(LOCK).hexdigest(),
@@ -215,13 +257,16 @@ class PayloadFixture(unittest.TestCase):
         raw = encode(inventory)
         return self.bundle(self.make_archive(raw, binaries or BINARIES), raw, binaries=binaries)
 
-    def verify(self, *, artifact=None, producer=None, raw=None, inventory=None, pins=None):
+    def verify(self, *, artifact=None, producer=None, raw=None, inventory=None, pins=None,
+               expected_purpose="release", expected_lane=None):
         return payload.verify_linux_build_payload(
             artifact=self.artifact if artifact is None else artifact,
             producer=self.producer if producer is None else producer,
             raw_archive=self.archive if raw is None else raw,
             inventory_raw=self.inventory_raw if inventory is None else inventory,
             pins=self.pins if pins is None else pins,
+            expected_purpose=expected_purpose,
+            expected_lane=expected_lane,
         )
 
     def assert_refused(self, reason, **kwargs):
@@ -323,6 +368,88 @@ class PayloadAcceptanceTests(PayloadFixture):
         broken = deepcopy(changed)
         broken["qualification"]["record_sha256"] = "not-a-digest"
         self.assert_refused("Platform record", **self.bundle_document(broken))
+
+
+class PayloadProducerContractTests(PayloadFixture):
+    def test_real_producer_run_is_accepted_for_release_and_each_rehearsal_lane(self):
+        cases = [("release", None), ("rehearsal", "linux"),
+                 ("rehearsal", "msi"), ("rehearsal", "dmg")]
+        for purpose, lane in cases:
+            with self.subTest(purpose=purpose, lane=lane):
+                inventory = base_inventory(purpose=purpose, lane=lane)
+                run = inventory["run"]
+                self.assertEqual(set(run), {
+                    "repository_id", "actor_id", "run_id", "run_attempt",
+                    "workflow_ref", "workflow_sha", "purpose", "lane",
+                })
+                self.assertEqual((run["purpose"], run["lane"]), (purpose, lane))
+                bundle = self.bundle_document(inventory)
+                facts = self.verify(
+                    **bundle, expected_purpose=purpose, expected_lane=lane,
+                )
+                self.assertEqual(facts["runId"], RUN)
+                self.assertEqual(facts["runAttempt"], 1)
+
+    def test_inventory_run_must_match_the_expected_purpose_and_lane(self):
+        release = self.bundle_document(base_inventory())
+        self.assert_refused(
+            "purpose", **release,
+            expected_purpose="rehearsal", expected_lane="linux",
+        )
+        for lane in ("linux", "msi", "dmg"):
+            with self.subTest(rehearsal_lane=lane):
+                rehearsal = self.bundle_document(
+                    base_inventory(purpose="rehearsal", lane=lane))
+                self.assert_refused("purpose", **rehearsal)
+                for other in ("linux", "msi", "dmg"):
+                    if other == lane:
+                        continue
+                    with self.subTest(expected_lane=other):
+                        self.assert_refused(
+                            "lane", **rehearsal,
+                            expected_purpose="rehearsal", expected_lane=other,
+                        )
+        direct = self.bundle_document(base_inventory(purpose="direct"))
+        self.assert_refused("purpose", **direct)
+        for purpose in ("direct", "other", "", None, 1, "Rehearsal"):
+            with self.subTest(purpose=purpose):
+                changed = base_inventory()
+                changed["run"]["purpose"] = purpose
+                self.assert_refused("purpose", **self.bundle_document(changed))
+        changed = base_inventory(purpose="rehearsal", lane="linux")
+        changed["run"]["lane"] = None
+        self.assert_refused(
+            "lane", **self.bundle_document(changed),
+            expected_purpose="rehearsal", expected_lane="linux",
+        )
+        changed = base_inventory()
+        changed["run"]["lane"] = "linux"
+        self.assert_refused("lane", **self.bundle_document(changed))
+
+    def test_inventory_run_requires_exactly_the_eight_admission_fields(self):
+        for field in ("purpose", "lane"):
+            with self.subTest(missing=field):
+                changed = base_inventory()
+                changed["run"].pop(field)
+                self.assert_refused("inventory run", **self.bundle_document(changed))
+        changed = base_inventory()
+        changed["run"]["extra"] = True
+        self.assert_refused("inventory run", **self.bundle_document(changed))
+
+    def test_invalid_expected_purpose_or_lane_is_refused_before_inventory(self):
+        bundle = self.bundle_document(base_inventory())
+        for kwargs in (
+            {"expected_purpose": "direct"},
+            {"expected_purpose": "other"},
+            {"expected_purpose": None},
+            {"expected_purpose": "Release"},
+            {"expected_purpose": "release", "expected_lane": "linux"},
+            {"expected_purpose": "rehearsal", "expected_lane": None},
+            {"expected_purpose": "rehearsal", "expected_lane": "windows"},
+            {"expected_purpose": "rehearsal", "expected_lane": True},
+        ):
+            with self.subTest(kwargs=kwargs):
+                self.assert_refused("expected payload", **bundle, **kwargs)
 
 
 class PayloadMetadataRefusalTests(PayloadFixture):

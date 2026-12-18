@@ -1417,7 +1417,7 @@ def main(argv=None, environ=None):
             assemble_from_environment(env, token=token)
         else:
             emit_pins_from_environment(env)
-    except (Refused, SystemExit):
+    except (Refused, producer.Refused, SystemExit):
         print(REFUSED_MESSAGE, file=sys.stderr)
         return 1
     except Exception:

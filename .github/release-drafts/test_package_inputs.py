@@ -27,6 +27,7 @@ from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import linux_build_payload as payload
+import linux_tarball_workflow as intake
 import native_package_readback as native
 import package_inputs
 import release_admission
@@ -258,6 +259,8 @@ class ReleaseFixture(unittest.TestCase):
         inventory = linux_fixture.base_inventory(
             run_id=RUN_ID, run_attempt=1, workflow_sha=self.head_sha,
             engine=ENGINE_REVISION, source=self.source_revision,
+            purpose=self.PURPOSE,
+            lane="linux" if self.PURPOSE == "rehearsal" else None,
         )
         inventory["candidate"] = {
             "ref": SOURCE_REF, "commit": self.source_revision,
@@ -267,29 +270,10 @@ class ReleaseFixture(unittest.TestCase):
         self.binaries = dict(linux_fixture.BINARIES)
         self.linux_archive = self.linux_zip()
 
-        self.admission = {
-            "schemaVersion": 1, "kind": "intcad-client-release-admission",
-            "repositoryId": REPOSITORY_ID, "runId": RUN_ID, "runAttempt": 1,
-            "workflowSha": self.head_sha,
-            "bindingSha256": sha(self.binding_raw),
-            "qualificationSha256": self.binding["qualificationSha256"],
-            "engineRevision": ENGINE_REVISION,
-            "source": {
-                "ref": self.binding["sourceRef"],
-                "revision": self.binding["sourceRevision"],
-                "tree": self.binding["sourceTree"],
-                "lockSha256": self.binding["lockSha256"],
-            },
-            "platform": {
-                "workflowId": PLATFORM_PINS["workflowId"],
-                "runId": PLATFORM_PINS["record"]["runId"],
-                "gateJobId": PLATFORM_PINS["gateJobId"],
-                "artifactId": PLATFORM_PINS["artifactId"],
-                "archiveSha256": PLATFORM_PINS["archiveSha256"],
-            },
-        }
-        if self.PURPOSE == "rehearsal":
-            self.admission["purpose"] = "rehearsal"
+        self.admission = release_admission.admission_record(
+            self.approved, self.binding, self.binding_raw,
+            run_id=RUN_ID, run_attempt=1, workflow_sha=self.head_sha,
+        )
         self.admission_archive = self.admission_zip()
 
         self.native_archives = {
@@ -825,6 +809,8 @@ class SameRunFixture(ReleaseFixture):
         self.inventory_document = linux_fixture.base_inventory(
             run_id=RUN_ID, run_attempt=1, workflow_sha=self.head_sha,
             engine=ENGINE_REVISION, source=self.source_revision,
+            purpose=self.PURPOSE,
+            lane="linux" if self.PURPOSE == "rehearsal" else None,
         )
         self.inventory_document["candidate"] = {
             "ref": SOURCE_REF, "commit": self.source_revision,
@@ -2081,6 +2067,339 @@ class LoadInputsTests(SameRunFixture):
         ):
             with self.subTest(allowed=path):
                 self.assertIsNotNone(package_inputs._ROUTE.fullmatch(path))
+
+
+class RehearsalLinuxPayloadTests(SameRunFixture):
+    """A rehearsal binding accepts only its own rehearsal-lane inventory."""
+
+    PURPOSE = "rehearsal"
+
+    def replace_run(self, run):
+        self.inventory_document["run"] = run
+        self._refresh_linux()
+        self.locators = self.make_locators()
+
+    def test_rehearsal_linux_loads_only_the_rehearsal_lane_inventory(self):
+        result = self.load_inputs("linux", work=self.work)
+        self.assertEqual(result.shared.purpose, "rehearsal")
+        self.assertEqual(result.facts["runId"], RUN_ID)
+        other_lane = dict(self.inventory_document["run"], lane="msi")
+        self.replace_run(other_lane)
+        with self.assertRaisesRegex(package_inputs.Refused, "lane mismatch"):
+            self.load_inputs("linux")
+        release_run = linux_fixture.producer_run(
+            run_id=RUN_ID, workflow_sha=self.head_sha)
+        self.replace_run(release_run)
+        with self.assertRaisesRegex(package_inputs.Refused, "purpose mismatch"):
+            self.load_inputs("linux")
+
+
+class LinuxPayloadMemberLimitTests(SameRunFixture):
+    """The payload reader bounds uncompressed binaries by the 1 GiB pin bound."""
+
+    def payload_paths(self, archive_bytes):
+        archive_path = self.directory / "limit-linux-payload.zip"
+        archive_path.write_bytes(archive_bytes)
+        receipt = self.linux_receipt()
+        receipt["archiveSha256"] = sha(archive_bytes)
+        receipt_path = self.directory / "limit-linux-receipt.zip"
+        receipt_path.write_bytes(archive({"receipt.json": encode(receipt)}))
+        artifact = self.record(LINUX_ARTIFACT, LINUX_NAME, archive_bytes)
+        return archive_path, receipt_path, artifact
+
+    def test_binary_member_just_over_256_mib_is_accepted(self):
+        size = 256 * 1024 * 1024 + 1
+        content = b"\0" * size
+        self.inventory_document["binaries"]["intcad"].update({
+            "sha256": hashlib.sha256(content).hexdigest(), "bytes": size,
+        })
+        raw = encode(self.inventory_document)
+        archive_bytes = archive({
+            "intcad": content, "intcad-cli": self.binaries["intcad-cli"],
+            "inventory.json": raw,
+        })
+        archive_path, receipt_path, artifact = self.payload_paths(archive_bytes)
+        facts, pins, read_back = package_inputs._linux_payload_from_download(
+            archive_path, receipt_path, artifact, binding=self.binding,
+            admission=self.admission, run_id=RUN_ID,
+            workflow_sha=self.head_sha,
+        )
+        self.assertEqual(facts["binaries"]["intcad"]["bytes"], size)
+        self.assertEqual(pins.binaries[0].bytes
+                         if pins.binaries[0].name == "intcad"
+                         else pins.binaries[1].bytes, size)
+        self.assertEqual(len(read_back), len(archive_bytes))
+
+    def test_binary_member_over_the_per_binary_bound_is_refused(self):
+        raw = encode(self.inventory_document)
+        archive_bytes = archive({
+            "intcad": self.binaries["intcad"],
+            "intcad-cli": self.binaries["intcad-cli"],
+            "inventory.json": raw,
+        })
+        oversized = bytearray(archive_bytes)
+        patched = False
+        start = 0
+        while True:
+            at = bytes(oversized).find(b"PK\x01\x02", start)
+            if at < 0:
+                break
+            name_length = int.from_bytes(oversized[at + 28:at + 30], "little")
+            name = bytes(oversized[at + 46:at + 46 + name_length])
+            if name == b"intcad":
+                struct.pack_into("<I", oversized, at + 24,
+                                 payload.MAX_ARCHIVE_BYTES + 1)
+                patched = True
+                break
+            start = at + 4
+        self.assertTrue(patched)
+        archive_path, receipt_path, artifact = self.payload_paths(bytes(oversized))
+        with self.assertRaisesRegex(
+                package_inputs.Refused, "artifact member exceeds its size limit"):
+            package_inputs._linux_payload_from_download(
+                archive_path, receipt_path, artifact, binding=self.binding,
+                admission=self.admission, run_id=RUN_ID,
+                workflow_sha=self.head_sha,
+            )
+
+    def test_payload_archive_transport_bound_remains_256_mib(self):
+        transport = package_inputs.transport
+        self.assertEqual(intake.MAX_PAYLOAD_ARCHIVE_BYTES,
+                         transport.MAX_PAYLOAD_BYTES)
+        self.assertEqual(intake.MAX_PAYLOAD_ARCHIVE_BYTES, 256 * 1024 * 1024)
+        self.assertEqual(payload.MAX_ARCHIVE_BYTES, 1024 * 1024 * 1024)
+        sparse = self.directory / "oversized-payload.zip"
+        with sparse.open("wb") as stream:
+            stream.truncate(intake.MAX_PAYLOAD_ARCHIVE_BYTES + 1)
+        with self.assertRaisesRegex(package_inputs.Refused, "exceeds its size limit"):
+            intake._read_regular(
+                sparse, intake.MAX_PAYLOAD_ARCHIVE_BYTES,
+                "Linux build payload archive")
+
+
+class NativeReceiptProducerTests(unittest.TestCase):
+    def test_producer_native_receipt_is_accepted_for_both_purposes_and_lanes(self):
+        import desktop_build_native as native_producer
+
+        workflow_sha = "a" * 40
+        for purpose, lane in (
+            ("release", "msi"), ("release", "dmg"),
+            ("rehearsal", "msi"), ("rehearsal", "dmg"),
+        ):
+            with self.subTest(purpose=purpose, lane=lane):
+                target = {"msi": "x86_64-pc-windows-msvc",
+                          "dmg": "aarch64-apple-darwin"}[lane]
+                binding = {
+                    "repositoryId": REPOSITORY_ID,
+                    "runId": RUN_ID, "runAttempt": 1,
+                    "workflowSha": workflow_sha,
+                    "version": "0.1.4", "sourceRef": linux_fixture.policy.SOURCE_REF,
+                    "sourceRevision": linux_fixture.policy.SOURCE_COMMIT,
+                    "sourceTree": linux_fixture.policy.SOURCE_TREE,
+                    "lockSha256": "sha256:" + linux_fixture.policy.LOCK_SHA256,
+                }
+                if purpose == "rehearsal":
+                    binding["purpose"] = "rehearsal"
+                label = {"msi": "windows-2025", "dmg": "macos-15"}[lane]
+                runner = {
+                    "label": label,
+                    "os": {"msi": "Windows", "dmg": "macOS"}[lane],
+                    "arch": {"msi": "X64", "dmg": "ARM64"}[lane],
+                    "environment": "github-hosted",
+                    "image_os": {"msi": "win25-vs2026", "dmg": "macos15"}[lane],
+                    "image_version": "20261201.1.0",
+                }
+                names = {"msi": ("intcad.exe", "intcad-cli.exe"),
+                         "dmg": ("intcad", "intcad-cli")}[lane]
+                pins = {
+                    name: {"sha256": "sha256:" + hashlib.sha256(
+                        f"{purpose}-{lane}-{name}".encode()).hexdigest(),
+                        "bytes": 1024 + index}
+                    for index, name in enumerate(names)
+                }
+                receipt = native_producer.receipt(
+                    facts=linux_fixture.producer_run(
+                        purpose=purpose, lane=lane,
+                        run_id=RUN_ID, workflow_sha=workflow_sha),
+                    runner=runner, target=target, durations={},
+                    release=linux_fixture.release_environment(
+                        source=linux_fixture.policy.SOURCE_COMMIT),
+                    cache="none", package_pins=pins,
+                )
+                package_inputs._validate_native_receipt(
+                    receipt, lane, binding, run_id=RUN_ID,
+                    workflow_sha=workflow_sha,
+                )
+                validated = package_inputs._validate_native_pins(
+                    receipt["package_binary_pins"], lane,
+                    "native packaging receipt",
+                )
+                self.assertEqual(validated, pins)
+
+
+class LinuxPayloadProducerRecordTests(unittest.TestCase):
+    def test_real_build_inventory_producer_is_accepted_for_every_purpose_and_lane(self):
+        import desktop_build_run as build
+
+        source = linux_fixture.policy.SOURCE_COMMIT
+        tree = linux_fixture.policy.SOURCE_TREE
+        lock_sha = linux_fixture.policy.LOCK_SHA256
+        binaries = linux_fixture.BINARIES
+        binary_rows = {
+            name: {
+                "sha256": hashlib.sha256(content).hexdigest(),
+                "bytes": len(content),
+                "version": f"{name} {linux_fixture.payload.PRODUCT_VERSION}",
+                "interpreter": linux_fixture.payload.INTERPRETER,
+                "loader": ["linux-vdso.so.1", "/lib/x86_64-linux-gnu/libc.so.6"],
+            }
+            for name, content in binaries.items()
+        }
+        tests = linux_fixture.base_inventory()["tests"]
+        runner = {
+            "label": "ubuntu-22.04", "environment": "github-hosted",
+            "arch": "x86_64", "image_os": "ubuntu22",
+            "image_version": "20261213.390.1", "glibc": "glibc 2.35",
+        }
+        toolchain = {
+            "rustc": "rustc 1.99.1 (fixture)",
+            "cargo": "cargo 1.99.1 (fixture)",
+            "target": linux_fixture.payload.TARGET,
+        }
+        qualification = {
+            "commit": linux_fixture.policy.ENGINE_REV,
+            "repository": linux_fixture.policy.PLATFORM,
+            "run_id": linux_fixture.policy.QUALIFICATION_RUN,
+            "run_attempt": linux_fixture.policy.QUALIFICATION_ATTEMPT,
+            "artifact_id": linux_fixture.policy.QUALIFICATION_ARTIFACT,
+            "record_sha256": linux_fixture.policy.QUALIFICATION_SHA256,
+        }
+        for purpose, lane in (
+            ("release", None), ("rehearsal", "linux"),
+            ("rehearsal", "msi"), ("rehearsal", "dmg"),
+        ):
+            with self.subTest(purpose=purpose, lane=lane):
+                release = linux_fixture.release_environment(source=source)
+                inventory = build.build_inventory(
+                    run=linux_fixture.producer_run(
+                        purpose=purpose, lane=lane,
+                        run_id=linux_fixture.RUN,
+                        workflow_sha=linux_fixture.CONTROL),
+                    runner=runner, toolchain=toolchain,
+                    native_dependencies={"libc6": "2.35-0ubuntu3"},
+                    qualification=qualification,
+                    build_result=(
+                        linux_fixture.policy.ENGINE_SOURCE,
+                        "f" * 64, binary_rows, tests,
+                    ),
+                    release=release, cache="none",
+                )
+                raw = linux_fixture.encode(inventory)
+                archive_bytes = archive({
+                    name: raw if name == "inventory.json" else binaries[name]
+                    for name in linux_fixture.payload.MEMBERS
+                })
+                pins = linux_fixture.payload.LinuxBuildPayloadPins(
+                    artifact_id=linux_fixture.ARTIFACT,
+                    run_id=linux_fixture.RUN, run_attempt=1,
+                    workflow_sha=linux_fixture.CONTROL,
+                    engine_revision=linux_fixture.ENGINE,
+                    source_revision=source, source_tree=tree,
+                    lock_sha256="sha256:" + lock_sha,
+                    archive_sha256=linux_fixture.digest(archive_bytes),
+                    inventory_sha256=linux_fixture.digest(raw),
+                    inventory_bytes=len(raw),
+                    binaries=tuple(
+                        linux_fixture.payload.LinuxBinaryPin(
+                            name=name,
+                            sha256=linux_fixture.digest(binaries[name]),
+                            bytes=len(binaries[name]),
+                        )
+                        for name in linux_fixture.payload.BINARIES
+                    ),
+                )
+                artifact = {
+                    "id": linux_fixture.ARTIFACT,
+                    "name": linux_fixture.payload.ARTIFACT_NAME,
+                    "expired": False, "size_in_bytes": len(archive_bytes),
+                    "digest": linux_fixture.digest(archive_bytes),
+                    "workflow_run": {
+                        "id": linux_fixture.RUN,
+                        "repository_id": linux_fixture.payload.REPOSITORY_ID,
+                        "head_repository_id": linux_fixture.payload.REPOSITORY_ID,
+                        "head_branch": "main",
+                        "head_sha": linux_fixture.CONTROL,
+                    },
+                }
+                producer = {
+                    "schemaVersion": 1,
+                    "kind": linux_fixture.payload.PRODUCER_KIND,
+                    "repositoryId": linux_fixture.payload.REPOSITORY_ID,
+                    "runId": linux_fixture.RUN, "runAttempt": 1,
+                    "workflowSha": linux_fixture.CONTROL,
+                    "artifactId": linux_fixture.ARTIFACT,
+                    "archiveSha256": linux_fixture.digest(archive_bytes),
+                }
+                facts = linux_fixture.payload.verify_linux_build_payload(
+                    artifact=artifact, producer=producer,
+                    raw_archive=archive_bytes, inventory_raw=raw, pins=pins,
+                    expected_purpose=purpose, expected_lane=lane,
+                )
+                self.assertEqual(facts["sourceRevision"], source)
+
+
+class BindingAdmissionProducerTests(ReleaseFixture):
+    def test_producer_binding_and_admission_are_accepted_for_both_purposes(self):
+        for purpose in ("release", "rehearsal"):
+            lanes = ("linux",) if purpose == "release" else ("linux", "msi", "dmg")
+            for lane in lanes:
+                with self.subTest(purpose=purpose, lane=lane):
+                    binding = release_admission.build_release_binding(
+                        self.approved, repository_id=REPOSITORY_ID,
+                        run_id=RUN_ID, run_attempt=1,
+                        workflow_sha=self.head_sha, purpose=purpose,
+                    )
+                    raw_binding = encode(binding)
+                    admission = release_admission.admission_record(
+                        self.approved, binding, raw_binding,
+                        run_id=RUN_ID, run_attempt=1,
+                        workflow_sha=self.head_sha,
+                    )
+                    raw_admission = encode(admission)
+                    package_inputs.producer._validate_binding(binding)
+                    context = {
+                        "run_id": RUN_ID, "attempt": 1,
+                        "workflow_sha": self.head_sha, "purpose": purpose,
+                    }
+                    expected = {
+                        "run_id": RUN_ID, "attempt": 1,
+                        "workflow_sha": self.head_sha,
+                        "qualification_sha256":
+                            binding["qualificationSha256"],
+                        "engine_revision": ENGINE_REVISION,
+                        "source_revision": self.source_revision,
+                        "source_tree": self.source_tree,
+                        "lock_sha256": binding["lockSha256"],
+                        "binding_sha256": sha(raw_binding),
+                    }
+                    intake._validate_admission(
+                        raw_binding, raw_admission,
+                        binding_sha256=sha(raw_binding),
+                        context=context, expected=expected,
+                    )
+                    path = self.directory / f"binding-{purpose}-{lane}.zip"
+                    path.write_bytes(archive({
+                        "binding.json": raw_binding,
+                        "admission.json": raw_admission,
+                    }))
+                    verified_binding, binding_sha, verified_admission = (
+                        package_inputs._release_documents(
+                            path, context,
+                            {"approved": self.approved, "binding": binding},
+                        ))
+                    self.assertEqual(verified_binding, binding)
+                    self.assertEqual(binding_sha, sha(raw_binding))
+                    self.assertEqual(verified_admission, admission)
 
 
 class WorkflowOutputContractTests(unittest.TestCase):

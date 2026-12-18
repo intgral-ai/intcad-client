@@ -2353,6 +2353,53 @@ class DmgNativePrepareTests(PackageInputsWorkflowFixture):
         self.assertIn("Native package step refused", err.getvalue())
 
 
+class RehearsalPackageInputsTests(PackageInputsWorkflowFixture):
+    PURPOSE = "rehearsal"
+
+    def test_rehearsal_package_inputs_handoff_round_trips_for_every_lane(self):
+        for lane in ("msi", "dmg", "linux"):
+            with self.subTest(lane=lane):
+                if lane == "linux" and not JAMMY_READY:
+                    real_tools.missing(
+                        "requires the measured Jammy tar and gzip")
+                handoff, env, outputs, runner, output = self.assemble(lane)
+                self.assertEqual(handoff["kind"], module.PLACEHOLDER)
+                self.assertEqual(handoff["lane"], lane)
+                for pin in handoff["artifacts"].values():
+                    self.assertTrue(pin["name"].startswith("rehearsal-"))
+                pins_text, pins = self.emit(env)
+                self.assertEqual(pins["lane"], lane)
+                self.assertEqual(pins["members"], handoff["members"])
+                self.assertEqual(pins["formats"], handoff["formats"])
+                self.assertEqual(pins["artifacts"], handoff["artifacts"])
+                self.assertEqual(pins["agent"], handoff["agent"])
+
+
+class NativeCliCategoryTests(PackageInputsWorkflowFixture):
+    def test_native_main_prints_fixed_refusal_and_unexpected_categories(self):
+        sentinel = "intcad-native-cli-sentinel"
+        cases = (
+            (native_workflow.intake.Refused(f"{sentinel} /secret/path"),
+             native_workflow.REFUSED_MESSAGE),
+            (native_workflow.Refused(f"{sentinel} /secret/path"),
+             native_workflow.REFUSED_MESSAGE),
+            (RuntimeError(f"{sentinel} https://example.test/api"),
+             native_workflow.FAILED_MESSAGE),
+        )
+        for error, expected in cases:
+            with self.subTest(error=type(error).__name__):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with patch.object(native_workflow.intake, "_load_policy",
+                                  side_effect=error), \
+                        redirect_stdout(stdout), redirect_stderr(stderr):
+                    code = native_workflow.main(["msi", "prepare"], environ={})
+                self.assertEqual(code, 1)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(stderr.getvalue(), expected + "\n")
+                self.assertNotIn(sentinel, stderr.getvalue())
+                self.assertNotIn("example.test", stderr.getvalue())
+
+
 class RehearsalNativePrepareTests(PackageInputsWorkflowFixture):
     """The native prepare step of a rehearsal, from the real caller context.
 
@@ -2539,6 +2586,8 @@ class CliRefusalTests(PackageInputsWorkflowFixture):
         for phase, target, error in (
             ("assemble", "assemble_from_environment", package_inputs.Refused(
                 f"{SENTINEL} candidate/desktop/secret {self.source}")),
+            ("assemble", "assemble_from_environment", producer.Refused(
+                f"{SENTINEL} candidate/desktop/secret {self.source}")),
             ("assemble", "assemble_from_environment",
              RuntimeError(f"{SENTINEL} /secret/token")),
             ("pins", "emit_pins_from_environment", package_inputs.Refused(
@@ -2556,7 +2605,8 @@ class CliRefusalTests(PackageInputsWorkflowFixture):
             self.assertNotIn(str(self.directory), output)
             self.assertNotIn("candidate/desktop", output)
             expected = (module.REFUSED_MESSAGE
-                        if isinstance(error, package_inputs.Refused)
+                        if isinstance(error, (package_inputs.Refused,
+                                              module.producer.Refused))
                         else module.FAILED_MESSAGE)
             self.assertEqual(stdout.getvalue(), "")
             self.assertEqual(stderr.getvalue().strip(), expected)

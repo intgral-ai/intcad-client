@@ -157,7 +157,10 @@ MAX_ADMISSION_ARCHIVE_BYTES = transport.MAX_PAYLOAD_BYTES
 # auxiliary bound without a separately proven transport limit.
 MAX_AUXILIARY_ARCHIVE_BYTES = transport.MAX_PAYLOAD_BYTES
 MAX_PAYLOAD_ARCHIVE_BYTES = transport.MAX_PAYLOAD_BYTES
-MAX_UPLOAD_ARCHIVE_BYTES = transport.MAX_PAYLOAD_BYTES
+# Measured tarball and package artifacts are close to 256 MiB; the 1 GiB
+# per-binary payload bound and the 2 GiB release-asset limit leave ample
+# headroom for the uploaded outer archive (which adds ZIP overhead).
+MAX_UPLOAD_ARCHIVE_BYTES = payload.MAX_ARCHIVE_BYTES
 MAX_SMOKE_CONTROL_BYTES = 64 * 1024
 MAX_SMOKE_RUNNER_BYTES = 64 * 1024 * 1024
 MAX_INSTALL_MEMBERS = 50_000
@@ -255,6 +258,7 @@ REMOTE_CREDENTIALS = (
 )
 
 REFUSED = "Linux tarball staging refused."
+FAILED_MESSAGE = "Linux tarball failed: unexpected control error."
 HELD_MESSAGE = "Linux tarball held: policy or inputs unavailable."
 POLICY_HELD = "Linux tarball policy is disabled."
 ACQUIRED = "PASS: exact approved inputs acquired and measured privately; no tar produced."
@@ -3097,6 +3101,9 @@ def main(argv=None):
         else:
             print(HELD_MESSAGE, file=sys.stderr)
         return 78
+    except producer.Refused:
+        print(REFUSED, file=sys.stderr)
+        return 1
     except Refused as error:
         if arguments.mode in ("smoke", "intake", "track"):
             print(f"Linux tarball staging refused: {error}", file=sys.stderr)
@@ -3104,7 +3111,7 @@ def main(argv=None):
             print(REFUSED, file=sys.stderr)
         return 1
     except Exception:
-        print(REFUSED, file=sys.stderr)
+        print(FAILED_MESSAGE, file=sys.stderr)
         return 1
     if arguments.mode == "policy":
         print("PASS: default-closed tarball policy read; no artifact or secret access.")

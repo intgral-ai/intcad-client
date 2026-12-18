@@ -40,6 +40,7 @@ DIRECTORY = "intcad-gh-cli"
 BINARY = "gh"
 TIMEOUT_SECONDS = 120
 _FAILURE = "Pinned GitHub CLI provisioning failed."
+FAILED_MESSAGE = "Pinned GitHub CLI provisioning failed: unexpected control error."
 _USER_AGENT = "intcad-client-gh-cli-provisioner"
 _BARE_SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -185,16 +186,24 @@ def provision_from_environment(environ=None):
     except GhCliError as error:
         if str(error) == _FAILURE:
             raise
-        raise GhCliError(_FAILURE) from None
+        raise GhCliError(FAILED_MESSAGE) from None
     except Exception:
-        raise GhCliError(_FAILURE) from None
+        raise GhCliError(FAILED_MESSAGE) from None
 
 
 def main():
     try:
         provision_from_environment()
+    except GhCliError as error:
+        if str(error) == FAILED_MESSAGE:
+            print(FAILED_MESSAGE, file=sys.stderr)
+        elif str(error) == _FAILURE:
+            print(_FAILURE, file=sys.stderr)
+        else:
+            print(FAILED_MESSAGE, file=sys.stderr)
+        return 1
     except Exception:
-        print(_FAILURE, file=sys.stderr)
+        print(FAILED_MESSAGE, file=sys.stderr)
         return 1
     return 0
 

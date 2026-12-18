@@ -4,11 +4,13 @@ import io
 import json
 import os
 from pathlib import Path
+import sys
 import shutil
 import tarfile
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr
 from unittest.mock import patch
 
 import flatpak_git
@@ -823,3 +825,25 @@ class FlatpakApprovalTests(unittest.TestCase):
             }.items():
                 with self.subTest(label), self.assertRaises(formats.Refused):
                     self.approval(root, **changes)
+
+
+class CliCategoryTests(unittest.TestCase):
+    def test_main_prints_fixed_refusal_and_unexpected_categories(self):
+        sentinel = "intcad-format-sentinel-token"
+        cases = (
+            (formats.Refused(f"{sentinel} /secret/path"), formats.REFUSED_MESSAGE),
+            (formats.intake.producer.Refused(f"{sentinel} /secret/path"),
+             formats.REFUSED_MESSAGE),
+            (RuntimeError(f"{sentinel} https://example.test/api"), formats.FAILED_MESSAGE),
+        )
+        for error, expected in cases:
+            with self.subTest(error=type(error).__name__):
+                stderr = io.StringIO()
+                with patch.object(sys, "argv", ["linux_tar_formats.py", "arch", "prepare"]), \
+                        patch.object(formats.intake, "_load_policy", side_effect=error), \
+                        redirect_stderr(stderr):
+                    status = formats.main()
+                self.assertEqual(status, 1)
+                self.assertEqual(stderr.getvalue().strip(), expected)
+                self.assertNotIn(sentinel, stderr.getvalue())
+                self.assertNotIn("example.test", stderr.getvalue())

@@ -50,8 +50,22 @@ class DebProducerTests(unittest.TestCase):
                 redirect_stderr(stderr):
             status = workflow.main()
         self.assertEqual(status, 1)
-        self.assertEqual(stderr.getvalue().strip(), workflow.REFUSED_MESSAGE)
+        self.assertEqual(stderr.getvalue().strip(), workflow.FAILED_MESSAGE)
         self.assertNotIn(sentinel, stderr.getvalue())
+        for argv, target, error in (
+            (["stage", "--format", "deb"], "stage", deb.Refused(sentinel)),
+            (["zsync", "--format", "appimage"], "zsync",
+             workflow.appimage_zsync.Refused(sentinel)),
+        ):
+            stderr = io.StringIO()
+            with patch.object(sys, "argv", ["linux_deb_workflow.py", *argv]), \
+                    patch.object(workflow, target, side_effect=error), \
+                    redirect_stderr(stderr):
+                status = workflow.main()
+            self.assertEqual(status, 1)
+            self.assertEqual(stderr.getvalue().strip(),
+                             workflow.REFUSED_MESSAGE)
+            self.assertNotIn(sentinel, stderr.getvalue())
 
     def test_appimage_readback_stores_only_verified_uploaded_member_bytes(self):
         with tempfile.TemporaryDirectory() as temporary:

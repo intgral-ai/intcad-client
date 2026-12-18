@@ -385,6 +385,13 @@ class PositiveWorkflowTests(FlatpakWorkflowFixture):
         self.assertNotIn(module.TOKEN_ENV, pin_env)
 
 
+class RehearsalPositiveWorkflowTests(FlatpakWorkflowFixture):
+    PURPOSE = "rehearsal"
+    test_rehearsal_prepare_runtime_control_assemble_and_pins_round_trip = (
+        PositiveWorkflowTests.test_prepare_runtime_control_assemble_and_pins_round_trip
+    )
+
+
 class ZlibDifferenceTests(FlatpakWorkflowFixture):
     def test_reconstructed_zip_bytes_may_differ_from_pinned_zlib_bytes(self):
         if not JAMMY_READY:
@@ -740,6 +747,8 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
                  package_inputs.Refused(f"{SENTINEL} /secret/path")),
                 ("prepare", "prepare_from_environment",
                  package_inputs.Refused(f"{SENTINEL} candidate/desktop")),
+                ("assemble", "assemble_from_environment",
+                 producer.Refused(f"{SENTINEL} /secret/path")),
                 ("runtime", "runtime_from_environment",
                  RuntimeError(f"{SENTINEL} /secret/token")),
                 ("assemble", "assemble_from_environment",
@@ -758,7 +767,8 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
             self.assertNotIn(SENTINEL, output)
             self.assertNotIn(str(self.directory), output)
             expected = (module.REFUSED_MESSAGE
-                        if isinstance(error, package_inputs.Refused)
+                        if isinstance(error, (package_inputs.Refused,
+                                              module.producer.Refused))
                         else module.FAILED_MESSAGE)
             self.assertEqual(stdout.getvalue(), "")
             self.assertEqual(stderr.getvalue().strip(), expected)

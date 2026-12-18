@@ -1443,6 +1443,15 @@ def _release_documents(path, context, approved):
     return binding, binding_sha256, admission
 
 
+def _linux_payload_member_limits():
+    """Bound compressed transport outside; bound unpacked binaries by 1 GiB."""
+    return {
+        name: (payload.MAX_ARCHIVE_BYTES if name in payload.BINARIES
+               else payload.MAX_INVENTORY_BYTES)
+        for name in payload.MEMBERS
+    }
+
+
 def _linux_payload_from_download(archive_path, receipt_path, artifact, *,
                                  binding, admission, run_id, workflow_sha,
                                  match_binding=True):
@@ -1453,11 +1462,8 @@ def _linux_payload_from_download(archive_path, receipt_path, artifact, *,
         )[transport.RECEIPT_MEMBER],
         "producer upload receipt",
     )
-    members = intake._read_zip_entries(archive_path, {
-        name: (intake.MAX_PAYLOAD_ARCHIVE_BYTES if name in payload.BINARIES
-               else payload.MAX_INVENTORY_BYTES)
-        for name in payload.MEMBERS
-    })
+    members = intake._read_zip_entries(
+        archive_path, _linux_payload_member_limits())
     inventory = members["inventory.json"]
     binaries = {
         name: {"sha256": intake._sha(members[name]), "bytes": len(members[name])}
@@ -1491,13 +1497,16 @@ def _linux_payload_from_download(archive_path, receipt_path, artifact, *,
     )
     try:
         try:
+            binding_purpose = rehearsal.binding_purpose(binding)
             expected_name = rehearsal.artifact_name(
-                payload.ARTIFACT_NAME, rehearsal.binding_purpose(binding))
+                payload.ARTIFACT_NAME, binding_purpose)
         except ValueError as error:
             raise Refused(str(error)) from None
         facts = payload.verify_linux_build_payload(
             artifact=artifact, producer=receipt, raw_archive=raw_archive,
             inventory_raw=inventory, pins=pins, expected_name=expected_name,
+            expected_purpose=binding_purpose,
+            expected_lane="linux" if binding_purpose == "rehearsal" else None,
         )
     except payload.LinuxBuildPayloadError as error:
         raise Refused(str(error)) from None

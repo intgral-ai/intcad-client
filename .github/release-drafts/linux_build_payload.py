@@ -104,6 +104,8 @@ INTERPRETER = _POLICY.INTERPRETER
 PLATFORM = _POLICY.PLATFORM
 ENGINE_REVISION = _POLICY.ENGINE_REV
 CLI_VOLUMES = dict(_POLICY.CLI_VOLUMES)
+REHEARSAL_LANES = tuple(_POLICY.REHEARSAL_LANES)
+PURPOSES = ("release", "rehearsal")
 
 SCHEMA = "intcad-desktop-build/1"
 PAYLOAD_KIND = "intcad-client-linux-build-payload"
@@ -342,9 +344,20 @@ def _parse_inventory(raw):
     return document
 
 
-def _validate_run(run, pins):
+def _validated_expectation(purpose, lane):
+    _require(type(purpose) is str and purpose in PURPOSES,
+             "invalid expected payload purpose")
+    if purpose == "release":
+        _require(lane is None, "invalid expected payload lane")
+    else:
+        _require(type(lane) is str and lane in REHEARSAL_LANES,
+                 "invalid expected payload lane")
+    return purpose, lane
+
+
+def _validate_run(run, pins, *, expected_purpose, expected_lane):
     _require(_fields(run, {"repository_id", "actor_id", "run_id", "run_attempt",
-                           "workflow_ref", "workflow_sha"}),
+                           "workflow_ref", "workflow_sha", "purpose", "lane"}),
              "invalid Linux build inventory run")
     _require(type(run["repository_id"]) is int and run["repository_id"] == REPOSITORY_ID,
              "inventory run repository mismatch")
@@ -358,6 +371,13 @@ def _validate_run(run, pins):
              "inventory workflow reference mismatch")
     _require(type(run["workflow_sha"]) is str and run["workflow_sha"] == pins.workflow_sha,
              "inventory controller mismatch")
+    _require(type(run["purpose"]) is str and run["purpose"] == expected_purpose,
+             "inventory run purpose mismatch")
+    if expected_purpose == "release":
+        _require(run["lane"] is None, "inventory run lane mismatch")
+    else:
+        _require(type(run["lane"]) is str and run["lane"] == expected_lane,
+                 "inventory run lane mismatch")
 
 
 def _validate_candidate(candidate, pins):
@@ -483,11 +503,12 @@ def _validate_artifact_document(artifact):
              "inventory artifact members mismatch")
 
 
-def _validate_inventory(document, pins, by_name):
+def _validate_inventory(document, pins, by_name, *, expected_purpose, expected_lane):
     _require(_fields(document, INVENTORY_FIELDS), "invalid Linux build inventory fields")
     _require(type(document["schema"]) is str and document["schema"] == SCHEMA,
              "wrong Linux build inventory schema")
-    _validate_run(document["run"], pins)
+    _validate_run(document["run"], pins, expected_purpose=expected_purpose,
+                  expected_lane=expected_lane)
     _validate_candidate(document["candidate"], pins)
     _validate_platform_record(document["qualification"], pins)
     _validate_build(document["build"], pins)
@@ -497,15 +518,20 @@ def _validate_inventory(document, pins, by_name):
 
 
 def verify_linux_build_payload(*, artifact, producer, raw_archive, inventory_raw, pins,
-                               expected_name=ARTIFACT_NAME):
+                               expected_name=ARTIFACT_NAME, expected_purpose="release",
+                               expected_lane=None):
     """Return small verified payload facts or raise on refusal.
 
     The caller must authenticate ``artifact`` and ``producer``, supply the exact
     ``inventory_raw`` bytes from that artifact, and supply independently
-    approved ``pins``. The returned mapping contains no Platform eligibility,
-    release rights, package acceptance or publication authorization and no
-    archive bytes.
+    approved ``pins``. ``expected_purpose`` and ``expected_lane`` are the
+    admitted caller's purpose and rehearsal lane; the inventory run record must
+    be the one the protected producer wrote for exactly that admission. The
+    returned mapping contains no Platform eligibility, release rights, package
+    acceptance or publication authorization and no archive bytes.
     """
+    expected_purpose, expected_lane = _validated_expectation(
+        expected_purpose, expected_lane)
     by_name = _validated_binaries(pins)
     _validate_receipt(producer, pins)
     archive_bytes = _validate_artifact(artifact, pins, expected_name)
@@ -513,7 +539,9 @@ def verify_linux_build_payload(*, artifact, producer, raw_archive, inventory_raw
     _validate_archive(raw_archive, pins, archive_bytes)
     _inspect_zip(raw_archive, pins, by_name, pins.inventory_bytes)
     document = _parse_inventory(inventory_raw)
-    _validate_inventory(document, pins, by_name)
+    _validate_inventory(document, pins, by_name,
+                        expected_purpose=expected_purpose,
+                        expected_lane=expected_lane)
     return {
         "schemaVersion": 1,
         "kind": PAYLOAD_KIND,
