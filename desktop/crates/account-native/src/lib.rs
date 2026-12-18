@@ -29,7 +29,7 @@ mod token_expiry;
 pub use account_paths::AccountPaths;
 pub use billing::SessionBilling;
 pub use credentials::{
-    ACCOUNT_KEYRING_SERVICE, BlockedProductExchange, CredentialLogoutFence, CredentialSession, KeyringStore, MemorySession, NoPersistentStore,
+    ACCOUNT_KEYRING_SERVICE, BlockedProductExchange, CredentialLogoutFence, CredentialSession, KeyringStore, MemorySession, NoPersistentStore, PRUNE_BATCH, PruneReport,
     ProductExchangeError, ProductLogin, ProductSession, ProductSessionExchange, ProviderLogin, ProviderRefresh, ProviderSession, StagedLogin,
 };
 pub use device_code::{

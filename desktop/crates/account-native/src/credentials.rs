@@ -103,6 +103,18 @@ const KEYRING_PROBE_KEY: &str = "intcad/keyring-probe";
 // and bearer publication across all independently opened stores in this process.
 static PRODUCT_AUTHORITY_WRITE: Mutex<()> = Mutex::new(());
 
+/// What one bounded pass over the per-operation credentials removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PruneReport {
+    /// Tracked keys this pass dropped from the index.
+    pub removed: usize,
+    /// More keys than the pass's limit were ready to go; run another pass.
+    pub more: bool,
+}
+
+/// Keys one sweep pass removes at most.
+pub const PRUNE_BATCH: usize = 64;
+
 fn lock_product_authority_write() -> Result<MutexGuard<'static, ()>, CredentialError> {
     PRODUCT_AUTHORITY_WRITE.lock().map_err(|_| unavailable())
 }
@@ -697,6 +709,27 @@ impl CredentialSession {
             return Err(unavailable());
         }
         Ok(())
+    }
+
+    /// Whether a failed store write closed this session's credentials for the process.
+    pub fn storage_failed(&self) -> bool {
+        self.inner.lock().map_or(true, |state| state.locked)
+    }
+
+    /// Delete the stored proof and settlement credential of one operation.
+    pub fn forget_operation(&self, operation: &OperationId) -> Result<PruneReport, CredentialError> {
+        let _ = operation;
+        Ok(PruneReport::default())
+    }
+
+    /// One bounded pass over the tracked per-operation credentials.
+    pub fn prune_operation_credentials(
+        &self,
+        limit: usize,
+        terminal: impl Fn(&OperationId) -> Option<bool>,
+    ) -> Result<PruneReport, CredentialError> {
+        let _ = (limit, &terminal);
+        Ok(PruneReport::default())
     }
 
     /// Read the bearer only while the original scope and authority generation are still current.
@@ -2240,11 +2273,18 @@ mod tests {
         set_calls: Arc<Mutex<usize>>,
         /// A store with no per-value cap, as on Linux and macOS.
         unbounded: bool,
+        /// Windows Credential Manager at capacity: an entry that does not exist yet is refused
+        /// once the store holds this many, while an existing entry can still be rewritten.
+        max_entries: Arc<Mutex<Option<usize>>>,
     }
 
     impl BoundedStore {
         fn unbounded() -> Self {
             Self { unbounded: true, ..Self::default() }
+        }
+
+        fn refuse_new_entries_beyond(&self, entries: usize) {
+            *self.max_entries.lock().unwrap() = Some(entries);
         }
 
         fn insert_raw(&self, key: &str, value: &str) {
@@ -2321,7 +2361,11 @@ mod tests {
             if !self.unbounded && !bounded_value(secret) {
                 return Err(CredentialError { code: CredentialErrorCode::Unavailable, message: "credential exceeds the platform limit".into() });
             }
-            self.entries.lock().map_err(|_| unavailable())?.insert(key.to_owned(), secret.to_owned());
+            let mut entries = self.entries.lock().map_err(|_| unavailable())?;
+            if !entries.contains_key(key) && self.max_entries.lock().map_err(|_| unavailable())?.is_some_and(|max| entries.len() >= max) {
+                return Err(CredentialError { code: CredentialErrorCode::Unavailable, message: "the store accepts no new entry".into() });
+            }
+            entries.insert(key.to_owned(), secret.to_owned());
             Ok(())
         }
 
@@ -3273,5 +3317,137 @@ mod tests {
         }
         let actual = stored.join(INDEX_SEPARATOR);
         assert!(hex_sha256(&actual) == digest, "the head digest must match the bytes actually stored");
+    }
+
+    fn operation_keys(store: &BoundedStore) -> Vec<String> {
+        store.keys().into_iter().filter(|key| key.starts_with("scope/")).collect()
+    }
+
+    fn tracked_keys(store: &BoundedStore) -> BTreeSet<String> {
+        // A process that only opens the store, as a restart does.
+        let reader = CredentialSession::new(Box::new(store.clone()));
+        let state = &mut *reader.inner.lock().unwrap();
+        load_index(state).unwrap()
+    }
+
+    /// The Windows defect: every billed operation left three credentials behind, and a store
+    /// that accepts no new entry then closed the session at the next admission.
+    #[test]
+    fn three_hundred_settled_operations_fit_a_store_that_refuses_new_entries_beyond_64() {
+        let store = BoundedStore::default();
+        let mut session = signed_in_session(store.clone());
+        store.refuse_new_entries_beyond(64);
+        for index in 0..300 {
+            add_billed_operation(&mut session, index).unwrap_or_else(|error| panic!("operation {index} was refused: {error:?}"));
+            assert!(WireCredentials::settlement_credential(&session, &operation_id(index)).is_some());
+            session.forget_operation(&operation_id(index)).unwrap();
+            assert!(operation_keys(&store).is_empty(), "operation {index} left {:?}", operation_keys(&store));
+        }
+        assert!(!session.storage_failed());
+        assert!(store.index_keys().is_empty(), "an empty index keeps no entry: {:?}", store.index_keys());
+        assert!(session.authenticated_scope().is_some(), "the sign-in is untouched");
+    }
+
+    #[test]
+    fn forgetting_one_operation_keeps_the_credentials_of_every_other() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 3);
+        let report = session.forget_operation(&operation_id(1)).unwrap();
+        assert_eq!(report, PruneReport { removed: 5, more: false }, "its two credentials and the three unread lease proofs");
+        for (index, kept) in [(0, true), (1, false), (2, true)] {
+            assert_eq!(WireCredentials::settlement_credential(&session, &operation_id(index)).is_some(), kept, "settlement {index}");
+            assert_eq!(WireCredentials::execution_session_proof(&session, &operation_id(index)).is_some(), kept, "proof {index}");
+        }
+        assert_eq!(operation_keys(&store).len(), 4);
+        assert_eq!(tracked_keys(&store).len(), 4, "another process reads the same four keys");
+    }
+
+    #[test]
+    fn a_credential_that_cannot_be_deleted_stays_tracked_until_it_can() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 2);
+        let digest = scope_digest("account_one", "installation_one");
+        let stuck = operation_key(&digest, &operation_id(0), "settlement");
+        store.fail_delete(&stuck);
+        session.forget_operation(&operation_id(0)).unwrap();
+        assert!(tracked_keys(&store).contains(&stuck), "an undeleted secret must not become untracked");
+        assert!(store.value(&stuck).is_some());
+        assert!(!session.storage_failed(), "a refused delete does not close the session");
+        store.allow_delete(&stuck);
+        session.forget_operation(&operation_id(0)).unwrap();
+        assert!(store.value(&stuck).is_none() && !tracked_keys(&store).contains(&stuck));
+        assert!(WireCredentials::settlement_credential(&session, &operation_id(1)).is_some());
+    }
+
+    /// A stop after the secrets are deleted and before the index is rewritten leaves tracked
+    /// keys that point at nothing. Readers answer nothing, a sweep drops them, a wipe passes.
+    #[test]
+    fn tracked_keys_that_point_at_nothing_are_tolerated_and_dropped() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 2);
+        let digest = scope_digest("account_one", "installation_one");
+        for suffix in ["proof", "settlement"] {
+            store.remove_raw(&operation_key(&digest, &operation_id(0), suffix));
+        }
+        let restarted = CredentialSession::new(Box::new(store.clone()));
+        assert!(restarted.authenticated_scope().is_some(), "the restart adopts the stored sign-in");
+        assert!(WireCredentials::settlement_credential(&restarted, &operation_id(0)).is_none());
+        assert!(WireCredentials::settlement_credential(&restarted, &operation_id(1)).is_some());
+        // Neither operation has a ledger row: only the keys with no secret behind them go.
+        let report = restarted.prune_operation_credentials(PRUNE_BATCH, |_| None).unwrap();
+        assert_eq!(report, PruneReport { removed: 4, more: false }, "two dangling keys and two lease proofs");
+        assert_eq!(operation_keys(&store).len(), 2);
+        assert_eq!(tracked_keys(&store).len(), 2);
+        restarted.sign_out().unwrap();
+        assert!(operation_keys(&store).is_empty() && store.index_keys().is_empty());
+    }
+
+    #[test]
+    fn a_sweep_is_bounded_resumable_and_spares_what_is_not_terminal() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 110);
+        assert_eq!(operation_keys(&store).len(), 330, "as many as the stuck Windows store held");
+        let chunks_before = store.index_keys().len();
+        // A full store: the sweep may rewrite and delete entries but can create none.
+        store.refuse_new_entries_beyond(store.keys().len());
+        let terminal = |operation: &OperationId| match operation.as_str().trim_start_matches("op_billed_").parse::<usize>().unwrap() {
+            index if index % 10 == 3 => Some(false),
+            index if index % 10 == 7 => None,
+            _ => Some(true),
+        };
+        let mut passes = 0;
+        loop {
+            let before = operation_keys(&store).len();
+            let report = session.prune_operation_credentials(PRUNE_BATCH, terminal).unwrap();
+            passes += 1;
+            assert!(report.removed <= PRUNE_BATCH && before - operation_keys(&store).len() == report.removed);
+            if !report.more {
+                break;
+            }
+        }
+        assert_eq!(passes, 5, "286 removable keys at 64 a pass");
+        assert!(!session.storage_failed(), "the sweep created an entry on a full store");
+        assert!(store.index_keys().len() < chunks_before, "the index shrank across chunk boundaries");
+        for index in 0..110 {
+            let kept = matches!(index % 10, 3 | 7);
+            assert_eq!(WireCredentials::settlement_credential(&session, &operation_id(index)).is_some(), kept, "settlement {index}");
+            assert_eq!(WireCredentials::execution_session_proof(&session, &operation_id(index)).is_some(), kept, "proof {index}");
+        }
+        assert_eq!(operation_keys(&store).len(), 44);
+        assert_eq!(tracked_keys(&store).len(), 44, "a restarted process reads the shrunken index");
+        assert_eq!(session.prune_operation_credentials(PRUNE_BATCH, terminal).unwrap(), PruneReport::default(), "nothing left to do");
+        // Room again: the next operation is admitted.
+        let mut session = session;
+        add_billed_operation(&mut session, 500).unwrap();
+    }
+
+    #[test]
+    fn a_published_sign_out_is_not_pruned_under() {
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 2);
+        session.mark_logout_pending().unwrap();
+        assert!(session.forget_operation(&operation_id(0)).is_err());
+        assert!(session.prune_operation_credentials(PRUNE_BATCH, |_| Some(true)).is_err());
+        assert_eq!(operation_keys(&store).len(), 6);
     }
 }
