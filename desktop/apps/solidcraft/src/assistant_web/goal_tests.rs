@@ -10778,55 +10778,70 @@ fn what_ends_a_turns_work_items_tools_still_ends_them_after_the_person_views_the
     }
 }
 
-/// Every Tickets panel message that only shows the person something, with the payload the page
-/// sends for it on this fixture. The window's own table must classify exactly these as views.
-fn view_only_messages(usable: &mut Goal) -> Vec<Value> {
-    let state = usable.state();
-    let (context, page) = (state["workItemsContext"].clone(), state["workItemsGoalPage"].clone());
-    let main = usable.git.resolve("refs/heads/main").unwrap();
-    let tip = usable.tip.clone();
-    let motion = json!({"kind":"orbit","dx":4.0,"dy":2.0});
-    let mut messages = vec![
-        json!({"type":"ticket_work_items_open","id":"goal"}),
-        json!({"type":"ticket_work_items_close"}),
-        json!({"type":"ticket_work_items_refresh"}),
-        json!({"type":"ticket_work_items_read_retry","comparison":""}),
-        json!({"type":"ticket_work_items_history_targets","item":"goal"}),
-        json!({"type":"ticket_work_items_history_read","item":"goal","target":"refs/heads/main","tip":main}),
-        json!({"type":"ticket_work_items_history_close"}),
-        json!({"type":"ticket_work_items_compare_preview","comparison":"none","path":"Box.sc","stage":2}),
-        json!({"type":"ticket_work_items_notice_dismiss","root":usable.root,"commit":main,"at":0}),
-        json!({"type":"ticket_work_items_sign_in"}),
-        json!({"type":"ticket_work_items_review_open","open":true}),
-        json!({"type":"ticket_work_items_request_open","goal":"goal","item":"limit","request":"view-request"}),
-        json!({"type":"ticket_work_items_decision_close","goal":"goal","item":"limit"}),
-        json!({"type":"ticket_work_items_preview_open","goal":"goal","item":"limit","option":"a"}),
-        json!({"type":"ticket_work_items_preview_orbit","goal":"goal","item":"limit","option":"a","dx":4.0,"dy":2.0}),
-        json!({"type":"ticket_work_items_preview_pan","goal":"goal","item":"limit","option":"a","dx":4.0,"dy":2.0}),
-        json!({"type":"ticket_work_items_preview_zoom","goal":"goal","item":"limit","option":"a","factor":1.1}),
-        json!({"type":"ticket_work_items_preview_reset","goal":"goal","item":"limit","option":"a"}),
-        json!({"type":"ticket_work_items_preview_close","goal":"goal","item":"limit","option":"a"}),
-        json!({"type":"ticket_work_items_snapshot_open","item":"goal","request":"view-snapshot","target":"refs/heads/main","tip":main}),
-        json!({"type":"ticket_work_items_snapshot_model","request":"view-snapshot-model","snapshot":"view-snapshot","path":"Box.sc"}),
-        json!({"type":"ticket_work_items_snapshot_camera","snapshot":"view-snapshot","model":"Box.sc","motion":motion}),
-        json!({"type":"ticket_work_items_snapshot_close","snapshot":"view-snapshot"}),
-        json!({"type":"ticket_work_items_result_open","request":"view-result","generation":"1","commit":main}),
-        json!({"type":"ticket_work_items_result_model","request":"view-result-model","result":"view-result","path":"Box.sc"}),
-        json!({"type":"ticket_work_items_result_close","result":"view-result"}),
-        json!({"type":"ticket_work_items_goal_history","item":"goal","tip":tip,"request":"view-history"}),
-        json!({"type":"ticket_work_items_goal_close","item":"goal","tip":tip,"request":"view-history"}),
-        json!({"type":"ticket_work_items_goal_acceptance_camera","item":"goal","tip":tip,"review":"none","motion":motion}),
-        json!({"type":"ticket_work_items_delivery_change_close","item":"goal","tip":tip,"request":"view-change"}),
-    ];
-    for message in &mut messages {
-        message["context"] = context.clone();
-        message["page"] = page.clone();
-    }
-    messages
-}
+/// The view-only Tickets messages that reach the window's shared dispatch, where a change
+/// replaces the Work Items admission and a view does not. These are the ones a wrong
+/// classification breaks, so each is sent here on the path its handler accepts.
+const DISPATCHED_VIEWS: &[&str] = &[
+    "ticket_work_items_open", "ticket_work_items_close",
+    "ticket_work_items_history_targets", "ticket_work_items_history_read", "ticket_work_items_history_close",
+    "ticket_work_items_compare_preview", "ticket_work_items_read_retry",
+];
 
-fn message_kind(message: &Value) -> String {
-    message["type"].as_str().expect("a message type").to_owned()
+/// The other rows the window's table marks as views. Their handlers return before the shared
+/// dispatch (or, for refresh, are exempt from it), so the classification does not decide
+/// anything for them: on develop too they never replaced the admission. They are listed so a
+/// view added to the table is either exercised above or named here on purpose; this test does
+/// not send them.
+const INERT_VIEWS: &[&str] = &[
+    "ticket_work_items_refresh", "ticket_work_items_notice_dismiss", "ticket_work_items_sign_in",
+    "ticket_work_items_review_open", "ticket_work_items_decision_close",
+    "ticket_work_items_preview_open", "ticket_work_items_preview_close", "ticket_work_items_preview_orbit",
+    "ticket_work_items_preview_pan", "ticket_work_items_preview_zoom", "ticket_work_items_preview_reset",
+    "ticket_work_items_snapshot_open", "ticket_work_items_snapshot_model", "ticket_work_items_snapshot_camera",
+    "ticket_work_items_snapshot_close", "ticket_work_items_result_open", "ticket_work_items_result_model",
+    "ticket_work_items_result_close", "ticket_work_items_goal_history", "ticket_work_items_goal_close",
+    "ticket_work_items_goal_acceptance_camera", "ticket_work_items_delivery_change_close",
+];
+
+/// Bring the page to the state in which `kind` is a thing the person can do, before the turn
+/// starts, and return the message the page then sends for it.
+fn dispatched_view_message(usable: &mut Goal, kind: &str) -> Value {
+    let context = usable.state()["workItemsContext"].clone();
+    let main = usable.git.resolve("refs/heads/main").unwrap();
+    let wait = |usable: &mut Goal, what: &str, ready: &dyn Fn(&Value) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            usable.web.logic(&mut usable.app, &usable.ctx);
+            ui::tickets::poll_background(&mut usable.app, &usable.ctx);
+            let state = usable.state();
+            if ready(&state) { return state; }
+            assert!(Instant::now() < deadline, "{kind}: {what} never happened: {}", state["workItems"]);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let mut message = match kind {
+        "ticket_work_items_open" => json!({"id":"goal"}),
+        "ticket_work_items_close" => json!({}),
+        "ticket_work_items_history_targets" => json!({"item":"goal"}),
+        "ticket_work_items_history_read" | "ticket_work_items_history_close" => {
+            // The branch choices are loaded first, as the page does before it reads one.
+            usable.send(json!({"type":"ticket_work_items_history_targets","context":context,"item":"goal"})).unwrap();
+            wait(usable, "the branch choices", &|state| state["workItems"]["detail"]["historyTargets"]["status"] == "ready");
+            json!({"item":"goal","target":"refs/heads/main","tip":main})
+        }
+        "ticket_work_items_compare_preview" | "ticket_work_items_read_retry" => {
+            // Both act on an open comparison: the person opened the delivery review first.
+            open_goal_page(usable);
+            let context = usable.state()["workItemsContext"].clone();
+            usable.send(json!({"type":"ticket_work_items_delivery_open","context":context,"target":"refs/heads/main","targetTip":main})).unwrap();
+            let state = wait(usable, "the comparison", &|state| state["workItems"]["comparison"]["id"].is_string());
+            json!({"comparison":state["workItems"]["comparison"]["id"],"path":"Box.sc","stage":2})
+        }
+        other => panic!("no page state is prepared for the view {other}"),
+    };
+    message["type"] = kind.into();
+    message["context"] = usable.state()["workItemsContext"].clone();
+    message
 }
 
 /// Send one page message and run the frames in which the window reads what it now shows.
@@ -10848,24 +10863,37 @@ fn every_view_only_tickets_message_keeps_the_running_turns_work_items_tools() {
     use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
     let classified: std::collections::BTreeSet<String> = ui::tickets::test_work_items_messages().into_iter()
         .filter(|(_, view, _)| *view).map(|(name, _, _)| name.to_owned()).collect();
-    let kinds: Vec<String> = view_only_messages(&mut Goal::new()).iter().map(message_kind).collect();
     let mut wrong = Vec::new();
-    // The window's table and this list name the same views: a view added to one without the
-    // other, or a view the window still treats as a change, fails here.
-    let listed: std::collections::BTreeSet<String> = kinds.iter().cloned().collect();
+    // The window's table and these two lists name the same views: a view added to one without
+    // the other, or a view the window still treats as a change, fails here.
+    let listed: std::collections::BTreeSet<String> = DISPATCHED_VIEWS.iter().chain(INERT_VIEWS).map(|kind| (*kind).to_owned()).collect();
+    assert_eq!(listed.len(), DISPATCHED_VIEWS.len() + INERT_VIEWS.len(), "a view is listed twice");
     for kind in listed.symmetric_difference(&classified) {
-        wrong.push(format!("{kind}: {}", if classified.contains(kind) { "a view with no payload in this test" } else { "not classified as a view" }));
+        wrong.push(format!("{kind}: {}", if classified.contains(kind) { "a view this test does not account for" } else { "not classified as a view" }));
     }
-    for (index, kind) in kinds.iter().enumerate() {
+    for kind in DISPATCHED_VIEWS {
         let mut usable = Goal::new();
         bind_window_goal_on_copy(&mut usable);
         let (_billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
         settle_ready_window(&mut usable);
+        let message = dispatched_view_message(&mut usable, kind);
+        settle_ready_window(&mut usable);
         let pinned = ui::tickets::pin_readiness_generation(&mut usable.app);
         assert_ne!(pinned, 0, "{kind}: the turn starts on a ready window");
-        let message = view_only_messages(&mut usable).remove(index);
-        let sent = settle_panel_message(&mut usable, message);
-        eprintln!("view message {kind}: handler answered {sent:?}");
+        // The handler must take the message: a refusal for a missing prerequisite would prove
+        // nothing about what the accepted message does. The one exception is the comparison
+        // preview: this fixture's open comparison has no conflicting design to draw, so its
+        // handler answers exactly that, after the shared dispatch has already run for it.
+        let expected = if *kind == "ticket_work_items_compare_preview" {
+            Err("this comparison has no file at the selected stage".to_owned())
+        } else {
+            Ok(())
+        };
+        let answered = settle_panel_message(&mut usable, message.clone());
+        if answered != expected {
+            wrong.push(format!("{kind}: the window answered {answered:?} to {message}, not {expected:?}"));
+            continue;
+        }
         if usable.state()["workItemsReady"] != true {
             wrong.push(format!("{kind}: the window is no longer ready"));
             continue;
@@ -10880,12 +10908,15 @@ fn every_view_only_tickets_message_keeps_the_running_turns_work_items_tools() {
             wrong.push(format!("{kind}: the same turn's read was refused: {listed}"));
         }
     }
-    assert!(wrong.is_empty(), "{} view message(s) ended the turn's Work Items tools:\n  {}", wrong.len(), wrong.join("\n  "));
+    assert!(wrong.is_empty(), "{} problem(s) with the view-only Tickets messages:\n  {}", wrong.len(), wrong.join("\n  "));
 }
 
 #[test]
 fn a_tickets_message_that_changes_something_still_ends_the_turns_work_items_tools() {
     use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    // Opening a request shows Tickets through the page's reactivation, which replaces the
+    // admission itself: it is not a view. (Its own tests cover what it does to a turn.)
+    assert!(!ui::tickets::test_work_items_message_is_view("ticket_work_items_request_open"));
     for kind in [
         "ticket_work_items_comment", "ticket_work_items_compare", "ticket_work_items_delivery_open",
         "ticket_work_items_compare_cancel", "ticket_work_items_setup",
