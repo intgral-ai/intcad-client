@@ -25,10 +25,8 @@ digest of the reviewed production account file.
 Trust: run this only in a job that has run no candidate code (design W,
 section 3, rule R). The reader never executes the program; it maps its bytes.
 
-The candidate pin on ``main`` (``acfca171``) predates #232 and carries no
-record, so a protected build at that pin now fails this check by design. The
-check passes only after the owner moves the pin to a ``develop`` commit that
-contains #232.
+The candidate pin on ``main`` (``develop`` at ``3e09e6e``) contains #232 and
+carries this record; a protected build at that pin emits one.
 """
 from __future__ import annotations
 

@@ -26,8 +26,14 @@ The current frozen Client source/tree/lock, Engine and qualification come
 through RELEASE_SOURCE_REVISION, RELEASE_SOURCE_TREE, RELEASE_LOCK_SHA256,
 RELEASE_ENGINE_REVISION and RELEASE_QUALIFICATION_SHA256. The isolated
 read-only stage contains binding.json, expected.json, inventory.json,
-downloads.json, packages/ and transports/. There is no receipt-file, scheduler
-environment or pin fallback.
+downloads.json, packages/, transports/ and supplemental/. There is no
+receipt-file, scheduler environment or pin fallback.
+
+supplemental/ must hold exactly what the contract requires for the released
+formats: with the Flatpak, Git's source archive (its GPL-2.0 corresponding
+source) at the contract's size and digest, which must equal the tool lock's
+git-source entry in this control checkout (TOOL_LOCK); a release without the
+Flatpak may not carry it.
 
 This tool does not authenticate the caller, fetch fresh control, check current
 artifact availability online, rebuild, sign or grant publication authority.
@@ -45,13 +51,16 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 
-from client_release_contract import ReleaseContractError
+from client_release_contract import ReleaseContractError, check_supplemental_source, load_contract
 from release_controller import job_context, load_controller
 from release_upload_receipts import ReceiptError
 import verify_release_bytes as readback
 
 
 HERE = Path(__file__).resolve().parent
+# The trusted control copies of the contract and the tool lock.
+CONTRACT = HERE / "client_release_formats.v1.json"
+TOOL_LOCK = HERE / "package_tools.lock.json"
 # Use the existing status gate from the same trusted checkout.
 sys.path.insert(0, str(HERE.parent / "scripts"))
 import check_release_draft as scheduler
@@ -178,7 +187,7 @@ def aggregate(stage, producer_path, scheduler_path, controller_path, authority_p
         repository_id=producer_context["repositoryId"],
         run_id=producer_context["runId"],
         run_attempt=producer_context["runAttempt"],
-        contract=HERE / "client_release_formats.v1.json",
+        contract=CONTRACT,
         expected=stage / "expected.json",
         expected_sha256=controller["expectedSha256"],
         inventory=stage / "inventory.json",
@@ -186,7 +195,10 @@ def aggregate(stage, producer_path, scheduler_path, controller_path, authority_p
         downloads_sha256=controller["downloadsSha256"],
         packages=stage / "packages",
         transports=stage / "transports",
+        supplemental=stage / "supplemental",
     )
+    check_supplemental_source(load_contract(readback.metadata(CONTRACT, "contract")),
+                              readback.metadata(TOOL_LOCK, "tool lock"))
     release = readback.load_expectations(args)
     readback.require(
         (binding["version"], binding["sourceRevision"], binding["qualificationSha256"], binding["contractSha256"])
@@ -198,7 +210,7 @@ def aggregate(stage, producer_path, scheduler_path, controller_path, authority_p
     )
     active_pin = readback.check_promotion_authority(authority, decision=decision)
     receipts = collect_receipts(needs, release)
-    packages, transports = readback.verify_release(args, release, receipts)
+    packages, transports, supplemental = readback.verify_release(args, release, receipts)
     promotion = readback.pinned_json(promotion_path, active_pin, "promotion authorization")
     # Sample once after all retained bytes and authorization reads. The same
     # instant must decide every independent expiry; an earlier fail-fast check
@@ -213,7 +225,7 @@ def aggregate(stage, producer_path, scheduler_path, controller_path, authority_p
         promotion, producer_context=producer_context, decision=decision, frozen=frozen,
         binding=binding, release=release, controller=controller, evidence=evidence, now=final_now,
     )
-    return packages, transports, producer_context, decision, promotion, frozen
+    return packages, transports, supplemental, producer_context, decision, promotion, frozen
 
 
 def main():
@@ -226,7 +238,7 @@ def main():
     parser.add_argument("--promotion", type=Path, required=True)
     args = parser.parse_args()
     try:
-        packages, transports, producer, decision, promotion, frozen = aggregate(
+        packages, transports, supplemental, producer, decision, promotion, frozen = aggregate(
             args.stage, args.producer, args.scheduler, args.controller,
             args.authority, args.promotion, os.environ,
         )
@@ -236,7 +248,8 @@ def main():
         parser.exit(1, "Draft aggregation blocked: cannot read local inputs\n")
     except (ValueError, RecursionError):
         parser.exit(1, "Draft aggregation blocked: invalid local metadata\n")
-    print(f"PASS: 8/8 producer receipts; {packages} packages and {transports} transports "
+    print(f"PASS: 8/8 producer receipts; {packages} packages, {transports} transports and "
+          f"{supplemental} supplemental file{'' if supplemental == 1 else 's'} "
           f"match for producer run {producer['runId']}/{producer['runAttempt']}; "
           f"current decision run {decision['runId']}/{decision['runAttempt']}; promotion gate "
           f"satisfied for frozen source {frozen['sourceRevision']} "

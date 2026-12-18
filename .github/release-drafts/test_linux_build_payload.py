@@ -96,14 +96,14 @@ def base_inventory(*, run_id=RUN, run_attempt=1, workflow_sha=CONTROL, engine=EN
             "workflow_ref": payload.WORKFLOW_REF, "workflow_sha": workflow_sha,
         },
         "candidate": {
-            "ref": "refs/heads/int1501/desktop-test-0.1.4",
+            "ref": "refs/heads/develop",
             "commit": SOURCE, "tree": TREE, "lock_sha256": hashlib.sha256(LOCK).hexdigest(),
         },
         # Persistence-only producer provenance, not release eligibility.
         "qualification": {
             "commit": engine, "repository": payload.PLATFORM,
-            "run_id": 48622176063, "run_attempt": 1,
-            "artifact_id": 16444314125, "record_sha256": "e" * 64,
+            "run_id": 48622176063, "run_attempt": 2,
+            "artifact_id": 17191465457, "record_sha256": "e" * 64,
         },
         "build": {
             "runner": {

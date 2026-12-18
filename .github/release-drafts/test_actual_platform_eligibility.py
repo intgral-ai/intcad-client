@@ -1,8 +1,8 @@
 """Admit the real narrowed Platform eligibility record for the pinned Client candidate.
 
 The fixture bytes are the public Platform artifact
-`platform-release-eligibility-48664651911-1` (artifact 16469545983) from run
-`48664651911/1` at control `721c67ad6462a01b46994260e2f56bb8706ead4c`. This
+`platform-release-eligibility-50209702960-1` (artifact 17190417778) from run
+`50209702960/1` at control `caf589440c2c6bdaab3a5d473dd3fb181123252d`. This
 test proves the offline Client admission accepts that exact record and binds it
 to the reviewed Client candidate and its resolved Engine. It does not fetch
 GitHub, build the desktop, qualify an installer, or authorize a release.
@@ -22,27 +22,27 @@ from platform_release_eligibility import PlatformEligibilityPins
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE / "fixtures"
-RECORD = FIXTURES / "platform-release-eligibility-48664651911.json"
-ARCHIVE = FIXTURES / "platform-release-eligibility-48664651911.zip"
-CLIENT_LOCK = FIXTURES / "client-acfca17-desktop-Cargo.lock"
+RECORD = FIXTURES / "platform-release-eligibility-50209702960.json"
+ARCHIVE = FIXTURES / "platform-release-eligibility-50209702960.zip"
+CLIENT_LOCK = FIXTURES / "client-3e09e6e-desktop-Cargo.lock"
 
-CONTROL = "721c67ad6462a01b46994260e2f56bb8706ead4c"
-RUN = 48664651911
-GATE = 149609126882
-ARTIFACT = 16469545983
-ARCHIVE_SHA = "sha256:a6ee0e2b29da63d684440727fb5f1c10f15e35bc7132da13401dcf3831fa9878"
+CONTROL = "caf589440c2c6bdaab3a5d473dd3fb181123252d"
+RUN = 50209702960
+GATE = 154870721616
+ARTIFACT = 17190417778
+ARCHIVE_SHA = "sha256:4ac02d3e7dd5d35916dc9c5676f2da8dd3d39b4b23159c2aec9e96f2c1711512"
 POLICY = "e79c6948bfe0eea72e16937299d2a6c0a9f91b7d715152867213ac74d23274bd"
 SOURCE = "e8c576e144d40e69d2875eac7c4b4da5d28adede"
 TREE = "2efa85c766d2f8210b43e6c76f1912c423da881c"
 PLATFORM_LOCK = "194a99fa3929a15b8bad1bd14f38192df0d9954fdaeba5d174c720e88263e0e1"
 
-CLIENT_SHA = "acfca17121591acb2c7096188ce6679698c72783"
-CLIENT_TREE = "25a3fefd1be320602141a02a2ab0597013385756"
-CLIENT_REF = "refs/heads/int1501/desktop-test-0.1.4"
-CLIENT_LOCK_SHA = "sha256:a9e9ef08ee106f0095ed8923d48e1f21b386dd779ee715f3dd2e39462c8b5dcd"
+CLIENT_SHA = "3e09e6edad9ab5fb8cb29ed0cb9b4410995921fc"
+CLIENT_TREE = "122866496fecf857c6b4d732499941621a9c256d"
+CLIENT_REF = "refs/heads/develop"
+CLIENT_LOCK_SHA = "sha256:070424355744486e9e0b0de34f245f0f97a1e024534ba64d404c6abddbf6e18e"
 ENGINE_URL = "git+https://github.com/intgral-ai/intcad-platform"
 CHECKOUT = Path("/staging/reviewed-client")
-NOW = datetime(2026, 12, 11, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 18, tzinfo=timezone.utc)
 
 
 def digest(raw):
@@ -74,7 +74,7 @@ class ActualPlatformEligibilityTest(unittest.TestCase):
         self.record = RECORD.read_bytes()
         self.archive = ARCHIVE.read_bytes()
         self.lock = CLIENT_LOCK.read_bytes()
-        self.assertEqual(digest(self.record), "sha256:524521ac14e314358fee379d7abf5a8d70018e9a40d70cbb479231bca99d7fa0")
+        self.assertEqual(digest(self.record), "sha256:eb1ae4f4fa92bb9dd832f785a66497874d9fdd2fdf61d1011b179d95a45d241a")
         self.assertEqual(digest(self.archive), ARCHIVE_SHA)
         self.assertEqual(digest(self.lock), CLIENT_LOCK_SHA)
         self.assertEqual(json.loads(self.record)["source"]["revision"], SOURCE)
@@ -127,14 +127,14 @@ class ActualPlatformEligibilityTest(unittest.TestCase):
             "status": "completed", "conclusion": "success",
         }
         self.jobs = {"total_count": 4, "jobs": [
-            self.gate | {"id": 149574406396, "name": "Native regression (x86_64-unknown-linux-gnu)"},
-            self.gate | {"id": 149574406838, "name": "Native regression (x86_64-pc-windows-msvc)"},
-            self.gate | {"id": 149574406726, "name": "Native regression (aarch64-apple-darwin)"},
+            self.gate | {"id": 154850899971, "name": "Native regression (x86_64-unknown-linux-gnu)"},
+            self.gate | {"id": 154850899824, "name": "Native regression (x86_64-pc-windows-msvc)"},
+            self.gate | {"id": 154850899640, "name": "Native regression (aarch64-apple-darwin)"},
             self.gate,
         ]}
         self.artifact = {
             "id": ARTIFACT, "name": f"platform-release-eligibility-{RUN}-1", "expired": False,
-            "expires_at": "2026-12-17T23:40:36Z", "size_in_bytes": len(self.archive),
+            "expires_at": "2026-12-25T03:15:37Z", "size_in_bytes": len(self.archive),
             "digest": ARCHIVE_SHA,
             "workflow_run": {"id": RUN, "repository_id": 1472230006,
                              "head_repository_id": 1472230006, "head_branch": "main",

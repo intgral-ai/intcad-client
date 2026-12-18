@@ -35,10 +35,10 @@ CALLER_WORKFLOW_REF = f"{REPOSITORY}/.github/workflows/desktop-release.yml@{MAIN
 REHEARSAL_CALLER_WORKFLOW_REF = f"{REPOSITORY}/.github/workflows/desktop-rehearsal.yml@{MAIN_REF}"
 ALLOWED_WORKFLOW_REFS = (WORKFLOW_REF, CALLER_WORKFLOW_REF, REHEARSAL_CALLER_WORKFLOW_REF)
 REHEARSAL_LANES = ("linux", "msi", "dmg")
-SOURCE_REF = "refs/heads/int1501/desktop-test-0.1.4"
-SOURCE_COMMIT = "acfca17121591acb2c7096188ce6679698c72783"
-SOURCE_TREE = "25a3fefd1be320602141a02a2ab0597013385756"
-LOCK_SHA256 = "a9e9ef08ee106f0095ed8923d48e1f21b386dd779ee715f3dd2e39462c8b5dcd"
+SOURCE_REF = "refs/heads/develop"
+SOURCE_COMMIT = "3e09e6edad9ab5fb8cb29ed0cb9b4410995921fc"
+SOURCE_TREE = "122866496fecf857c6b4d732499941621a9c256d"
+LOCK_SHA256 = "070424355744486e9e0b0de34f245f0f97a1e024534ba64d404c6abddbf6e18e"
 # The Rust toolchain both build controllers install. It is part of the
 # compiler cache key (desktop_build_cache.snapshot_key).
 RUST_TOOLCHAIN = "1.99.1"
@@ -46,9 +46,9 @@ PLATFORM = "intgral-ai/intcad-platform"
 ENGINE_REV = "e8c576e144d40e69d2875eac7c4b4da5d28adede"
 ENGINE_SOURCE = f"git+https://github.com/{PLATFORM}?rev={ENGINE_REV}#{ENGINE_REV}"
 QUALIFICATION_RUN = 48622176063
-QUALIFICATION_ATTEMPT = 1
-QUALIFICATION_ARTIFACT = 16444314125
-QUALIFICATION_SHA256 = "cd54ed9b651976f84a18bb4d5d7176607f8fd38672e5ea8a36db80ea6750c769"
+QUALIFICATION_ATTEMPT = 2
+QUALIFICATION_ARTIFACT = 17191465457
+QUALIFICATION_SHA256 = "d98a05eecd86470fd178596f745a17180918abc3d9fb9c558e1d83888ccc290c"
 QUALIFICATION_PATH = Path(__file__).with_name("desktop_build_qualification.json").resolve()
 ARTIFACT_NAME = "intcad-desktop-build-jammy-x86_64"
 BINARIES = ("intcad", "intcad-cli")
@@ -561,7 +561,20 @@ def resolved_engine(metadata):
 
 
 def require_qualification(record):
+    require(type(QUALIFICATION_ATTEMPT) is int and QUALIFICATION_ATTEMPT > 0,
+            "qualification attempt pin must be a positive integer")
     require(hashlib.sha256(record).hexdigest() == QUALIFICATION_SHA256, "qualification digest differs")
+    try:
+        document = json.loads(
+            record.decode("utf-8"), object_pairs_hook=_unique_object,
+            parse_constant=_reject_constant,
+        )
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise PolicyError("invalid qualification record JSON") from None
+    require(type(document) is dict, "invalid qualification record JSON")
+    attempt = document.get("runAttempt")
+    require(type(attempt) is int and attempt == QUALIFICATION_ATTEMPT,
+            "qualification record attempt differs from the pinned attempt")
 
 
 def require_qualification_artifact(artifact):

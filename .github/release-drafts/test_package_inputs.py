@@ -79,7 +79,7 @@ REQUIRED_JOBS = tuple(CALLER + name for name in (
     "macos",
 ))
 
-SOURCE_REF = "refs/heads/int1501/desktop-test-0.1.4"
+SOURCE_REF = "refs/heads/develop"
 
 ADMISSION_ARTIFACT = 7101
 LINUX_ARTIFACT = 7201
@@ -112,12 +112,12 @@ NATIVE_LABELS = {"msi": "windows-2025", "dmg": "macos-15"}
 NATIVE_RUNNERS = {"msi": "Windows", "dmg": "macOS"}
 NATIVE_ARCHES = {"msi": "X64", "dmg": "ARM64"}
 PLATFORM_PINS = {
-    "workflowId": 442788727, "gateJobId": 149609126882,
-    "artifactId": 16469545983,
+    "workflowId": 442788727, "gateJobId": 154870721616,
+    "artifactId": 17190417778,
     "archiveSha256": "sha256:" + "a" * 64,
     "record": {
-        "controlSha": "721c67ad6462a01b46994260e2f56bb8706ead4c",
-        "runId": 48664651911, "policySha256": "b" * 64,
+        "controlSha": "caf589440c2c6bdaab3a5d473dd3fb181123252d",
+        "runId": 50209702960, "policySha256": "b" * 64,
         "sourceRevision": ENGINE_REVISION, "sourceTree": "c" * 40,
         "sourceLockSha256": "d" * 64, "recordSha256": "sha256:" + "e" * 64,
     },
@@ -207,7 +207,8 @@ class ReleaseFixture(unittest.TestCase):
 
         self.control = self.directory / "control"
         self.control.mkdir()
-        self.good_qualification = b'{"fixture":"desktop build qualification"}\n'
+        self.good_qualification = (
+            b'{"fixture":"desktop build qualification","runAttempt":2}\n')
         self.good_contract = b'{"fixture":"client release formats"}\n'
         self.good_account = Path(__file__).with_name(
             "production_account_config.json").read_bytes()
@@ -391,8 +392,8 @@ class ReleaseFixture(unittest.TestCase):
             f'LOCK_SHA256 = "{self.lock_sha256}"\n'
             f'ENGINE_REV = "{ENGINE_REVISION}"\n'
             "QUALIFICATION_RUN = 48622176063\n"
-            "QUALIFICATION_ATTEMPT = 1\n"
-            "QUALIFICATION_ARTIFACT = 16444314125\n"
+            "QUALIFICATION_ATTEMPT = 2\n"
+            "QUALIFICATION_ARTIFACT = 17191465457\n"
             f'QUALIFICATION_SHA256 = '
             f'"{hashlib.sha256(self.good_qualification).hexdigest()}"\n'
         )
@@ -2013,6 +2014,40 @@ class LoadInputsTests(SameRunFixture):
                 self.rebuild(writes={
                     package_inputs.CONTROL_POLICY:
                         self.policy_override(field, value),
+                })
+                with self.assertRaisesRegex(package_inputs.Refused, message):
+                    self.load_inputs("linux")
+
+    def test_qualification_attempt_must_be_positive_and_equal_the_record(self):
+        def policy_for(literal, record):
+            lines = []
+            for line in self.good_policy.decode().splitlines():
+                if line.startswith("QUALIFICATION_ATTEMPT = "):
+                    line = f"QUALIFICATION_ATTEMPT = {literal}"
+                elif line.startswith("QUALIFICATION_SHA256 = "):
+                    line = ('QUALIFICATION_SHA256 = '
+                            f'"{hashlib.sha256(record).hexdigest()}"')
+                lines.append(line)
+            return ("\n".join(lines) + "\n").encode()
+
+        second = b'{"fixture":"attempt two","runAttempt":2}\n'
+        self.rebuild(writes={
+            package_inputs.CONTROL_QUALIFICATION: second,
+            package_inputs.CONTROL_POLICY: policy_for("2", second),
+        })
+        self.assertIsInstance(self.load_inputs("linux"), package_inputs.LinuxInputs)
+        for literal, record, message in (
+            ("2", b'{"runAttempt":1}\n', "qualification record attempt"),
+            ("0", second, "positive integer"),
+            ("-1", second, "QUALIFICATION_ATTEMPT"),
+            ("True", second, "QUALIFICATION_ATTEMPT"),
+            ('"2"', second, "QUALIFICATION_ATTEMPT"),
+        ):
+            with self.subTest(literal=literal):
+                self.setUp()
+                self.rebuild(writes={
+                    package_inputs.CONTROL_QUALIFICATION: record,
+                    package_inputs.CONTROL_POLICY: policy_for(literal, record),
                 })
                 with self.assertRaisesRegex(package_inputs.Refused, message):
                     self.load_inputs("linux")

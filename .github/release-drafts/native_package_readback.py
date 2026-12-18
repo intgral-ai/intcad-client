@@ -287,8 +287,8 @@ def check_build_info(kind, stage, expected):
 
     This reads the staged, pinned bytes in a job that has run no candidate
     code, so it is the build-info check later jobs rely on (design W,
-    section 4). The current candidate pin (``acfca171``) predates develop #232
-    and carries no record: it fails here by design until the pin moves.
+    section 4). The pinned candidate (``develop`` at ``3e09e6e``) includes
+    develop #232 and carries the record.
     """
     _require(kind in DESKTOP_PROGRAMS, "invalid native package kind")
     name, executable = DESKTOP_PROGRAMS[kind]

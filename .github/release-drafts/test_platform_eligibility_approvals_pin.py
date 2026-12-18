@@ -15,18 +15,18 @@ from platform_release_eligibility import verify_platform_release_eligibility
 HERE = Path(__file__).resolve().parent
 APPROVALS = HERE / "platform_eligibility_approvals.json"
 FIXTURES = HERE / "fixtures"
-RECORD = FIXTURES / "platform-release-eligibility-48664651911.json"
-ARCHIVE = FIXTURES / "platform-release-eligibility-48664651911.zip"
-CLIENT_LOCK = FIXTURES / "client-acfca17-desktop-Cargo.lock"
+RECORD = FIXTURES / "platform-release-eligibility-50209702960.json"
+ARCHIVE = FIXTURES / "platform-release-eligibility-50209702960.zip"
+CLIENT_LOCK = FIXTURES / "client-3e09e6e-desktop-Cargo.lock"
 CONTRACT = HERE / "client_release_formats.v1.json"
 
-SOURCE_REF = "refs/heads/int1501/desktop-test-0.1.4"
-SOURCE_REVISION = "acfca17121591acb2c7096188ce6679698c72783"
-SOURCE_TREE = "25a3fefd1be320602141a02a2ab0597013385756"
+SOURCE_REF = "refs/heads/develop"
+SOURCE_REVISION = "3e09e6edad9ab5fb8cb29ed0cb9b4410995921fc"
+SOURCE_TREE = "122866496fecf857c6b4d732499941621a9c256d"
 ENGINE = "e8c576e144d40e69d2875eac7c4b4da5d28adede"
-PLATFORM_RUN = 48664651911
-GATE_JOB = 149609126882
-ARTIFACT = 16469545983
+PLATFORM_RUN = 50209702960
+GATE_JOB = 154870721616
+ARTIFACT = 17190417778
 
 
 def digest(raw):
@@ -50,7 +50,7 @@ class ApprovedPlatformPinTest(unittest.TestCase):
         self.assertEqual(pins.gate_job_id, GATE_JOB)
         self.assertEqual(pins.archive_sha256, digest(ARCHIVE.read_bytes()))
         record = pins.record
-        self.assertEqual(record.control_sha, "721c67ad6462a01b46994260e2f56bb8706ead4c")
+        self.assertEqual(record.control_sha, "caf589440c2c6bdaab3a5d473dd3fb181123252d")
         self.assertEqual(record.run_id, PLATFORM_RUN)
         self.assertEqual(
             record.policy_sha256,

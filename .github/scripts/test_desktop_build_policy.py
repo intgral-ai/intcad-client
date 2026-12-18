@@ -12,9 +12,9 @@ from unittest.mock import patch
 import desktop_build_policy as policy
 
 
-SOURCE = "acfca17121591acb2c7096188ce6679698c72783"
-TREE = "25a3fefd1be320602141a02a2ab0597013385756"
-REF = "refs/heads/int1501/desktop-test-0.1.4"
+SOURCE = "3e09e6edad9ab5fb8cb29ed0cb9b4410995921fc"
+TREE = "122866496fecf857c6b4d732499941621a9c256d"
+REF = "refs/heads/develop"
 CONTROL = "a" * 40
 ENGINE = "git+https://github.com/intgral-ai/intcad-platform?rev=e8c576e144d40e69d2875eac7c4b4da5d28adede#e8c576e144d40e69d2875eac7c4b4da5d28adede"
 
@@ -159,7 +159,7 @@ class DesktopBuildPolicyTests(unittest.TestCase):
                 policy.admit_source_ref(payload)
 
     def test_checkout_requires_exact_commit_tree_and_lock_digest(self):
-        lock = "a9e9ef08ee106f0095ed8923d48e1f21b386dd779ee715f3dd2e39462c8b5dcd"
+        lock = "070424355744486e9e0b0de34f245f0f97a1e024534ba64d404c6abddbf6e18e"
         policy.require_source(SOURCE, TREE, lock)
         for facts in [(CONTROL, TREE, lock), (SOURCE, CONTROL, lock), (SOURCE, TREE, "c" * 64)]:
             with self.subTest(facts=facts), self.assertRaises(policy.PolicyError):
@@ -187,8 +187,8 @@ class DesktopBuildPolicyTests(unittest.TestCase):
         with self.assertRaises(policy.PolicyError):
             policy.require_qualification(record + b"\n")
         artifact = {
-            "id": 16444314125,
-            "name": "qualification-record-cd54ed9b651976f84a18bb4d5d7176607f8fd38672e5ea8a36db80ea6750c769",
+            "id": 17191465457,
+            "name": "qualification-record-d98a05eecd86470fd178596f745a17180918abc3d9fb9c558e1d83888ccc290c",
             "expired": False,
             "workflow_run": {
                 "id": 48622176063, "repository_id": 1472230006,
@@ -196,9 +196,27 @@ class DesktopBuildPolicyTests(unittest.TestCase):
             },
         }
         policy.require_qualification_artifact(artifact)
-        for key, value in [("id", 16444314126), ("expired", True), ("name", ""), ("workflow_run", None)]:
+        for key, value in [("id", 17191465458), ("expired", True), ("name", ""), ("workflow_run", None)]:
             with self.subTest(key=key), self.assertRaises(policy.PolicyError):
                 policy.require_qualification_artifact(artifact | {key: value})
+
+    def test_qualification_attempt_is_a_positive_pin_equal_to_the_record(self):
+        record = b'{"runAttempt": 2}\n'
+        digest = hashlib.sha256(record).hexdigest()
+        with patch.multiple(policy, QUALIFICATION_ATTEMPT=2,
+                            QUALIFICATION_SHA256=digest):
+            policy.require_qualification(record)
+        mismatch = b'{"runAttempt": 1}\n'
+        with patch.multiple(policy, QUALIFICATION_ATTEMPT=2,
+                            QUALIFICATION_SHA256=hashlib.sha256(mismatch).hexdigest()):
+            with self.assertRaisesRegex(policy.PolicyError, "attempt"):
+                policy.require_qualification(mismatch)
+        for attempt in (0, -1, True, "2"):
+            with self.subTest(attempt=attempt), patch.multiple(
+                    policy, QUALIFICATION_ATTEMPT=attempt,
+                    QUALIFICATION_SHA256=digest):
+                with self.assertRaisesRegex(policy.PolicyError, "attempt"):
+                    policy.require_qualification(record)
 
     def test_upload_requires_exact_names_and_nonempty_regular_files(self):
         with tempfile.TemporaryDirectory() as temp:
