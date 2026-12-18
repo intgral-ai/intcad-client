@@ -3782,7 +3782,7 @@ const WORK_ITEMS_MESSAGES: &[(&str, PanelEffect)] = {
         ("ticket_work_items_recovery_restore", Change),
         ("ticket_work_items_recovery_run", Change),
         ("ticket_work_items_refresh", View),
-        ("ticket_work_items_request_open", View),
+        ("ticket_work_items_request_open", Change),
         ("ticket_work_items_request_respond", Change),
         ("ticket_work_items_requirement_add", Change),
         ("ticket_work_items_requirement_write", Change),

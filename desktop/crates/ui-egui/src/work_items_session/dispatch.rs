@@ -798,10 +798,12 @@ pub(crate) fn capture(
     )?;
     let kind = action.kind();
     // The project decides what a create's parameters may say (a `parent` link may name only the
-    // bound goal). Ask it here, from the parameters alone: a create it cannot use is refused as
-    // an invalid request before approval is spent on it, before a billing operation is opened
-    // and before any writer starts, instead of failing inside the worker where a failure has
-    // to be read as a write that may have happened.
+    // bound goal). Ask it here, from the parameters alone: a create it cannot use becomes an
+    // invalid request at capture, so `submit` answers it before a billing operation is opened
+    // and before any writer starts, instead of it failing inside the worker where a failure
+    // has to be read as a write that may have happened. Where the chat asks before a write, the
+    // person is still shown the approval card first: the captured refusal travels with the held
+    // request and is the answer once they approve.
     if kind == Kind::Create
         && let Some(refusal) = command::window_create_refusal(
             &work_host(&lease),
