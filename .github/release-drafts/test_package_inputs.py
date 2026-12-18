@@ -208,7 +208,7 @@ class ReleaseFixture(unittest.TestCase):
         self.control = self.directory / "control"
         self.control.mkdir()
         self.good_qualification = (
-            b'{"fixture":"desktop build qualification","runAttempt":1}\n')
+            b'{"fixture":"desktop build qualification","runAttempt":2}\n')
         self.good_contract = b'{"fixture":"client release formats"}\n'
         self.good_account = Path(__file__).with_name(
             "production_account_config.json").read_bytes()
@@ -392,8 +392,8 @@ class ReleaseFixture(unittest.TestCase):
             f'LOCK_SHA256 = "{self.lock_sha256}"\n'
             f'ENGINE_REV = "{ENGINE_REVISION}"\n'
             "QUALIFICATION_RUN = 48622176063\n"
-            "QUALIFICATION_ATTEMPT = 1\n"
-            "QUALIFICATION_ARTIFACT = 16444314125\n"
+            "QUALIFICATION_ATTEMPT = 2\n"
+            "QUALIFICATION_ARTIFACT = 17191465457\n"
             f'QUALIFICATION_SHA256 = '
             f'"{hashlib.sha256(self.good_qualification).hexdigest()}"\n'
         )

@@ -187,8 +187,8 @@ class DesktopBuildPolicyTests(unittest.TestCase):
         with self.assertRaises(policy.PolicyError):
             policy.require_qualification(record + b"\n")
         artifact = {
-            "id": 16444314125,
-            "name": "qualification-record-cd54ed9b651976f84a18bb4d5d7176607f8fd38672e5ea8a36db80ea6750c769",
+            "id": 17191465457,
+            "name": "qualification-record-d98a05eecd86470fd178596f745a17180918abc3d9fb9c558e1d83888ccc290c",
             "expired": False,
             "workflow_run": {
                 "id": 48622176063, "repository_id": 1472230006,
@@ -196,7 +196,7 @@ class DesktopBuildPolicyTests(unittest.TestCase):
             },
         }
         policy.require_qualification_artifact(artifact)
-        for key, value in [("id", 16444314126), ("expired", True), ("name", ""), ("workflow_run", None)]:
+        for key, value in [("id", 17191465458), ("expired", True), ("name", ""), ("workflow_run", None)]:
             with self.subTest(key=key), self.assertRaises(policy.PolicyError):
                 policy.require_qualification_artifact(artifact | {key: value})
 
