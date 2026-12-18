@@ -276,7 +276,18 @@ const STORE_RETRY_PAUSES: [Duration; 3] = [Duration::from_millis(250), Duration:
 /// After a request failed every try, later failures are not retried for this long.
 const STORE_RETRY_REST: Duration = Duration::from_secs(30);
 
-/// Retries a platform store request that failed.
+/// Tries a platform store request again when it fails.
+///
+/// The store is another process (the Secret Service daemon, the keychain service, the
+/// credential manager). One request can fail while that process restarts or is briefly busy and
+/// succeed a moment later, and the session above treats any failed write as a store it can no
+/// longer trust and closes the account credentials for the run. So a failure is tried again a
+/// few times over less than two seconds, each time through a new connection. This changes
+/// nothing about a store that really refuses: it still fails, and the session still closes.
+///
+/// A store that failed every try is then asked once per request, without pauses, until the
+/// rest is over or a request succeeds, so a store that stays down delays one request and not
+/// every one after it. A request that succeeds is never delayed.
 #[derive(Clone, Default)]
 struct StoreRetry {
     resting_until: Arc<Mutex<Option<Instant>>>,
@@ -284,8 +295,28 @@ struct StoreRetry {
 
 impl StoreRetry {
     fn run<T>(&self, now: impl Fn() -> Instant, pause: impl Fn(Duration), mut request: impl FnMut() -> Result<T, CredentialError>) -> Result<T, CredentialError> {
-        let _ = (&now, &pause, &self.resting_until, STORE_RETRY_PAUSES, STORE_RETRY_REST);
-        request()
+        let resting = |until: Option<Instant>| {
+            if let Ok(mut resting) = self.resting_until.lock() {
+                *resting = until;
+            }
+        };
+        let mut result = request();
+        if result.is_err() && !self.resting_until.lock().is_ok_and(|resting| resting.is_some_and(|until| now() < until)) {
+            for wait in STORE_RETRY_PAUSES {
+                pause(wait);
+                result = request();
+                if result.is_ok() {
+                    break;
+                }
+            }
+            if result.is_err() {
+                resting(Some(now() + STORE_RETRY_REST));
+            }
+        }
+        if result.is_ok() {
+            resting(None);
+        }
+        result
     }
 }
 
