@@ -561,7 +561,20 @@ def resolved_engine(metadata):
 
 
 def require_qualification(record):
+    require(type(QUALIFICATION_ATTEMPT) is int and QUALIFICATION_ATTEMPT > 0,
+            "qualification attempt pin must be a positive integer")
     require(hashlib.sha256(record).hexdigest() == QUALIFICATION_SHA256, "qualification digest differs")
+    try:
+        document = json.loads(
+            record.decode("utf-8"), object_pairs_hook=_unique_object,
+            parse_constant=_reject_constant,
+        )
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise PolicyError("invalid qualification record JSON") from None
+    require(type(document) is dict, "invalid qualification record JSON")
+    attempt = document.get("runAttempt")
+    require(type(attempt) is int and attempt == QUALIFICATION_ATTEMPT,
+            "qualification record attempt differs from the pinned attempt")
 
 
 def require_qualification_artifact(artifact):

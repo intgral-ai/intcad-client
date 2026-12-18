@@ -200,6 +200,24 @@ class DesktopBuildPolicyTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(policy.PolicyError):
                 policy.require_qualification_artifact(artifact | {key: value})
 
+    def test_qualification_attempt_is_a_positive_pin_equal_to_the_record(self):
+        record = b'{"runAttempt": 2}\n'
+        digest = hashlib.sha256(record).hexdigest()
+        with patch.multiple(policy, QUALIFICATION_ATTEMPT=2,
+                            QUALIFICATION_SHA256=digest):
+            policy.require_qualification(record)
+        mismatch = b'{"runAttempt": 1}\n'
+        with patch.multiple(policy, QUALIFICATION_ATTEMPT=2,
+                            QUALIFICATION_SHA256=hashlib.sha256(mismatch).hexdigest()):
+            with self.assertRaisesRegex(policy.PolicyError, "attempt"):
+                policy.require_qualification(mismatch)
+        for attempt in (0, -1, True, "2"):
+            with self.subTest(attempt=attempt), patch.multiple(
+                    policy, QUALIFICATION_ATTEMPT=attempt,
+                    QUALIFICATION_SHA256=digest):
+                with self.assertRaisesRegex(policy.PolicyError, "attempt"):
+                    policy.require_qualification(record)
+
     def test_upload_requires_exact_names_and_nonempty_regular_files(self):
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp)

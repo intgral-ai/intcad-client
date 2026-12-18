@@ -1088,9 +1088,11 @@ def _approved_release(control, trusted_control_sha, *, run_id, workflow_sha,
         )
     intake._require(
         _BARE_SHA256.fullmatch(policy["LOCK_SHA256"]) is not None
-        and _BARE_SHA256.fullmatch(policy["QUALIFICATION_SHA256"]) is not None
-        and policy["QUALIFICATION_ATTEMPT"] == 1,
-        "control build policy carries invalid digest or attempt constants")
+        and _BARE_SHA256.fullmatch(policy["QUALIFICATION_SHA256"]) is not None,
+        "control build policy carries invalid digest constants")
+    attempt = policy["QUALIFICATION_ATTEMPT"]
+    intake._require(type(attempt) is int and attempt > 0,
+                    "control build policy qualification attempt must be a positive integer")
     intake._require(intake._matches(intake.COMMIT, engine)
                     and approved.platform_pins.record.source_revision == engine,
                     "control policy and approval name different Engine revisions")
@@ -1103,6 +1105,12 @@ def _approved_release(control, trusted_control_sha, *, run_id, workflow_sha,
         intake._sha(qualification)
         == "sha256:" + policy["QUALIFICATION_SHA256"],
         "control qualification record differs from its pinned digest")
+    record = intake._json(qualification, "control qualification record")
+    intake._require(
+        type(record) is dict
+        and type(record.get("runAttempt")) is int
+        and record["runAttempt"] == attempt,
+        "control qualification record attempt differs from the pinned attempt")
     intake._require(intake._sha(contract) == approved.contract_sha256,
                     "release contract differs from the approved digest")
     try:

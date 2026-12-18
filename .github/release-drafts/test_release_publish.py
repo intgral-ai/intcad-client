@@ -571,7 +571,7 @@ class ReleasePublishFixture(unittest.TestCase):
     def _build_control(self):
         self.control = self.directory / "control"
         init_repo(self.control)
-        qualification_raw = b'{"fixture":"qualification"}\n'
+        qualification_raw = b'{"fixture":"qualification","runAttempt":1}\n'
         files = {
             CONTRACT_RELATIVE: self.contract_raw,
             LOCK_RELATIVE: self.lock_raw,

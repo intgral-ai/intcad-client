@@ -207,7 +207,8 @@ class ReleaseFixture(unittest.TestCase):
 
         self.control = self.directory / "control"
         self.control.mkdir()
-        self.good_qualification = b'{"fixture":"desktop build qualification"}\n'
+        self.good_qualification = (
+            b'{"fixture":"desktop build qualification","runAttempt":1}\n')
         self.good_contract = b'{"fixture":"client release formats"}\n'
         self.good_account = Path(__file__).with_name(
             "production_account_config.json").read_bytes()
@@ -2013,6 +2014,40 @@ class LoadInputsTests(SameRunFixture):
                 self.rebuild(writes={
                     package_inputs.CONTROL_POLICY:
                         self.policy_override(field, value),
+                })
+                with self.assertRaisesRegex(package_inputs.Refused, message):
+                    self.load_inputs("linux")
+
+    def test_qualification_attempt_must_be_positive_and_equal_the_record(self):
+        def policy_for(literal, record):
+            lines = []
+            for line in self.good_policy.decode().splitlines():
+                if line.startswith("QUALIFICATION_ATTEMPT = "):
+                    line = f"QUALIFICATION_ATTEMPT = {literal}"
+                elif line.startswith("QUALIFICATION_SHA256 = "):
+                    line = ('QUALIFICATION_SHA256 = '
+                            f'"{hashlib.sha256(record).hexdigest()}"')
+                lines.append(line)
+            return ("\n".join(lines) + "\n").encode()
+
+        second = b'{"fixture":"attempt two","runAttempt":2}\n'
+        self.rebuild(writes={
+            package_inputs.CONTROL_QUALIFICATION: second,
+            package_inputs.CONTROL_POLICY: policy_for("2", second),
+        })
+        self.assertIsInstance(self.load_inputs("linux"), package_inputs.LinuxInputs)
+        for literal, record, message in (
+            ("2", b'{"runAttempt":1}\n', "qualification record attempt"),
+            ("0", second, "positive integer"),
+            ("-1", second, "QUALIFICATION_ATTEMPT"),
+            ("True", second, "QUALIFICATION_ATTEMPT"),
+            ('"2"', second, "QUALIFICATION_ATTEMPT"),
+        ):
+            with self.subTest(literal=literal):
+                self.setUp()
+                self.rebuild(writes={
+                    package_inputs.CONTROL_QUALIFICATION: record,
+                    package_inputs.CONTROL_POLICY: policy_for(literal, record),
                 })
                 with self.assertRaisesRegex(package_inputs.Refused, message):
                     self.load_inputs("linux")
