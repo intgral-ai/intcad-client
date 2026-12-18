@@ -840,6 +840,12 @@ def readback(kind, env, work, context, *, token=None):
     intake._write_output(env, {"verified": "true"})
 
 
+REFUSED_MESSAGE = (
+    "Native package step refused. Check the approved inputs and fixed "
+    "artifact identities.")
+FAILED_MESSAGE = "Native package failed: unexpected control error."
+
+
 def main(argv=None, environ=None):
     source = os.environ if environ is None else environ
     env = dict(source)
@@ -858,8 +864,11 @@ def main(argv=None, environ=None):
         else:
             {"prepare": prepare, "readback": readback}[args.phase](
                 args.kind, env, work, context, token=token)
+    except (intake.Refused, intake.Held):
+        print(REFUSED_MESSAGE, file=sys.stderr)
+        return 1
     except Exception:
-        print("Native package step refused. Check the approved inputs and fixed artifact identities.", file=sys.stderr)
+        print(FAILED_MESSAGE, file=sys.stderr)
         return 1
     return 0
 

@@ -13,6 +13,7 @@ import linux_tarball_workflow as intake
 
 ARTIFACT = "intcad-client-linux-deb-x86_64"
 REFUSED_MESSAGE = "Linux package refused."
+FAILED_MESSAGE = "Linux package failed: unexpected control error."
 APPIMAGE_READBACK_DIR = "appimage-readback"
 APPIMAGE_NAME = re.compile(
     r"intcad-([0-9]+\.[0-9]+\.[0-9]+)-linux-x86_64\.AppImage")
@@ -68,7 +69,7 @@ def readback(environ, format_name="deb"):
         else:
             with path.open("rb") as stream:
                 intake.check_zip_members(stream, {name: (digest, size)})
-    except intake.Refused:
+    except (intake.Refused, intake.Held):
         raise
     except Exception as error:
         raise intake.Refused("uploaded package member differs from staged bytes") from error
@@ -130,8 +131,11 @@ def main():
             zsync(os.environ)
         else:
             readback(os.environ, args.format)
-    except Exception:
+    except intake.Refused:
         print(REFUSED_MESSAGE, file=sys.stderr)
+        return 1
+    except Exception:
+        print(FAILED_MESSAGE, file=sys.stderr)
         return 1
     return 0
 

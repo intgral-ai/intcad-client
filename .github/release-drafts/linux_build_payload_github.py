@@ -130,8 +130,19 @@ MAX_RUN_ARTIFACTS_BYTES = 4 * 1024 * 1024
 _TIMEOUT_SECONDS = 300
 _REAP_SECONDS = 5
 _TEMP_ROOT = "/tmp"
-_FAILURE = "Linux build payload GitHub read failed."
+REFUSED_MESSAGE = "Linux build payload refused."
+FAILED_MESSAGE = "Linux build payload failed: unexpected control error."
+_FAILURE = REFUSED_MESSAGE
 _PREPARE_FAILURE = "Linux build payload preparation failed."
+_FIXED_REASON = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ,.:;()/_-]{0,240}")
+
+
+def _refusal_message(error):
+    reason = str(error)
+    if (_FIXED_REASON.fullmatch(reason) is not None
+            and "://" not in reason and "@" not in reason):
+        return f"{REFUSED_MESSAGE} {reason}"
+    return REFUSED_MESSAGE
 
 
 def _require(condition):
@@ -608,7 +619,7 @@ def _verify_from_environment(environ):
         receipt_name = rehearsal.artifact_name(
             RECEIPT_ARTIFACT_NAME, caller["purpose"])
     except ValueError as error:
-        raise RuntimeError(_FAILURE) from error
+        raise RuntimeError(_refusal_message(error)) from None
     reader = make_reader(
         gh_path=environ.get("INTCAD_LINUX_BUILD_GH_PATH"),
         token=environ.get("INTCAD_LINUX_BUILD_GH_TOKEN"),
@@ -815,23 +826,36 @@ def _write_facts(path, facts):
 
 
 def verify_from_environment(environ):
-    """Read the trusted inputs from ``environ`` and return verified facts."""
+    """Read the trusted inputs from ``environ`` and return verified facts.
+
+    Refusals carry only the fixed category and the verifier's fixed reason;
+    unexpected control exceptions print only the fixed failed category.
+    """
     try:
         return _verify_from_environment(environ)
+    except payload.LinuxBuildPayloadError as error:
+        raise RuntimeError(_refusal_message(error)) from None
     except RuntimeError as error:
-        if str(error) == _FAILURE:
+        message = str(error)
+        if message == REFUSED_MESSAGE or message.startswith(REFUSED_MESSAGE + " "):
             raise
-        raise RuntimeError(_FAILURE) from None
+        raise RuntimeError(FAILED_MESSAGE) from None
     except Exception:
-        raise RuntimeError(_FAILURE) from None
+        raise RuntimeError(FAILED_MESSAGE) from None
 
 
 def main():
     """Print only the fixed verified payload facts, or fail closed."""
     try:
         facts = verify_from_environment(os.environ)
-    except Exception:
-        print(_FAILURE, file=sys.stderr)
+    except Exception as error:
+        message = str(error)
+        if (message in (REFUSED_MESSAGE, FAILED_MESSAGE)
+                or (message.startswith(REFUSED_MESSAGE + " ")
+                    and "\n" not in message and "\r" not in message)):
+            print(message, file=sys.stderr)
+        else:
+            print(FAILED_MESSAGE, file=sys.stderr)
         return 1
     print(json.dumps(facts, sort_keys=True, separators=(",", ":")))
     return 0

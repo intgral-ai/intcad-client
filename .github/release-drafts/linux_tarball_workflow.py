@@ -255,6 +255,7 @@ REMOTE_CREDENTIALS = (
 )
 
 REFUSED = "Linux tarball staging refused."
+FAILED_MESSAGE = "Linux tarball failed: unexpected control error."
 HELD_MESSAGE = "Linux tarball held: policy or inputs unavailable."
 POLICY_HELD = "Linux tarball policy is disabled."
 ACQUIRED = "PASS: exact approved inputs acquired and measured privately; no tar produced."
@@ -3104,7 +3105,7 @@ def main(argv=None):
             print(REFUSED, file=sys.stderr)
         return 1
     except Exception:
-        print(REFUSED, file=sys.stderr)
+        print(FAILED_MESSAGE, file=sys.stderr)
         return 1
     if arguments.mode == "policy":
         print("PASS: default-closed tarball policy read; no artifact or secret access.")
