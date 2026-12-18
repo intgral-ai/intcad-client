@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use solidcraft_account_native::{
     BootstrapPlatform, CredentialSession, DeviceCodeFlow, DeviceCodeMode, DeviceCodePoll, DeviceCodeTransport, FileOperationStore, FixedCredentials,
     HttpAccountService, IdentityDomain, IdentityError, IdentityLifecycle, IdentityStatus, IdentityTrigger, PRUNE_BATCH, ProductExchangeError,
-    PrunedOperationStore, prune_terminal_operations, prune_terminal_operations_for_sign_out,
+    PrunedOperationStore, make_room_for_sign_out_marker, prune_terminal_operations,
     ProductSessionExchange, Secret, ServerVerifiedProductSession, StatusSessionVerifier, SystemIdentityClock, Transport, UreqDeviceCodeTransport,
     UreqTransport, WireConnection, WireCredentials, WorkOsPublicClient,
 };
@@ -2597,14 +2597,9 @@ impl DesktopAccountPort {
         let cleanup = Arc::clone(&cleanup);
         let ledger_root = self.runtime.ledger_root.clone();
         let worker = std::thread::Builder::new().name("intcad-account-cleanup".into()).spawn(move || {
-            // The sign-out marker is a new entry, and a store at capacity accepts none. Remove
-            // what is already dead first; no authority is deleted before the marker.
-            if let Some(ledger) = ledger_root.and_then(|root| FileOperationStore::open(root).ok()) {
-                prune_terminal_operations_for_sign_out(&credentials, &ledger);
-            }
             // Publish both barriers before deleting the product credentials. If the identity
             // barrier fails, leave the original credentials intact for a cleanup retry.
-            let result = match identity {
+            let attempt = || match &identity {
                 Some(identity) => identity
                     .mark_logout_pending_with_credentials(&credentials)
                     .and_then(|(identity_fence, product_fence)| {
@@ -2613,6 +2608,13 @@ impl DesktopAccountPort {
                     .is_ok(),
                 None => credentials.sign_out_keeping_revocation().is_ok(),
             };
+            // The marker is a new entry, and a store at capacity accepts none. Only after such
+            // a refusal, and only while no marker is stored: free the few entries it needs from
+            // what carries no authority, and try once more.
+            let result = attempt()
+                || (matches!(credentials.logout_pending(), Ok(false))
+                    && ledger_root.and_then(|root| FileOperationStore::open(root).ok()).is_some_and(|ledger| make_room_for_sign_out_marker(&credentials, &ledger) > 0)
+                    && attempt());
             if let Ok(mut status) = cleanup.lock()
                 && status.pending == Some(generation)
             {

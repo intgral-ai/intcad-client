@@ -3658,4 +3658,27 @@ mod tests {
         assert_eq!(crate::prune_terminal_operations(&session, &reopened, PRUNE_BATCH).unwrap().removed, 2);
         assert_eq!(operation_keys(&store).len(), 2, "only the operation without a row keeps its credentials");
     }
+
+    /// A refused sign-out marker frees the few entries it needs, not the backlog.
+    #[test]
+    fn making_room_for_a_sign_out_marker_removes_only_what_it_needs() {
+        use intcad_entitlement::{OperationStatus, OperationStore};
+        let scratch = LedgerScratch::new("room");
+        let store = BoundedStore::default();
+        let session = populated_session(store.clone(), 30);
+        let mut ledger = crate::FileOperationStore::open(&scratch.0).unwrap();
+        for index in 0..30 {
+            ledger.save_new(&held_row(index)).unwrap();
+            ledger.mark_terminal(&operation_id(index), OperationStatus::Charged).unwrap();
+        }
+        store.refuse_new_entries_beyond(store.keys().len());
+        session.revoke_in_process();
+        assert!(session.mark_logout_pending().is_err(), "the full store refuses the marker");
+        let removed = crate::make_room_for_sign_out_marker(&session, &ledger);
+        assert!((1..=4).contains(&removed), "{removed}");
+        assert_eq!(operation_keys(&store).len(), 90 - removed);
+        assert!(store.value("auth/product_session").is_some(), "no authority goes before the marker");
+        session.mark_logout_pending().unwrap();
+        assert_eq!(crate::make_room_for_sign_out_marker(&session, &ledger), 0, "nothing is pruned under a published marker");
+    }
 }

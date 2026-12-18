@@ -579,20 +579,22 @@ pub fn prune_terminal_operations(
     })
 }
 
-/// Every pass a sign-out needs before it publishes its marker, see
-/// [`crate::CredentialSession::prune_operation_credentials_for_sign_out`]. Bounded by the most
-/// keys an index can track; a pass that fails ends it and the sign-out proceeds as before.
-pub fn prune_terminal_operations_for_sign_out(credentials: &crate::CredentialSession, ledger: &FileOperationStore) {
-    for _ in 0..=(4096 / crate::PRUNE_BATCH) {
-        let pass = credentials.prune_operation_credentials_for_sign_out(crate::PRUNE_BATCH, |operation| match ledger.load(operation) {
+/// Entries a refused sign-out marker frees before it is tried again. The marker needs one.
+const SIGN_OUT_ROOM: usize = 4;
+
+/// For a sign-out whose marker the store refused: free a few entries that carry no authority
+/// (see [`crate::CredentialSession::prune_operation_credentials_for_sign_out`]) and report how
+/// many went. The caller tries its marker first and calls this only after a refusal, so a store
+/// with room sees no delete between the in-process revoke and the durable marker, and a full
+/// one sees the fewest that make room. Zero means there was nothing to free.
+pub fn make_room_for_sign_out_marker(credentials: &crate::CredentialSession, ledger: &FileOperationStore) -> usize {
+    credentials
+        .prune_operation_credentials_for_sign_out(SIGN_OUT_ROOM, |operation| match ledger.load(operation) {
             Ok(Some(row)) => Some(row.status.is_terminal()),
             Ok(None) => None,
             Err(_) => Some(false),
-        });
-        if !pass.is_ok_and(|report| report.more) {
-            break;
-        }
-    }
+        })
+        .map_or(0, |report| report.removed)
 }
 
 impl<S: OperationStore> OperationStore for PrunedOperationStore<S> {
