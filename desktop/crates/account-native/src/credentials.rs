@@ -3728,6 +3728,12 @@ mod tests {
         assert_eq!(store.keys().len(), before, "{:?}", store.keys());
         assert!(WireCredentials::initial_lease_proof(&session, &grant_id(1)).is_none());
         assert!(CredentialHandoff::initial_lease_proof(&mut session, &GrantId::new("not a token"), Capability::Mcp, Secret::new("p")).is_err());
+        // The production handoff still refuses what it could not have stored, then discards.
+        for refused in ["x".repeat(MAX_STORED_SECRET_BYTES + 1), "line\nbreak".to_owned(), String::new()] {
+            assert!(CredentialHandoff::initial_lease_proof(&mut session, &grant_id(3), Capability::Mcp, Secret::new(refused)).is_err());
+        }
+        assert!(CredentialHandoff::initial_lease_proof(&mut session, &grant_id(3), Capability::Mcp, Secret::new("x".repeat(MAX_STORED_SECRET_BYTES))).is_ok());
+        assert_eq!(store.keys().len(), before);
         session.revoke_in_process();
         assert!(CredentialHandoff::initial_lease_proof(&mut session, &grant_id(2), Capability::Mcp, Secret::new("p")).is_err());
     }

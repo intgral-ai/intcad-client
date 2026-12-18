@@ -176,6 +176,11 @@ fn valid_domain(domain: &str) -> bool {
     !domain.is_empty() && domain.len() <= MAX_DOMAIN_BYTES && !has_control(domain) && !domain.bytes().any(|byte| byte.is_ascii_whitespace())
 }
 
+/// The value a reserved generation key holds until the renewal's answer replaces it.
+fn reserved_value(bytes: usize) -> String {
+    RESERVED.repeat(bytes)
+}
+
 fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.len() <= MAX_TOKEN_BYTES && !has_control(token)
 }
@@ -439,7 +444,7 @@ impl IdentityStore for CredentialIdentityStore {
         let result = [("access", MAX_TOKEN_BYTES), ("refresh", MAX_TOKEN_BYTES), ("meta", MAX_META_BYTES)].into_iter().try_for_each(|(suffix, bytes)| {
             let key = Self::generation_key(token_generation, suffix);
             let previous = self.store.get(&key).map_err(|_| IdentityStoreError::Unavailable)?;
-            self.store.set(&key, &RESERVED.repeat(bytes)).map_err(|_| IdentityStoreError::Unavailable)?;
+            self.store.set(&key, &reserved_value(bytes)).map_err(|_| IdentityStoreError::Unavailable)?;
             changed.push((key, previous));
             Ok(())
         });
@@ -554,7 +559,21 @@ impl IdentityStore for CredentialIdentityStore {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
-    use super::{IdentityMeta, StoredIdentity};
+    use super::{IdentityMeta, MAX_META_BYTES, MAX_TOKEN_BYTES, StoredIdentity, reserved_value, valid_token};
+
+    /// A reserved value must be storable by every platform store as plain text and must never
+    /// load as a credential, whichever key a reader finds it under.
+    #[test]
+    fn a_reserved_value_is_printable_single_line_ascii_and_neither_a_token_nor_meta() {
+        for bytes in [MAX_TOKEN_BYTES, MAX_META_BYTES] {
+            let value = reserved_value(bytes);
+            assert_eq!(value.len(), bytes, "the reservation is as large as the largest real value");
+            assert!(value.bytes().all(|byte| byte.is_ascii_graphic()), "printable ASCII with no space, line break or NUL");
+            assert!(!valid_token(&value), "a reserved value must not pass as a token");
+            assert!(serde_json::from_str::<IdentityMeta>(&value).is_err(), "a reserved value must not parse as meta");
+        }
+        assert!(valid_token("eyJhbGciOiJSUzI1NiJ9.payload.signature") && valid_token("opaque_refresh-token.01"), "real tokens are unaffected");
+    }
 
     fn record(email: Option<&str>) -> StoredIdentity {
         StoredIdentity {

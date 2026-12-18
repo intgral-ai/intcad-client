@@ -10368,7 +10368,44 @@ mod tests {
         assert!(poll_repaint_after(&view).is_none(), "nothing keeps polling");
         let mut port = account.port.lock().unwrap();
         assert!(port.take_lifecycle_event().is_none(), "a closed store is not a sign-out");
+        // Retry cannot help in this run, and the panel must keep saying so after it is pressed.
+        let retrying = port.refresh_status().unwrap();
+        assert!(retrying.sign_in_state.recovering(), "{retrying:?}");
+        wait_for_restart(&port);
+        let view = port.poll().expect("the retry's result is adopted");
+        assert_eq!(view.sign_in_state, SignInState::RecoveryFailed, "{view:?}");
+        assert!(view.storage_refused, "the restart guidance was dropped by Retry: {view:?}");
         port.sign_out().unwrap();
+        port.shutdown();
+    }
+
+    /// The stuck-machine case: the store refuses a write while the saved sign-in is being
+    /// checked at startup. That check ends in the same state and must give the same guidance.
+    #[test]
+    fn a_store_that_refuses_a_write_during_the_startup_check_shows_the_restart_guidance() {
+        let store = TestStore::default();
+        let runtime = restart_runtime(
+            activate_session(&store),
+            ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, status_body_for("acct_desktop_0001").to_string().into_bytes()))]),
+            &RecordingOpener::default(),
+        );
+        let startup = runtime.startup();
+        assert!(startup.restart.is_some(), "the saved sign-in is a candidate");
+        // The store is at capacity: the next tracked write is refused and closes the credentials.
+        let full = store.entries.lock().unwrap().len();
+        *store.max_entries.lock().unwrap() = Some(full);
+        let mut refused = runtime.credentials.clone();
+        assert!(CredentialHandoff::settlement_credential(&mut refused, &finished_operation(30), Secret::new("fixture_settlement")).is_err());
+        assert!(runtime.credentials.storage_failed());
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_until("the startup check to give up", || {
+            wait_for_restart(&port);
+            port.next_identity_poll = Instant::now();
+            let _ = port.poll();
+            port.view().sign_in_state == SignInState::RecoveryFailed
+        });
+        let view = port.view();
+        assert!(view.storage_refused, "the startup route to recovery-failed lost the restart guidance: {view:?}");
         port.shutdown();
     }
 
