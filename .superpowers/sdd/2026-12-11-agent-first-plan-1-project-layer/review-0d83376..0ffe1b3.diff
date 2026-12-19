@@ -1,0 +1,1585 @@
+# Review package: 0d83376..HEAD
+
+## Commits
+0ffe1b3 Gate contribution starts and retire the legacy writers
+120151b Test contribution gating and remove legacy writer coverage
+
+## Files changed
+ .../src/assistant_web/new_project_tests.rs         |   7 +-
+ .../assistant_web/work_items_contribution_tests.rs |  11 +-
+ .../crates/project/src/work_items/contribution.rs  |  67 ++++++----
+ desktop/crates/project/src/work_items/panel.rs     |  20 +--
+ desktop/crates/project/src/work_items/policy.rs    |  51 ++++++--
+ desktop/crates/project/src/work_items/store.rs     |  72 -----------
+ .../crates/project/tests/work_items_commands.rs    | 136 ++++++++++++++++-----
+ desktop/crates/project/tests/work_items_git.rs     |  28 ++---
+ desktop/crates/project/tests/work_items_goal.rs    |  16 +--
+ 9 files changed, 226 insertions(+), 182 deletions(-)
+
+## Diff
+diff --git a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+index f1886b8..9a8bc68 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+@@ -309,21 +309,21 @@ fn new_project_existing_repository_commits_exactly_the_pending_project_files() {
+     assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "2");
+     let head = git_text(&root, &["rev-parse", "HEAD"]);
+     assert_eq!(git_text(&root, &["rev-parse", "HEAD^"]), prior);
+     let changed: BTreeSet<String> = git_text(&root, &["diff-tree", "-r", "--name-only", &prior, &head])
+         .lines().map(str::to_string).collect();
+     assert_eq!(changed, preview, "one commit holds exactly the previewed project files");
+     assert_eq!(git_text(&root, &["status", "--porcelain"]), "");
+     assert_eq!(git_text(&root, &["rev-parse", "HEAD~1"]), prior, "the earlier history is the parent");
+ 
+     let store = WorkItems::open(&root).unwrap();
+-    store.create(CreateDraft { kind: "ticket".into(), title: "Works after attach".into(), ..Default::default() }).unwrap();
++    store.create_as(&intcad_project::work_items::Actor::human("test").unwrap(), CreateDraft { kind: "ticket".into(), title: "Works after attach".into(), ..Default::default() }).unwrap();
+ }
+ 
+ #[test]
+ fn new_project_dialog_create_action_dispatches_without_engine_commands() {
+     let mut host = Host::new();
+     let parent = host.root.join("dialog");
+     std::fs::create_dir_all(&parent).unwrap();
+     ui::new_project::open(&mut host.app);
+     {
+         let dialog = host.app.new_project.as_mut().expect("the window is open");
+@@ -515,21 +515,24 @@ fn new_project_identity_existing_baseline_child() {
+     assert!(!git(&root, &["config", "--local", "user.name"]).status.success(), "no partial identity is written");
+     assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head);
+ 
+     baseline.name = "Local Person".into();
+     let applied = baseline.confirm();
+     assert!(applied.is_ok(), "{applied:?}");
+     assert_eq!(git_text(&root, &["config", "--local", "user.name"]), "Local Person");
+     assert_eq!(git_text(&root, &["config", "--local", "user.email"]), "local@example.invalid");
+     assert_eq!(std::fs::read(&global).unwrap(), before, "the global configuration is untouched");
+     WorkItems::open(&root).unwrap()
+-        .create(CreateDraft { kind: "ticket".into(), title: "Definition after identity".into(), ..Default::default() })
++        .create_as(
++            &intcad_project::work_items::Actor::human("test").unwrap(),
++            CreateDraft { kind: "ticket".into(), title: "Definition after identity".into(), ..Default::default() },
++        )
+         .unwrap();
+ }
+ 
+ #[test]
+ fn new_project_missing_git_is_reported_by_error_kind() {
+     let empty = std::env::temp_dir().join(format!("intcad-no-git-{}", std::process::id()));
+     std::fs::create_dir_all(&empty).unwrap();
+     let output = std::process::Command::new(std::env::current_exe().unwrap())
+         .args(["--exact", "assistant_web::new_project_tests::new_project_missing_git_child", "--nocapture", "--test-threads=1"])
+         .env("INTCAD_MISSING_GIT_CHILD", "1")
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_contribution_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_contribution_tests.rs
+index f6621f9..f8307fe 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_contribution_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_contribution_tests.rs
+@@ -69,23 +69,26 @@ impl Contribution {
+         git.text(&["config", "gc.auto", "0"]).unwrap();
+         git.text(&["config", "maintenance.auto", "false"]).unwrap();
+         let path = root.join("Box.sc");
+         let mut session = Session::default();
+         session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
+         std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+         intcad_project::project::attach(&path).unwrap();
+         git.text(&["add", "-A"]).unwrap();
+         git.text(&["commit", "-qm", "checkout"]).unwrap();
+         let store = WorkItems::open(&root).unwrap();
+-        let created = store.create(CreateDraft {
+-            kind: "ticket".into(), title: "Deliver the bracket".into(), ..Default::default()
+-        }).unwrap();
++        let created = store.create_as(
++            &intcad_project::work_items::Actor::human("test").unwrap(),
++            CreateDraft {
++                kind: "ticket".into(), title: "Deliver the bracket".into(), ..Default::default()
++            },
++        ).unwrap();
+         let item = created.item.id;
+         let task_tip = created.commit;
+ 
+         session.path = Some(path.to_string_lossy().into_owned());
+         session.mark_saved();
+         let mut app = SolveApp::new(session, Default::default());
+         app.account = ui::account::State::with_port(Box::new(Account { signed_in }));
+         app.home.open = false;
+         app.preferences.right_rail = true;
+         app.preferences.part_tickets = true;
+@@ -254,21 +257,21 @@ fn contribution_plan_start_open_use_the_exact_page_payloads() {
+     assert_eq!(started["directory"], directory);
+     assert_eq!(started["design"], format!("{}/Box.sc", directory.trim_end_matches('/')));
+     let reference = started["reference"].as_str().unwrap().to_string();
+     let commit = started["startCommit"].as_str().unwrap().to_string();
+     host.worktrees.push(PathBuf::from(&directory));
+     assert_eq!(host.git.resolve(&reference).unwrap(), commit);
+     assert_eq!(host.git.parents(&commit).unwrap(), [host.task_tip.as_str()]);
+     assert_eq!(host.git.commit_tree(&commit).unwrap(), host.git.commit_tree(&host.task_tip).unwrap());
+     assert_eq!(
+         host.git.text(&["show", "-s", "--no-show-signature", "--format=%B", &commit]).unwrap(),
+-        "Work Items: start contribution\n\nIntCAD-Contribution-Label: Alice Smith"
++        "Work Items: start contribution\n\nIntCAD-Contribution-Label: Alice Smith\nWork-Items-Actor: alice"
+     );
+     let design = format!("{}/Box.sc", directory.trim_end_matches('/'));
+     let branch = host.git.text(&["-C", &directory, "branch", "--show-current"]).unwrap();
+     assert_eq!(branch, reference.strip_prefix("refs/heads/").unwrap());
+     assert_eq!(std::fs::read(&design).unwrap(), std::fs::read(host.root.join("Box.sc")).unwrap());
+ 
+     let result = host.send(json!({
+         "type": "ticket_work_items_contribution_open", "page": page, "context": context,
+         "item": host.item, "request": "start-1",
+     }));
+diff --git a/desktop/crates/project/src/work_items/contribution.rs b/desktop/crates/project/src/work_items/contribution.rs
+index 7888990..da9d9a1 100644
+--- a/desktop/crates/project/src/work_items/contribution.rs
++++ b/desktop/crates/project/src/work_items/contribution.rs
+@@ -5,23 +5,25 @@
+ //! travels in the start commit's trailer, and `git worktree add` gives them a normal project
+ //! checkout to open in a new window. Planning is read-only; only [`start_contribution`]
+ //! writes a ref and a worktree.
+ 
+ use std::fmt;
+ use std::path::{Path, PathBuf};
+ 
+ use serde::Serialize;
+ 
+ use super::action::{self, ActionError};
++use super::actor::Actor;
+ use super::format;
+ use super::git::{Git, GitError, RefUpdate};
+ use super::lock::{Lock, LockError};
++use super::policy::{self, Change};
+ use super::store::{StoreError, WorkItems};
+ 
+ /// Why a contribution could not be planned or started.
+ #[derive(Debug)]
+ pub enum ContributionError {
+     /// The project or item could not be read.
+     Store(StoreError),
+     /// Git was unavailable or refused the command.
+     Git(GitError),
+     /// The action boundary refused the start commit or ref.
+@@ -130,20 +132,22 @@ pub struct ContributionPlanRequest {
+ 
+ /// One start request, correlated by the native page.
+ #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+ pub struct ContributionStartRequest {
+     pub request: String,
+     pub context: String,
+     pub item: String,
+     pub label: String,
+     pub directory: PathBuf,
+     pub task_tip: String,
++    #[serde(skip)]
++    pub(super) actor: Actor,
+ }
+ 
+ /// Read-only plan work for a background worker.
+ pub struct ContributionPlanJob {
+     git: Git,
+     request: ContributionPlanRequest,
+ }
+ 
+ /// The plan result, returned to the native owner.
+ pub struct ContributionPlanCompletion {
+@@ -201,21 +205,21 @@ impl ContributionStartJob {
+                 return Err(stale(
+                     "the task branch moved since the copy was shown; refresh Tickets before starting a contribution",
+                 ));
+             }
+             let plan = plan_contribution(
+                 &self.git,
+                 &self.request.item,
+                 &self.request.label,
+                 Some(&self.request.directory),
+             )?;
+-            start_contribution(&self.git, &plan)
++            start_contribution(&self.git, &self.request.actor, &plan)
+         })();
+         ContributionStartCompletion { request: self.request, result }
+     }
+ }
+ 
+ /// Validate and propose a contribution. This reads Git and the filesystem only.
+ pub fn plan_contribution(
+     git: &Git,
+     item_id: &str,
+     label: &str,
+@@ -259,29 +263,31 @@ pub fn plan_contribution(
+         label,
+         directory,
+         reference,
+     })
+ }
+ 
+ /// Create the contribution branch and its worktree. The plan is re-validated under the writer
+ /// lock; the new ref is created only if absent and removed again if the worktree cannot be added.
+ pub fn start_contribution(
+     git: &Git,
++    actor: &Actor,
+     plan: &ContributionPlan,
+ ) -> Result<ContributionStarted, ContributionError> {
+-    start_contribution_with(git, plan, |git, directory, branch| {
++    start_contribution_with(git, actor, plan, |git, directory, branch| {
+         git.worktree_add_branch(directory, branch)
+     })
+ }
+ 
+ fn start_contribution_with(
+     git: &Git,
++    actor: &Actor,
+     plan: &ContributionPlan,
+     add_worktree: impl FnOnce(&Git, &Path, &str) -> Result<(), GitError>,
+ ) -> Result<ContributionStarted, ContributionError> {
+     format::safe_id(&plan.item).map_err(|error| refused(error.to_string()))?;
+     let label = clean_label(&plan.label)?;
+     let canonical_task = WorkItems::task_ref_for(&plan.item);
+     if plan.task_ref != canonical_task {
+         return Err(refused("the plan names a different Work Item task branch"));
+     }
+     let prefix = format!("refs/heads/work/{}/", plan.item);
+@@ -290,20 +296,22 @@ fn start_contribution_with(
+         || plan.reference[prefix.len()..].contains('/')
+     {
+         return Err(refused("the contribution branch name is not one Work Item contribution"));
+     }
+     git.text(&["check-ref-format", &plan.reference])?;
+     // A cheap first look, so an obviously bad folder is refused before taking the writer lock.
+     validate_directory(git, &plan.directory)?;
+     #[cfg(test)]
+     tests::before_lock_gate();
+     let _lock = Lock::acquire(git)?;
++    policy::authorize(actor, &Change::StartContribution { label: &label })
++        .map_err(|refusal| refused(refusal.to_string()))?;
+     // The folder is re-validated under the lock. Between the first look and this point another
+     // start may have created and registered its worktree here; that copy must be left alone.
+     let (directory, existed) = validate_directory(git, &plan.directory)?;
+     action::require_no_unfinished_action(git)?;
+     if git.is_partial_clone()? {
+         return Err(refused("starting a contribution requires a complete local repository"));
+     }
+     let configuration = git.unsafe_configuration()?;
+     if !configuration.is_empty() {
+         return Err(ContributionError::Action(ActionError::UnsafeConfiguration(configuration)));
+@@ -328,21 +336,22 @@ fn start_contribution_with(
+     }
+     let design = primary_design(git, &plan.task_tip)?;
+     if git.ref_target(&plan.reference)?.is_some() {
+         return Err(refused(format!(
+             "the contribution branch `{}` already exists; plan again",
+             plan.reference
+         )));
+     }
+     let tree = git.commit_tree(&plan.task_tip)?;
+     let message = format!(
+-        "Work Items: start contribution\n\nIntCAD-Contribution-Label: {label}\n"
++        "Work Items: start contribution\n\nIntCAD-Contribution-Label: {label}\n{}",
++        actor.trailers()
+     );
+     let commit = git.definition_commit(&tree, &plan.task_tip, &message)?;
+     if git.parents(&commit)? != [plan.task_tip.as_str()]
+         || git.commit_tree(&commit)? != tree
+     {
+         return Err(ContributionError::Action(ActionError::Verification(
+             "the start commit does not hold the task tip's tree and only parent".into(),
+         )));
+     }
+     // Expected-absent: `update-ref` refuses to overwrite any contribution branch.
+@@ -741,20 +750,24 @@ pub(super) fn registered_copy(
+     let metadata = std::fs::symlink_metadata(&design_path).ok()?;
+     if !metadata.is_file() || metadata.file_type().is_symlink() || super::git::metadata_is_reparse(&metadata) {
+         return None;
+     }
+     Some(ContributionCopy { directory: entry.path, design: design_path })
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    fn human() -> Actor {
++        Actor::human("alice").unwrap()
++    }
+     use crate::work_items::panel::Panel;
+     use crate::work_items::test_support::Temp;
+     use crate::work_items::integrate::Integration;
+     use crate::work_items::Item;
+     use serde_json::json;
+ 
+     /// A test-only gate between folder validation and the writer lock, so a stale validation
+     /// can be interleaved deterministically with a start that registers the same folder.
+     static GATE_CLOSED: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+     static GATE_OPENED: std::sync::Condvar = std::sync::Condvar::new();
+@@ -890,32 +903,32 @@ mod tests {
+         assert_eq!(plan.task_tip, fixture.task_tip);
+         assert_eq!(plan.label, "Alice Smith");
+         assert!(plan.reference.starts_with(&format!("refs/heads/work/{}/", fixture.item)));
+         let project_name = fixture.root.file_name().unwrap().to_string_lossy();
+         assert_eq!(
+             plan.directory,
+             fixture.root.parent().unwrap().join(format!("{project_name}-alice-smith"))
+         );
+         assert!(!plan.directory.exists());
+ 
+-        let started = start_contribution(&fixture.git, &plan).unwrap();
++        let started = start_contribution(&fixture.git, &human(), &plan).unwrap();
+         assert_eq!(started.reference, plan.reference);
+         assert_eq!(started.directory, plan.directory);
+         assert_eq!(started.design, plan.directory.join("Bracket.sc"));
+         assert_eq!(fixture.git.resolve(&plan.reference).unwrap(), started.start_commit);
+         assert_eq!(
+             fixture.git.commit_tree(&started.start_commit).unwrap(),
+             fixture.git.commit_tree(&fixture.task_tip).unwrap()
+         );
+         assert_eq!(fixture.git.parents(&started.start_commit).unwrap(), [fixture.task_tip.as_str()]);
+         let message = fixture.git.text(&["show", "-s", "--no-show-signature", "--format=%B", &started.start_commit]).unwrap();
+-        assert_eq!(message, "Work Items: start contribution\n\nIntCAD-Contribution-Label: Alice Smith");
++        assert_eq!(message, "Work Items: start contribution\n\nIntCAD-Contribution-Label: Alice Smith\nWork-Items-Actor: alice");
+         let author = fixture.git.text(&["show", "-s", "--no-show-signature", "--format=%an", &started.start_commit]).unwrap();
+         assert_eq!(author, "IntCAD Test");
+         let branch = fixture.git.text(&["-C", plan.directory.to_str().unwrap(), "branch", "--show-current"]).unwrap();
+         assert_eq!(branch, plan.reference.strip_prefix("refs/heads/").unwrap());
+         assert_eq!(std::fs::read(plan.directory.join("Bracket.sc")).unwrap(), b"");
+         assert!(plan.directory.join(".intcad/project.toml").is_file(), "the copy is a normal project checkout");
+ 
+         let mut panel = Panel::default();
+         panel.observe(Some(&plan.directory));
+         let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+@@ -980,67 +993,67 @@ mod tests {
+         assert_eq!(std::fs::read(nonempty.join("user.txt")).unwrap(), b"keep");
+ 
+         let inside = fixture.root.join("inside");
+         let error = plan_contribution(&fixture.git, &fixture.item, "Alice", Some(&inside)).unwrap_err();
+         assert!(error.to_string().contains("inside"), "{error}");
+ 
+         // The start re-validates the folder, even when it was empty at plan time.
+         let occupied = fixture.plan("Bob", None);
+         std::fs::create_dir_all(&occupied.directory).unwrap();
+         std::fs::write(occupied.directory.join("user.txt"), b"keep").unwrap();
+-        let error = start_contribution(&fixture.git, &occupied).unwrap_err();
++        let error = start_contribution(&fixture.git, &human(), &occupied).unwrap_err();
+         assert!(error.to_string().contains("not empty"), "{error}");
+         assert!(fixture.git.ref_target(&occupied.reference).unwrap().is_none());
+         assert_eq!(std::fs::read(occupied.directory.join("user.txt")).unwrap(), b"keep");
+         let _ = std::fs::remove_dir_all(&occupied.directory);
+ 
+         let contribution = fixture.plan("Alice", None);
+-        let started = start_contribution(&fixture.git, &contribution).unwrap();
++        let started = start_contribution(&fixture.git, &human(), &contribution).unwrap();
+         let nested = started.directory.join("nested");
+         let error = plan_contribution(&fixture.git, &fixture.item, "Bob", Some(&nested)).unwrap_err();
+         assert!(error.to_string().contains("worktree") || error.to_string().contains("inside"), "{error}");
+         fixture.cleanup(&contribution);
+         let _ = std::fs::remove_dir_all(nonempty);
+         std::fs::remove_dir_all(&fixture.root).unwrap();
+     }
+ 
+     #[test]
+     fn start_refuses_when_the_task_moved_since_the_plan() {
+         let fixture = Fixture::new();
+         let plan = fixture.plan("Alice", None);
+         let tree = fixture.git.commit_tree(&fixture.task_tip).unwrap();
+         let moved = fixture
+             .git
+             .commit_object(&tree, std::slice::from_ref(&fixture.task_tip), "moved task\n")
+             .unwrap();
+         fixture.git.text(&["update-ref", &fixture.reference, &moved, &fixture.task_tip]).unwrap();
+-        let error = start_contribution(&fixture.git, &plan).unwrap_err();
++        let error = start_contribution(&fixture.git, &human(), &plan).unwrap_err();
+         assert!(matches!(&error, ContributionError::Stale(_)), "{error}");
+         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none());
+         assert!(!plan.directory.exists());
+         std::fs::remove_dir_all(&fixture.root).unwrap();
+     }
+ 
+     #[test]
+     fn start_refuses_an_unfinished_action_or_another_writer() {
+         let fixture = Fixture::new();
+         let plan = fixture.plan("Alice", None);
+         let journal = fixture.git.private("journal").unwrap();
+         std::fs::create_dir_all(&journal).unwrap();
+         std::fs::write(journal.join("action.json"), b"{}").unwrap();
+-        let error = start_contribution(&fixture.git, &plan).unwrap_err();
++        let error = start_contribution(&fixture.git, &human(), &plan).unwrap_err();
+         assert!(error.to_string().contains("unfinished action"), "{error}");
+         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none());
+         std::fs::remove_file(journal.join("action.json")).unwrap();
+ 
+         let lock = Lock::acquire(&fixture.git).unwrap();
+-        let error = start_contribution(&fixture.git, &plan).unwrap_err();
++        let error = start_contribution(&fixture.git, &human(), &plan).unwrap_err();
+         assert!(error.to_string().contains("lock"), "{error}");
+         drop(lock);
+         std::fs::remove_dir_all(&fixture.root).unwrap();
+     }
+ 
+     #[test]
+     fn contribution_requires_a_configured_identity() {
+         let fixture = Fixture::new();
+         fixture.git.text(&["config", "--unset", "user.name"]).unwrap();
+         fixture.git.text(&["config", "--unset", "user.email"]).unwrap();
+@@ -1078,138 +1091,138 @@ mod tests {
+     #[test]
+     #[ignore = "launched by contribution_requires_a_configured_identity"]
+     fn contribution_identity_missing_child() {
+         let Some(root) = std::env::var_os("INTCAD_TEST_CONTRIBUTION_ROOT") else { return };
+         let root = PathBuf::from(root);
+         let item = std::env::var("INTCAD_TEST_CONTRIBUTION_ITEM").unwrap();
+         let label = std::env::var("INTCAD_TEST_CONTRIBUTION_LABEL").unwrap();
+         let outcome = PathBuf::from(std::env::var_os("INTCAD_TEST_CONTRIBUTION_OUTCOME").unwrap());
+         let git = Git::open(&root).unwrap();
+         let plan = plan_contribution(&git, &item, &label, None).unwrap();
+-        let value = match start_contribution(&git, &plan) {
++        let value = match start_contribution(&git, &human(), &plan) {
+             Ok(_) => json!({"status": "started"}),
+             Err(error) => json!({"status": "refused", "error": error.to_string()}),
+         };
+         std::fs::write(outcome, serde_json::to_vec(&value).unwrap()).unwrap();
+     }
+ 
+     #[test]
+     fn worktree_added_without_the_design_is_rolled_back() {
+         let fixture = Fixture::new();
+         let directory = fixture.root.parent().unwrap().join(format!("missing-design-{}", format::new_id()));
+         let plan = fixture.plan("Alice", Some(&directory));
+-        let error = start_contribution_with(&fixture.git, &plan, |_, directory, _| {
++        let error = start_contribution_with(&fixture.git, &human(), &plan, |_, directory, _| {
+             // The add "succeeds" but the checkout has no design file.
+             std::fs::create_dir_all(directory).map_err(|error| GitError::Repository(error.to_string()))
+         })
+         .unwrap_err();
+         assert!(error.to_string().contains("design") || error.to_string().contains("checkout"), "{error}");
+         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none(), "the ref was rolled back");
+         assert!(!directory.exists(), "the folder this call created was removed");
+         std::fs::remove_dir_all(&fixture.root).unwrap();
+     }
+ 
+     #[cfg(unix)]
+     #[test]
+     fn worktree_whose_root_became_a_symlink_is_rolled_back() {
+         use std::os::unix::fs::symlink;
+         let fixture = Fixture::new();
+         let directory = fixture.root.parent().unwrap().join(format!("symlink-root-{}", format::new_id()));
+         let target = fixture.root.parent().unwrap().join(format!("symlink-target-{}", format::new_id()));
+         std::fs::create_dir_all(&target).unwrap();
+         std::fs::write(target.join("Bracket.sc"), b"").unwrap();
+         let plan = fixture.plan("Alice", Some(&directory));
+-        let error = start_contribution_with(&fixture.git, &plan, |_, directory, _| {
++        let error = start_contribution_with(&fixture.git, &human(), &plan, |_, directory, _| {
+             symlink(&target, directory).map_err(|error| GitError::Repository(error.to_string()))
+         })
+         .unwrap_err();
+         assert!(error.to_string().contains("folder") || error.to_string().contains("checkout"), "{error}");
+         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none(), "the ref was rolled back");
+         assert!(std::fs::symlink_metadata(&directory).is_err(), "the symlink this call made was removed");
+         assert!(target.join("Bracket.sc").is_file(), "the link target is never touched");
+         let _ = std::fs::remove_dir_all(&target);
+         std::fs::remove_dir_all(&fixture.root).unwrap();
+     }
+ 
+     #[test]
+     fn a_failed_add_removes_the_directory_this_call_created() {
+         let fixture = Fixture::new();
+         let directory = fixture.root.parent().unwrap().join(format!("created-then-failed-{}", format::new_id()));
+         let plan = fixture.plan("Alice", Some(&directory));
+-        let error = start_contribution_with(&fixture.git, &plan, |_, directory, _| {
++        let error = start_contribution_with(&fixture.git, &human(), &plan, |_, directory, _| {
+             std::fs::create_dir_all(directory).unwrap();
+             Err(GitError::Repository("synthetic worktree failure".into()))
+         })
+         .unwrap_err();
+         assert!(error.to_string().contains("synthetic worktree failure"), "{error}");
+         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none());
+         assert!(!directory.exists(), "a directory this call created is removed after the failure");
+         std::fs::remove_dir_all(&fixture.root).unwrap();
+     }
+ 
+     #[test]
+     fn a_second_start_planned_for_the_same_folder_is_refused_after_the_first_registers_it() {
+         let fixture = Fixture::new();
+         let first = fixture.plan("Alice", None);
+         // Both plans are made while the folder is still absent or empty.
+         let second = fixture.plan("Bob", Some(&first.directory));
+-        let started = start_contribution(&fixture.git, &first).unwrap();
++        let started = start_contribution(&fixture.git, &human(), &first).unwrap();
+         std::fs::write(started.directory.join("uncommitted.txt"), b"keep me\n").unwrap();
+-        let error = start_contribution(&fixture.git, &second).unwrap_err();
++        let error = start_contribution(&fixture.git, &human(), &second).unwrap_err();
+         assert!(error.to_string().contains("empty") || error.to_string().contains("worktree"), "{error}");
+         assert!(started.directory.join("uncommitted.txt").is_file(), "the first copy and its edit survive");
+         assert!(fixture.git.ref_target(&second.reference).unwrap().is_none(), "the refused start leaves no ref");
+         fixture.cleanup(&first);
+         std::fs::remove_dir_all(&fixture.root).unwrap();
+     }
+ 
+     #[test]
+     fn rollback_never_removes_another_starts_registered_worktree() {
+         let fixture = Fixture::new();
+         let first = fixture.plan("Alice", None);
+-        let started = start_contribution(&fixture.git, &first).unwrap();
++        let started = start_contribution(&fixture.git, &human(), &first).unwrap();
+         std::fs::write(started.directory.join("uncommitted.txt"), b"keep me\n").unwrap();
+         // A losing start rolls back a different branch at the same path. It must not touch a
+         // registered worktree that belongs to another branch, even though the folder exists.
+         let other = format!("refs/heads/work/{}/{}", fixture.item, format::new_id());
+         let cleanup = rollback_contribution(&fixture.git, &other, &started.start_commit, &started.directory, false);
+         assert!(!cleanup.is_empty(), "a rollback that leaves another worktree says so");
+         assert!(started.directory.join("uncommitted.txt").is_file(), "the first copy and its edit survive");
+         assert!(started.directory.join("Bracket.sc").is_file());
+         let listed = fixture.git.text(&["worktree", "list", "--porcelain"]).unwrap();
+         assert!(listed.lines().any(|line| line == format!("branch {}", first.reference)), "{listed}");
+         assert_eq!(fixture.git.ref_target(&first.reference).unwrap().as_deref(), Some(started.start_commit.as_str()));
+         fixture.cleanup(&first);
+         std::fs::remove_dir_all(&fixture.root).unwrap();
+     }
+ 
+     #[test]
+     fn rollback_removes_only_the_registered_worktree_this_start_created() {
+         let fixture = Fixture::new();
+         let plan = fixture.plan("Alice", None);
+-        let started = start_contribution(&fixture.git, &plan).unwrap();
++        let started = start_contribution(&fixture.git, &human(), &plan).unwrap();
+         let cleanup = rollback_contribution(&fixture.git, &started.reference, &started.start_commit, &started.directory, false);
+         assert!(cleanup.is_empty(), "{cleanup}");
+         assert!(fixture.git.ref_target(&started.reference).unwrap().is_none());
+         assert!(!started.directory.exists());
+         assert!(!fixture.git.text(&["worktree", "list", "--porcelain"]).unwrap().contains(&started.directory.display().to_string()),
+             "the start's own registration is gone");
+         std::fs::remove_dir_all(&fixture.root).unwrap();
+     }
+ 
+     #[test]
+     fn rollback_restores_a_preexisting_empty_folder() {
+         let fixture = Fixture::new();
+         let directory = fixture.root.parent().unwrap().join(format!("preexisting-{}", format::new_id()));
+         std::fs::create_dir(&directory).unwrap();
+         let plan = fixture.plan("Alice", Some(&directory));
+-        let started = start_contribution(&fixture.git, &plan).unwrap();
++        let started = start_contribution(&fixture.git, &human(), &plan).unwrap();
+         assert_eq!(std::fs::canonicalize(&started.directory).unwrap(), std::fs::canonicalize(&directory).unwrap());
+         let cleanup = rollback_contribution(&fixture.git, &started.reference, &started.start_commit, &started.directory, true);
+         assert!(cleanup.is_empty(), "{cleanup}");
+         assert!(fixture.git.ref_target(&started.reference).unwrap().is_none());
+         assert!(!fixture.git.text(&["worktree", "list", "--porcelain"]).unwrap().contains(&directory.display().to_string()),
+             "the start's own registration is gone");
+         assert!(directory.is_dir(), "the folder that existed before the start is restored");
+         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0, "it is restored empty");
+         std::fs::remove_dir_all(&fixture.root).unwrap();
+         let _ = std::fs::remove_dir(&directory);
+@@ -1218,34 +1231,34 @@ mod tests {
+     #[test]
+     fn a_racing_second_start_leaves_the_first_copy_intact() {
+         let fixture = Fixture::new();
+         let first = fixture.plan("Alice", None);
+         let second = fixture.plan("Bob", Some(&first.directory));
+         assert_ne!(first.reference, second.reference);
+         let (reached_send, reached) = std::sync::mpsc::channel::<()>();
+         let (proceed_send, proceed) = std::sync::mpsc::channel::<()>();
+         let (git, plan) = (fixture.git.clone(), first.clone());
+         let winner = std::thread::spawn(move || {
+-            start_contribution_with(&git, &plan, move |git, directory, branch| {
++            start_contribution_with(&git, &human(), &plan, move |git, directory, branch| {
+                 reached_send.send(()).expect("the test waits for the first start");
+                 proceed.recv().expect("the test releases the first start");
+                 git.worktree_add_branch(directory, branch)
+             })
+         });
+         reached.recv_timeout(std::time::Duration::from_secs(10)).expect("the first start reaches worktree add");
+         // The first start holds the writer lock and validated the empty folder. This start also
+         // validates the empty folder, then holds at the gate until the first start finishes; its
+         // validation is stale by the time it takes the lock.
+         close_gate();
+         let _gate = OpenGateOnDrop;
+         let (git, plan) = (fixture.git.clone(), second.clone());
+-        let loser = std::thread::spawn(move || start_contribution(&git, &plan));
++        let loser = std::thread::spawn(move || start_contribution(&git, &human(), &plan));
+         std::thread::sleep(std::time::Duration::from_millis(100));
+         proceed_send.send(()).expect("the first start is released");
+         let started = winner.join().unwrap().expect("the first start succeeds");
+         open_gate();
+         let error = loser.join().unwrap().expect_err("the second start is refused");
+         assert!(error.to_string().contains("empty") || error.to_string().contains("worktree"), "{error}");
+         assert!(started.directory.join("Bracket.sc").is_file(), "the first copy survives the second start");
+         let listed = fixture.git.text(&["worktree", "list", "--porcelain"]).unwrap();
+         assert!(listed.lines().any(|line| line == format!("branch {}", first.reference)), "the first copy is still registered: {listed}");
+         assert!(fixture.git.ref_target(&second.reference).unwrap().is_none(), "the refused start leaves no ref");
+@@ -1291,36 +1304,36 @@ mod tests {
+         assert!(!path_within(Path::new(r"C:\Repository"), Path::new(r"C:\Repo")));
+     }
+ 
+     #[test]
+     fn worktree_failure_leaves_no_ref_and_no_user_file() {
+         let fixture = Fixture::new();
+         let user = Temp::new("contribution-user");
+         let directory = user.keep();
+         std::fs::write(fixture.root.join("keep.txt"), b"user data\n").unwrap();
+         let plan = fixture.plan("Alice", Some(&directory));
+-        let error = start_contribution_with(&fixture.git, &plan, |_, _, _| {
++        let error = start_contribution_with(&fixture.git, &human(), &plan, |_, _, _| {
+             Err(GitError::Repository("synthetic worktree failure".into()))
+         })
+         .unwrap_err();
+         assert!(error.to_string().contains("synthetic worktree failure"), "{error}");
+         assert!(fixture.git.ref_target(&plan.reference).unwrap().is_none(), "the just-created ref was removed");
+         assert!(directory.is_dir(), "a directory this call did not create is kept");
+         assert_eq!(std::fs::read(fixture.root.join("keep.txt")).unwrap(), b"user data\n");
+         let _ = std::fs::remove_dir_all(&directory);
+     }
+ 
+     #[test]
+     fn a_contribution_with_no_further_change_integrates_to_no_file_change() {
+         let fixture = Fixture::new();
+         let plan = fixture.plan("Alice", None);
+-        let started = start_contribution(&fixture.git, &plan).unwrap();
++        let started = start_contribution(&fixture.git, &human(), &plan).unwrap();
+         let mut integration = Integration::start(&fixture.root, &started.reference, &fixture.reference).unwrap();
+         assert!(integration.conflicts().unwrap().is_empty());
+         let candidate = integration.finish(&crate::work_items::Actor::human("Alice").unwrap(), "integrate the contribution\n").unwrap();
+         let delta = fixture.git.output(&[
+             "diff-tree", "-r", "--no-renames", "--name-only", &fixture.task_tip, &candidate.commit,
+         ]).unwrap();
+         assert!(delta.status.success());
+         assert!(delta.stdout.is_empty(), "no file changes: {}", String::from_utf8_lossy(&delta.stdout));
+         assert_eq!(candidate.parents, [fixture.task_tip.clone(), started.start_commit.clone()]);
+         fixture.cleanup(&plan);
+@@ -1343,21 +1356,21 @@ mod tests {
+             std::fs::create_dir_all(&read_only).unwrap();
+             std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o555)).unwrap();
+             let error = plan_contribution(&fixture.git, &fixture.item, "Alice", Some(&read_only.join("copy"))).unwrap_err();
+             std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o755)).unwrap();
+             assert!(error.to_string().contains("not writable"), "{error}");
+             let _ = std::fs::remove_dir_all(&read_only);
+         }
+         // The plan's label is exactly what T4's trailer parser reads back.
+         let plan = fixture.plan("  Alice  ", None);
+         assert_eq!(plan.label, "Alice");
+-        let started = start_contribution(&fixture.git, &plan).unwrap();
++        let started = start_contribution(&fixture.git, &human(), &plan).unwrap();
+         let label = super::super::panel_compare::contribution_label(
+             &fixture.git, &started.reference, &fixture.reference,
+         );
+         assert_eq!(label.as_deref(), Some("Alice"));
+         fixture.cleanup(&plan);
+         std::fs::remove_dir_all(&fixture.root).unwrap();
+     }
+ 
+     #[test]
+     fn a_label_with_no_ascii_slug_uses_the_short_uuid_folder() {
+@@ -1400,21 +1413,21 @@ mod tests {
+         let error = plan_contribution(&fixture.git, &fixture.item, "Alice", None).unwrap_err();
+         assert!(error.to_string().contains("design"), "{error}");
+     }
+ 
+     #[test]
+     fn every_accepted_label_reads_back_identically() {
+         let fixture = Fixture::new();
+         let edge = "x".repeat(64);
+         for label in ["A", "Alice Smith", "设计者", "أليس", "🚀 rocket", "x-y_z.1", edge.as_str()] {
+             let plan = fixture.plan(label, None);
+-            let started = start_contribution(&fixture.git, &plan).unwrap();
++            let started = start_contribution(&fixture.git, &human(), &plan).unwrap();
+             assert_eq!(
+                 super::super::panel_compare::contribution_label(
+                     &fixture.git, &started.reference, &fixture.reference,
+                 ).as_deref(),
+                 Some(plan.label.as_str()),
+                 "label {label:?} round-trips"
+             );
+             fixture.cleanup(&plan);
+         }
+         std::fs::remove_dir_all(&fixture.root).unwrap();
+@@ -1464,31 +1477,31 @@ mod tests {
+         let tree_mismatch = commit(&changed, &fixture.task_tip, subject);
+         assert_eq!(label(&branch(&format::new_id(), &tree_mismatch)), None, "a start commit must hold its parent's tree");
+         let duplicate = commit(&task_tree, &fixture.task_tip, "Work Items: start contribution\n\nIntCAD-Contribution-Label: Alice\nIntCAD-Contribution-Label: Bob\n");
+         assert_eq!(label(&branch(&format::new_id(), &duplicate)), None, "exactly one trailer is required");
+         let based_on_main = commit(&main_tree, &main, subject);
+         assert_eq!(label(&branch(&format::new_id(), &based_on_main)), None, "a branch based on main is not a contribution start");
+         let two_parents = fixture.git.commit_object(&task_tree, &[fixture.task_tip.clone(), main.clone()], subject).unwrap();
+         assert_eq!(label(&branch(&format::new_id(), &two_parents)), None, "a start commit has exactly one parent");
+ 
+         let plan = fixture.plan("Alice", None);
+-        let started = start_contribution(&fixture.git, &plan).unwrap();
++        let started = start_contribution(&fixture.git, &human(), &plan).unwrap();
+         assert_eq!(label(&started.reference).as_deref(), Some("Alice"));
+         fixture.cleanup(&plan);
+         std::fs::remove_dir_all(&fixture.root).unwrap();
+     }
+ 
+     #[test]
+     fn label_survives_a_task_that_now_contains_the_start() {
+         let fixture = Fixture::new();
+         let plan = fixture.plan("Alice", None);
+-        let started = start_contribution(&fixture.git, &plan).unwrap();
++        let started = start_contribution(&fixture.git, &human(), &plan).unwrap();
+         let tree = fixture.git.commit_tree(&fixture.task_tip).unwrap();
+         let published = fixture.git.commit_object(
+             &tree,
+             &[fixture.task_tip.clone(), started.start_commit.clone()],
+             "Work Items: publish contribution\n",
+         ).unwrap();
+         fixture.git.text(&["update-ref", &fixture.reference, &published, &fixture.task_tip]).unwrap();
+         assert_eq!(
+             super::super::panel_compare::contribution_label(
+                 &fixture.git, &started.reference, &fixture.reference,
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index 88d8dd7..11ffd96 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -843,25 +843,21 @@ impl Panel {
+         if review.view.tip != tip || review.view.tree != tree {
+             return Err(GoalPublication::Stale);
+         }
+         let actor = match goal_actor(host) {
+             Ok(actor) if actor.label() == review.view.actor => actor,
+             _ => return Err(refused("the signed-in account changed; start a new goal review")),
+         };
+         if !review.view.can_confirm {
+             return Err(refused("the reviewed goal does not have a supported passing check"));
+         }
+-        let gate = super::policy::GateSummary {
+-            satisfied: review.view.can_confirm,
+-            confirmed_requirements: usize::from(review.view.check.is_some()),
+-        };
+-        super::policy::authorize(&actor, &super::policy::Change::CloseGoal { gate: &gate })
++        super::policy::authorize(&actor, &super::policy::Change::NativeGoalClosure)
+             .map_err(|refusal| refused(refusal.to_string()))?;
+         let store = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?;
+         let request = panel_goal::Request {
+             id: review.view.id.clone(), context: context.into(), item: item.into(),
+             tip: tip.into(), actor: actor.label(),
+             trailers: actor.trailers(),
+         };
+         let job = GoalConfirmJob::new(store.git(), request.clone(), review);
+         self.pending_goal_confirmation = Some(request);
+         Ok(job)
+@@ -931,24 +927,20 @@ impl Panel {
+     pub fn begin_contribution_plan(
+         &mut self,
+         host: &Host,
+         context: &str,
+         item: &str,
+         label: &str,
+         directory: Option<&str>,
+         request: &str,
+     ) -> Result<ContributionPlanJob, String> {
+         contribution_actor(host)?;
+-        let actor = crate::work_items::actor::actor(host)
+-            .map_err(|_| "sign in to start a contribution".to_string())?;
+-        super::policy::authorize(&actor, &super::policy::Change::StartContribution)
+-            .map_err(|refusal| refusal.to_string())?;
+         contribution_request_id(request)?;
+         format::safe_id(item).map_err(|error| error.to_string())?;
+         let detail = self.contribution_detail(context, item)?;
+         let reference = WorkItems::task_ref_for(item);
+         if !detail.locations.iter().any(|location| {
+             location.reference == reference && location.error.is_none()
+         }) {
+             return Err("choose an item with a readable local task branch".into());
+         }
+         if self.pending_contribution_plan.is_some() || self.pending_contribution_start.is_some() {
+@@ -997,46 +989,54 @@ impl Panel {
+         &mut self,
+         host: &Host,
+         context: &str,
+         item: &str,
+         label: &str,
+         directory: &str,
+         task_tip: &str,
+         request: &str,
+     ) -> Result<ContributionStartJob, String> {
+         contribution_actor(host)?;
++        let actor = crate::work_items::actor::actor(host)
++            .map_err(|_| "sign in to start a contribution".to_string())?;
+         contribution_request_id(request)?;
+         format::safe_id(item).map_err(|error| error.to_string())?;
+         let detail = self.contribution_detail(context, item)?;
+         let reference = WorkItems::task_ref_for(item);
+         if !detail.locations.iter().any(|location| {
+             location.reference == reference
+                 && location.tip == task_tip
+                 && location.error.is_none()
+         }) {
+             return Err("the Work Item task branch changed; refresh Tickets before starting a contribution".into());
+         }
+         if directory.is_empty() {
+             return Err("choose a folder for the contribution".into());
+         }
+         if self.pending_contribution_plan.is_some() || self.pending_contribution_start.is_some() {
+             return Err("a contribution is already being planned or started".into());
+         }
+         let label = contribution_default_label(host, label)?;
++        super::policy::authorize(
++            &actor,
++            &super::policy::Change::StartContribution { label: &label },
++        )
++        .map_err(|refusal| refusal.to_string())?;
+         let git = self.store.as_ref().ok_or("the local project is unavailable")?.git().clone();
+         let request = ContributionStartRequest {
+             request: request.into(),
+             context: context.into(),
+             item: item.into(),
+             label,
+             directory: directory.into(),
+             task_tip: task_tip.into(),
++            actor,
+         };
+         self.pending_contribution_start = Some(request.clone());
+         Ok(ContributionStartJob::new(git, request))
+     }
+ 
+     /// Observe the live checkout and account before accepting a start receipt.
+     pub fn complete_contribution_start(
+         &mut self,
+         completion: contribution::ContributionStartCompletion,
+     ) -> ContributionStartOutcome {
+@@ -1355,21 +1355,21 @@ impl Panel {
+             .prepare(&root, &actor).map_err(ComparisonFailure::from_integration)
+     }
+ 
+     /// Explicit approval from the signed-in native Tickets surface.
+     pub fn confirm_delivery(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<(), String> {
+         self.confirm_delivery_failure(host, context, id, target_tip, tree).map_err(|failure| failure.error)
+     }
+ 
+     pub fn confirm_delivery_failure(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<(), ComparisonFailure> {
+         let actor = comparison_actor(host).map_err(ComparisonFailure::message)?;
+-        super::policy::authorize(&actor, &super::policy::Change::LegacyDeliver)
++        super::policy::authorize(&actor, &super::policy::Change::NativeDeliveryConfirm)
+             .map_err(|refusal| ComparisonFailure::message(refusal.to_string()))?;
+         let root = self.root.clone().ok_or_else(|| ComparisonFailure::message("the project closed"))?;
+         self.active_comparison(context, id).map_err(ComparisonFailure::from_string)?
+             .confirm_delivery(&root, target_tip, tree, &actor)
+     }
+ 
+     /// Explicit native Tickets action: advance only the unchecked-out local task.
+     pub fn publish_comparison(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<(), String> {
+         self.publish_comparison_failure(host, context, id, shown_commit).map_err(|failure| failure.error)
+     }
+diff --git a/desktop/crates/project/src/work_items/policy.rs b/desktop/crates/project/src/work_items/policy.rs
+index 34e2cc8..7da7cd2 100644
+--- a/desktop/crates/project/src/work_items/policy.rs
++++ b/desktop/crates/project/src/work_items/policy.rs
+@@ -33,20 +33,23 @@ const DECISION_RESOLVED: &str = "this decision is resolved; open a new one";
+ /// The refusal for an agent adding a choice to a decision.
+ const CHOOSE_DECISION: &str = "only a person chooses in a decision";
+ /// The refusal for an agent closing or delivering without enough evidence.
+ const GATE_UNSATISFIED: &str = "the evidence gate is not satisfied; open a decision";
+ /// The refusal for an agent using the legacy delivery path instead of `deliver_goal`.
+ const AGENT_DELIVERS_THROUGH_GOAL: &str =
+     "an agent delivers a goal through deliver_goal";
+ /// The refusal for an agent committing anything under `.intcad/`.
+ const AGENT_PROJECT_FILES: &str =
+     "project settings and Work Items records change only through the app";
++/// The refusal for an agent starting a contribution under someone else's name.
++const AGENT_CONTRIBUTION_LABEL: &str =
++    "an agent starts a contribution under its own name";
+ /// The refusal for changing what kind of Work Item a branch holds.
+ pub(crate) const KIND_CHANGE: &str = "a Work Item's kind cannot change";
+ 
+ /// One Work Item change whose write the policy must allow or refuse.
+ #[derive(Clone, Copy, Debug)]
+ pub enum Change<'a> {
+     /// Create an item of `kind` from its definition bytes.
+     Create { kind: &'a str, after: &'a [u8] },
+     /// Replace an item's definition, given the bytes before and after the edit.
+     Edit { before: &'a [u8], after: &'a [u8] },
+@@ -63,28 +66,32 @@ pub enum Change<'a> {
+     /// Undo a delivery.
+     UndoDelivery,
+     /// Import the legacy ticket store.
+     Migrate,
+     /// Push named branches to a remote.
+     Publish,
+     /// Deliver through the legacy confirmation tuple instead of `deliver_goal`.
+     LegacyDeliver,
+     /// Record a caller's project commit with these paths.
+     Commit { paths: &'a [String] },
+-    /// Start a contribution copy.
+-    StartContribution,
++    /// Start a contribution copy under this label.
++    StartContribution { label: &'a str },
+     /// Integrate a contribution into a candidate.
+     Integrate,
+     /// Publish a frozen contribution onto its task.
+     PublishTask,
+     /// Comment on an item.
+     Comment,
++    /// Close a legacy goal through the native panel path.
++    NativeGoalClosure,
++    /// Confirm a legacy delivery through the native panel path.
++    NativeDeliveryConfirm,
+     /// Restore a file from the recovery area.
+     RestoreFile,
+     /// Resolve an interrupted recovery.
+     ResolveRecovery,
+ }
+ 
+ /// What the evidence gate found, in the terms the policy needs.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct GateSummary {
+     /// Whether every requirement passed or was waived for the exact candidate.
+@@ -126,30 +133,39 @@ pub fn authorize(actor: &Actor, change: &Change<'_>) -> Result<(), Refusal> {
+         }
+         Change::Migrate | Change::Publish => require_person(actor),
+         Change::LegacyDeliver => {
+             if actor.is_agent() {
+                 Err(refusal(AGENT_DELIVERS_THROUGH_GOAL))
+             } else {
+                 Ok(())
+             }
+         }
+         Change::Commit { paths } => authorize_commit(actor, paths),
+-        Change::StartContribution | Change::Integrate | Change::PublishTask | Change::Comment => {
+-            Ok(())
+-        }
+-        Change::UndoDelivery | Change::RestoreFile | Change::ResolveRecovery => {
+-            require_person(actor)
+-        }
++        Change::StartContribution { label } => authorize_start_contribution(actor, label),
++        Change::Integrate | Change::PublishTask | Change::Comment => Ok(()),
++        Change::UndoDelivery
++        | Change::RestoreFile
++        | Change::ResolveRecovery
++        | Change::NativeGoalClosure
++        | Change::NativeDeliveryConfirm => require_person(actor),
+         Change::CloseGoal { gate } | Change::Deliver { gate } => authorize_gate(actor, gate),
+     }
+ }
+ 
++/// An agent starts a contribution under its own name; a person may choose any label.
++fn authorize_start_contribution(actor: &Actor, label: &str) -> Result<(), Refusal> {
++    if actor.is_agent() && actor.agent.as_deref() != Some(label) {
++        return Err(refusal(AGENT_CONTRIBUTION_LABEL));
++    }
++    Ok(())
++}
++
+ /// An agent may record project files outside `.intcad/`; project settings and Work Items records
+ /// change only through the app. A person keeps the behavior it had before this rule.
+ fn authorize_commit(actor: &Actor, paths: &[String]) -> Result<(), Refusal> {
+     if actor.is_agent()
+         && paths.iter().any(|path| {
+             let path = path.to_ascii_lowercase();
+             path == ".intcad" || path.starts_with(".intcad/")
+         })
+     {
+         return Err(refusal(AGENT_PROJECT_FILES));
+@@ -872,24 +888,39 @@ mod tests {
+                 refused(authorize(&agent(), &Change::Commit { paths })),
+                 text
+             );
+             allowed(authorize(&human(), &Change::Commit { paths }));
+         }
+         allowed(authorize(&agent(), &Change::Commit { paths: &model }));
+         allowed(authorize(&human(), &Change::Commit { paths: &model }));
+     }
+ 
+     #[test]
+-    fn the_native_shared_routes_allow_both_actors() {
++    fn an_agent_starts_a_contribution_under_its_own_name() {
++        let text = "an agent starts a contribution under its own name";
++        assert_eq!(
++            refused(authorize(
++                &agent(),
++                &Change::StartContribution { label: "alice" }
++            )),
++            text
++        );
++        allowed(authorize(
++            &agent(),
++            &Change::StartContribution { label: "claude" },
++        ));
++        allowed(authorize(
++            &human(),
++            &Change::StartContribution { label: "any label" },
++        ));
+         for actor in [human(), agent()] {
+             for change in [
+-                Change::StartContribution,
+                 Change::Integrate,
+                 Change::PublishTask,
+                 Change::Comment,
+             ] {
+                 allowed(authorize(&actor, &change));
+             }
+         }
+     }
+ 
+     #[test]
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index eafe261..b6be38f 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -596,45 +596,20 @@ impl WorkItems {
+         }
+         Ok(Self { git })
+     }
+ 
+     /// Check ref names only; this does not need objects in a partial clone.
+     pub(super) fn has_task_refs(&self) -> Result<bool, StoreError> {
+         Ok(self.git.refs(&["refs/heads/task", "refs/remotes"])?.iter()
+             .any(|(name, _)| task_ref_parts(name).is_some_and(|(_, id)| !id.is_empty())))
+     }
+ 
+-    /// Create one definition and its task branch in a single commit. The ref must not exist.
+-    pub fn create(&self, draft: CreateDraft) -> Result<Created, StoreError> {
+-        let (item, bytes, ref_name) = self.prepare_create(draft)?;
+-        let message = format!(
+-            "Work Items: create {} {}: {}\n",
+-            item.kind,
+-            item.key.as_deref().unwrap_or(&item.id),
+-            item.title
+-        );
+-        let result = action::commit_on_ref(
+-            &self.git,
+-            &ref_name,
+-            Some("HEAD"),
+-            &[(Item::path(&item.id), Some(bytes))],
+-            &message,
+-            true,
+-        )?;
+-        Ok(Created {
+-            item,
+-            branch: ref_name,
+-            commit: result.commit,
+-            tree: result.tree,
+-        })
+-    }
+-
+     /// Create one definition for an actor: authorize it, base it on the right branch, then
+     /// record it with the actor's trailers. The caller cannot choose the base.
+     pub fn create_as(&self, actor: &Actor, draft: CreateDraft) -> Result<Created, StoreError> {
+         self.create_as_subject(actor, draft, None)
+     }
+ 
+     /// The one creation path, with an optional exact commit subject. [`Self::create_as`] uses the
+     /// generic `Work Items: create ...` subject; an operation whose subject the format fixes uses
+     /// its own. The base is always chosen here, never by the caller.
+     fn create_as_subject(
+@@ -1168,67 +1143,20 @@ impl WorkItems {
+             false,
+         )?;
+         Ok(Commit {
+             ref_name,
+             commit: result.commit,
+             tree: result.tree,
+             recorded: result.recorded,
+         })
+     }
+ 
+-    /// Replace one definition on its task branch, refusing when the caller's seen tip is stale.
+-    pub fn edit(
+-        &self,
+-        item: &Item,
+-        seen: Option<&str>,
+-        why: Option<&str>,
+-    ) -> Result<Commit, StoreError> {
+-        item.validate()?;
+-        let ref_name = task_ref(&item.id);
+-        let Some(tip) = self.git.ref_target(&ref_name)? else {
+-            return Err(StoreError::Missing(item.id.clone()));
+-        };
+-        if let Some(seen) = seen
+-            && seen != tip
+-        {
+-            return Err(StoreError::Conflict {
+-                ref_name,
+-                expected: seen.into(),
+-                found: tip,
+-            });
+-        }
+-        let bytes = format::item_bytes(item)?;
+-        let message = match why {
+-            Some(why) if !why.trim().is_empty() => format!(
+-                "Work Items: edit {}: {}\n\n{}",
+-                item.id,
+-                item.title,
+-                why.trim()
+-            ),
+-            _ => format!("Work Items: edit {}: {}\n", item.id, item.title),
+-        };
+-        let result = action::commit_on_ref(
+-            &self.git,
+-            &ref_name,
+-            None,
+-            &[(Item::path(&item.id), Some(bytes))],
+-            &message,
+-            false,
+-        )?;
+-        Ok(Commit {
+-            ref_name,
+-            commit: result.commit,
+-            tree: result.tree,
+-            recorded: result.recorded,
+-        })
+-    }
+-
+     /// Replace one definition for an actor. The bytes before the edit come from the task tip,
+     /// never from the caller; a definition for another item or another kind is refused before
+     /// the policy sees it.
+     ///
+     /// When a person edits a requirement that is Confirmed after the edit, the exact committed
+     /// definition is carried to every linked local goal in this same call. A goal that cannot be
+     /// updated is reported in [`Edited::skipped`]; once the edit commit exists this is still
+     /// `Ok`, exactly as [`Self::confirm_requirement`] reports a partial carry.
+     pub fn edit_as(
+         &self,
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index f94fc20..3a6f302 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -3560,24 +3560,21 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
+         ["Bracket.sc", "Secondary.json"]);
+     assert!(frozen["comparison"]["candidate"]["files"].as_array().unwrap().iter()
+         .any(|file| file["path"] == format!(".intcad/work-items/{item}/item.json")));
+     let geometry = panel.comparison_geometry(&context, cmp, "Bracket.sc", 4).unwrap();
+     assert_eq!(geometry.revision, frozen["comparison"]["candidate"]["commit"]);
+     assert_eq!(geometry.object, git.resolve(&format!("{c}:Bracket.sc")).unwrap());
+     assert!(!geometry.scene.meshes.is_empty());
+     assert_eq!(git.resolve(target).unwrap(), old);
+     let agent = Host { agent: Some("claude".into()), ..host.clone() };
+     let error = panel.confirm_delivery(&agent, &context, cmp, &old, c).unwrap_err();
+-    assert!(
+-        error.contains("an agent delivers a goal through deliver_goal"),
+-        "{error}"
+-    );
++    assert!(error.contains("only a person can do this"), "{error}");
+     let other = Host { enabled: true, account: Some(intcad_project::project::tickets::Person {
+         account: "another-account".into(), name: "Pat".into(),
+     }), ..Default::default() };
+     assert!(panel.publish_comparison(&host, &context, cmp, frozen["comparison"]["candidate"]["commit"].as_str().unwrap()).is_err());
+     assert!(panel.confirm_delivery(&other, &context, cmp, &old, c).is_err());
+     assert!(panel.confirm_delivery(&host, "former-checkout", cmp, &old, c).is_err());
+     assert!(panel.confirm_delivery(&host, &context, cmp, &old, &source).is_err());
+     let moved_tree = git.tree_from(Some(&old), &[("target.txt".into(), Some(b"new target\n".to_vec()))]).unwrap();
+     let moved = git.commit_object(&moved_tree, &[old.clone()], "target advanced\n").unwrap();
+     git.text(&["update-ref", target, &moved, &old]).unwrap();
+@@ -5173,50 +5170,125 @@ fn an_agent_panel_comment_is_allowed_and_attributed() {
+         .text(&["show", "-s", "--format=%B", reply["commit"].as_str().unwrap()])
+         .unwrap();
+     assert_eq!(
+         intcad_project::work_items::actor_of_commit(&message),
+         Some(human_actor("fixture"))
+     );
+     std::fs::remove_dir_all(root).unwrap();
+ }
+ 
+ #[test]
+-fn an_agent_may_start_a_contribution_like_a_person() {
++fn an_agent_starts_a_contribution_only_under_its_own_name() {
++    use intcad_project::work_items::{contribution, panel::ContributionStartOutcome};
+     let (root, git, mut panel, item) = history_panel();
+     let task = format!("refs/heads/task/{item}");
+     let tip = git.resolve(&task).unwrap();
+-    let folder = root.parent().unwrap().join(format!("agent-contrib-{}", format::new_id()));
+     let context = panel.context();
+     let agent = agent_host("fixture", "claude");
++    let refused_folder = root.parent().unwrap().join(format!("agent-refused-{}", format::new_id()));
++    let refused = panel
++        .begin_contribution_start(
++            &agent,
++            &context,
++            &item,
++            "agent work",
++            refused_folder.to_str().unwrap(),
++            &tip,
++            "agent-refused",
++        )
++        .err()
++        .expect("the wrong label must be refused");
++    assert!(
++        refused.contains("an agent starts a contribution under its own name"),
++        "{refused}"
++    );
++    assert!(!refused_folder.exists());
++    assert!(!git
++        .text(&["for-each-ref", "--format=%(refname)", "refs/heads/work"])
++        .unwrap()
++        .contains("agent-refused"));
++
++    let plan = contribution::plan_contribution(
++        &git,
++        &item,
++        "agent work",
++        Some(&refused_folder),
++    )
++    .unwrap();
++    let inner = contribution::start_contribution(
++        &git,
++        &agent_actor("fixture", "claude"),
++        &plan,
++    )
++    .unwrap_err();
+     assert!(
+-        panel
+-            .begin_contribution_start(
+-                &agent,
+-                &context,
+-                &item,
+-                "agent work",
+-                folder.to_str().unwrap(),
+-                &tip,
+-                "agent-start",
+-            )
+-            .is_ok(),
+-        "the policy allows an agent to start a contribution"
++        inner.to_string().contains("an agent starts a contribution under its own name"),
++        "{inner}"
+     );
+-    assert!(panel.cancel_contribution(&context));
++    assert!(!refused_folder.exists());
++    assert!(!git
++        .text(&["for-each-ref", "--format=%(refname)", "refs/heads/work"])
++        .unwrap()
++        .contains(&plan.reference));
++
++    let agent_folder = root.parent().unwrap().join(format!("agent-own-{}", format::new_id()));
++    let job = panel
++        .begin_contribution_start(
++            &agent,
++            &context,
++            &item,
++            "claude",
++            agent_folder.to_str().unwrap(),
++            &tip,
++            "agent-own",
++        )
++        .unwrap();
++    let ContributionStartOutcome::Started { started, .. } =
++        panel.complete_contribution_start(job.run())
++    else {
++        panic!("an agent starts a contribution under its own name")
++    };
++    let message = git
++        .text(&["show", "-s", "--format=%B", &started.start_commit])
++        .unwrap();
++    assert!(
++        message.contains("IntCAD-Contribution-Label: claude"),
++        "{message}"
++    );
++    assert_eq!(
++        intcad_project::work_items::actor_of_commit(&message),
++        Some(agent_actor("fixture", "claude"))
++    );
++    git.worktree_remove(&agent_folder).unwrap();
++
++    let person_folder = root.parent().unwrap().join(format!("person-any-{}", format::new_id()));
+     let person = signed_in("fixture");
++    let job = panel
++        .begin_contribution_start(
++            &person,
++            &context,
++            &item,
++            "person work",
++            person_folder.to_str().unwrap(),
++            &tip,
++            "person-any",
++        )
++        .unwrap();
++    let ContributionStartOutcome::Started { started, .. } =
++        panel.complete_contribution_start(job.run())
++    else {
++        panic!("a person may choose any contribution label")
++    };
++    let message = git
++        .text(&["show", "-s", "--format=%B", &started.start_commit])
++        .unwrap();
+     assert!(
+-        panel
+-            .begin_contribution_start(
+-                &person,
+-                &context,
+-                &item,
+-                "person work",
+-                folder.to_str().unwrap(),
+-                &tip,
+-                "person-start",
+-            )
+-            .is_ok(),
+-        "a person may still start a contribution"
++        message.contains("IntCAD-Contribution-Label: person work"),
++        "{message}"
++    );
++    assert_eq!(
++        intcad_project::work_items::actor_of_commit(&message),
++        Some(human_actor("fixture"))
+     );
+-    assert!(panel.cancel_contribution(&context));
++    git.worktree_remove(&person_folder).unwrap();
+     std::fs::remove_dir_all(root).unwrap();
+ }
+diff --git a/desktop/crates/project/tests/work_items_git.rs b/desktop/crates/project/tests/work_items_git.rs
+index 964df93..1e33764 100644
+--- a/desktop/crates/project/tests/work_items_git.rs
++++ b/desktop/crates/project/tests/work_items_git.rs
+@@ -112,21 +112,21 @@ fn item_draft(kind: &str, title: &str) -> CreateDraft {
+ 
+ fn open_store(git: &Git) -> WorkItems {
+     WorkItems::open(git.root()).unwrap()
+ }
+ 
+ #[test]
+ fn create_commits_a_definition_and_its_task_ref() {
+     let (repo, git) = project("create");
+     let store = open_store(&git);
+     let created = store
+-        .create(item_draft("ticket", "Revise the bracket"))
++        .create_as(&human(), item_draft("ticket", "Revise the bracket"))
+         .unwrap();
+     let id = created.item.id.clone();
+     assert_eq!(created.branch, format!("refs/heads/task/{id}"));
+     assert_eq!(created.item.key.as_deref(), Some("T01"));
+     let tip = git
+         .ref_target(&format!("refs/heads/task/{id}"))
+         .unwrap()
+         .unwrap();
+     assert_eq!(tip, created.commit);
+     let bytes = git.blob(&tip, &Item::path(&id)).unwrap().unwrap();
+@@ -401,35 +401,35 @@ fn a_draft_extra_cannot_set_a_core_member() {
+         "a refused draft creates no task branch"
+     );
+ }
+ 
+ #[test]
+ fn existing_create_still_bases_on_head_for_the_panel() {
+     let (repo, git) = project("panel-create");
+     repo.write("later.txt", b"later work\n");
+     let head = repo.commit_all("later work");
+     let store = open_store(&git);
+-    let created = store.create(item_draft("ticket", "Panel ticket")).unwrap();
++    let created = store.create_as(&human(), item_draft("ticket", "Panel ticket")).unwrap();
+     assert_eq!(git.parents(&created.commit).unwrap(), vec![head]);
+     let message = message(&git, &created.commit);
+     assert_eq!(
+         actor_of_commit(&message),
+-        None,
+-        "the legacy panel path keeps its unattributed message"
++        Some(human()),
++        "the attributed create path names the actor"
+     );
+ }
+ 
+ #[test]
+ fn discovery_groups_every_tip_and_refuses_to_choose_between_different_ones() {
+     let (_repo, git) = project("discover");
+     let store = open_store(&git);
+-    let created = store.create(item_draft("ticket", "Same title")).unwrap();
++    let created = store.create_as(&human(), item_draft("ticket", "Same title")).unwrap();
+     let id = created.item.id.clone();
+     let remote_ref = format!("refs/remotes/origin/task/{id}");
+     // A second definition with the same id at a different tip.
+     let mut other = created.item.clone();
+     other.title = "Changed elsewhere".into();
+     let bytes = format::item_bytes(&other).unwrap();
+     let tree = git
+         .tree_from(Some(&created.commit), &[(Item::path(&id), Some(bytes))])
+         .unwrap();
+     let commit = git
+@@ -752,44 +752,44 @@ fn interrupted_action_at_its_original_base(git: &Git) -> String {
+     git.update_ref(&RefUpdate { name: "refs/heads/main".into(), new: base.clone(), old: moved }).unwrap();
+     base
+ }
+ 
+ #[test]
+ fn editing_an_item_preserves_unknown_members_and_checks_the_seen_tip() {
+     let (_repo, git) = project("edit");
+     let store = open_store(&git);
+     let mut draft = item_draft("ticket", "T01");
+     draft.extra.insert("future".into(), json!({"kept": true}));
+-    let created = store.create(draft).unwrap();
++    let created = store.create_as(&human(), draft).unwrap();
+     let id = created.item.id.clone();
+     let mut item = store.load(&id).unwrap().item.unwrap();
+     item.title = "T01 revised".into();
+     let seen = git.resolve(&format!("refs/heads/task/{id}")).unwrap();
+     let commit = store
+-        .edit(&item, Some(&seen), Some("the hole moved"))
++        .edit_as(&human(), &item, Some(&seen), Some("the hole moved"))
+         .unwrap();
+     assert!(commit.recorded);
+     let read = store.load(&id).unwrap().item.unwrap();
+     assert_eq!(read.title, "T01 revised");
+     assert_eq!(read.extra["future"]["kept"], json!(true));
+-    let error = store.edit(&read, Some(&seen), None).unwrap_err();
++    let error = store.edit_as(&human(), &read, Some(&seen), None).unwrap_err();
+     assert!(
+         matches!(error, store::StoreError::Conflict { .. }),
+         "{error}"
+     );
+ }
+ 
+ #[test]
+ fn a_comment_is_one_event_file_and_a_duplicate_action_adds_nothing() {
+     let (_repo, git) = project("comment");
+     let store = open_store(&git);
+-    let created = store.create(item_draft("ticket", "Comment")).unwrap();
++    let created = store.create_as(&human(), item_draft("ticket", "Comment")).unwrap();
+     let id = created.item.id.clone();
+     let action = format::new_id();
+     let first = store
+         .comment(&id, &human(), "The hole clears.", Some(&action))
+         .unwrap();
+     assert!(first.recorded);
+     let second = store
+         .comment(&id, &human(), "The hole clears.", Some(&action))
+         .unwrap();
+     assert!(!second.recorded);
+@@ -2801,21 +2801,21 @@ fn delivery_history_does_not_treat_an_unsupported_claim_as_a_receipt() {
+     assert!(deliver::history(&repo.path, item, "refs/heads/main", &commit).unwrap().receipts.is_empty());
+     assert!(git.blob(&commit, &path).unwrap().is_some(), "the claim is preserved as data");
+ }
+ 
+ #[test]
+ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
+     let (repo, git) = project("deliver");
+     let base_notes = "hole: 10\nwall: 4\nheight: 20\nwidth: 30\nfinish: raw\n";
+     repo.write("notes.txt", base_notes.as_bytes());
+     repo.commit_all("project notes");
+-    let task = open_store(&git).create(item_draft("ticket", "Deliver the bracket")).unwrap();
++    let task = open_store(&git).create_as(&human(), item_draft("ticket", "Deliver the bracket")).unwrap();
+     repo.run(&["switch", "-q", "-c", "work/alice", &task.commit]);
+     repo.write("record.json", b"{\"hole\": 12}\n");
+     let delivered_notes = base_notes.replace("hole: 10", "hole: 12");
+     repo.write("notes.txt", delivered_notes.as_bytes());
+     let other = Item::new(format::new_id(), "ticket", "Another item".into());
+     repo.write(&Item::path(&other.id), &format::item_bytes(&other).unwrap());
+     repo.run(&["add", "record.json", "notes.txt"]);
+     repo.run(&["add", &Item::path(&other.id)]);
+     #[cfg(unix)]
+     {
+@@ -2974,21 +2974,21 @@ fn initialization_creates_a_repository_and_baseline_only_after_the_plan() {
+                 .args(["config", key, value])
+                 .status()
+                 .unwrap()
+                 .success()
+         );
+     }
+     let store = WorkItems::apply_init(&WorkItems::plan_init(&root).unwrap()).unwrap();
+     let git = store.git();
+     assert!(git.has_head().unwrap());
+     assert_eq!(git.text(&["status", "--porcelain"]).unwrap(), "");
+-    let created = store.create(item_draft("goal", "First round")).unwrap();
++    let created = store.create_as(&human(), item_draft("goal", "First round")).unwrap();
+     assert!(git.ref_target(&created.branch).unwrap().is_some());
+     let _ = std::fs::remove_dir_all(&root);
+ }
+ 
+ #[test]
+ fn initialization_commits_the_pending_project_files_on_existing_history() {
+     let repo = Repo::new("init-project-files");
+     repo.write("Bracket.sc", b"synthetic design\n");
+     project::attach(&repo.path.join("Bracket.sc")).unwrap();
+     let prior = repo.run(&["rev-parse", "HEAD"]);
+@@ -3014,21 +3014,21 @@ fn initialization_commits_the_pending_project_files_on_existing_history() {
+         assert_eq!(mode, file.mode, "{path}: the previewed mode is committed");
+         assert_eq!(
+             object,
+             file_object(&repo, path),
+             "{path}: the committed blob holds the previewed bytes"
+         );
+         assert_eq!(file.old_sha256, None, "{path}: a new file has no old digest");
+     }
+     assert!(git.blob(&head, "README.md").unwrap().is_some(), "earlier history is kept");
+     assert!(git.blocking_status().unwrap().is_empty());
+-    store.create(item_draft("ticket", "Record after attach")).unwrap();
++    store.create_as(&human(), item_draft("ticket", "Record after attach")).unwrap();
+ }
+ 
+ #[test]
+ fn initialization_refuses_unrelated_changes_on_existing_history() {
+     let repo = Repo::new("init-project-files-dirty");
+     repo.write("Bracket.sc", b"synthetic design\n");
+     project::attach(&repo.path.join("Bracket.sc")).unwrap();
+     repo.write("private-notes.txt", b"do not commit\n");
+     let prior = repo.run(&["rev-parse", "HEAD"]);
+     let plan = WorkItems::plan_init(&repo.path).unwrap();
+@@ -3317,21 +3317,21 @@ fn a_project_inside_another_repository_is_refused_as_ambiguous() {
+         error.to_string().contains("inside another Git repository"),
+         "{error}"
+     );
+ }
+ 
+ #[test]
+ fn a_check_records_its_inputs_and_stales_only_when_an_input_changes() {
+     let (repo, git) = project("check");
+     let store = open_store(&git);
+     let created = store
+-        .create(item_draft("ticket", "Check the bracket"))
++        .create_as(&human(), item_draft("ticket", "Check the bracket"))
+         .unwrap();
+     let id = created.item.id.clone();
+     let inputs = work_items::Inputs {
+         paths: vec![work_items::check::Pin {
+             path: "bracket.sc".into(),
+             blob: "b1".into(),
+         }],
+         requirements: vec![],
+         selection: serde_json::Value::Null,
+         method: "measure".into(),
+@@ -3366,21 +3366,21 @@ fn a_check_records_its_inputs_and_stales_only_when_an_input_changes() {
+         }],
+         ..inputs
+     };
+     assert!(!work_items::check::applies(&check.inputs, &changed));
+ }
+ 
+ #[test]
+ fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
+     let (repo, git) = project("transport");
+     let store = open_store(&git);
+-    let created = store.create(item_draft("ticket", "Portable")).unwrap();
++    let created = store.create_as(&human(), item_draft("ticket", "Portable")).unwrap();
+     let id = created.item.id.clone();
+     let remote = std::env::temp_dir().join(format!(
+         "intcad-wi-remote-{}-{}",
+         std::process::id(),
+         format::new_id()
+     ));
+     let _ = std::fs::remove_dir_all(&remote);
+     let bare = std::process::Command::new("git")
+         .args([
+             "init",
+diff --git a/desktop/crates/project/tests/work_items_goal.rs b/desktop/crates/project/tests/work_items_goal.rs
+index 3111628..934e4dc 100644
+--- a/desktop/crates/project/tests/work_items_goal.rs
++++ b/desktop/crates/project/tests/work_items_goal.rs
+@@ -838,35 +838,29 @@ fn a_legacy_volume_goal_still_closes_through_the_panel_path() {
+         .git
+         .text(&["show", "-s", "--format=%B", &receipt.commit])
+         .unwrap();
+     assert_eq!(
+         actor_of_commit(&message),
+         Some(Actor::human("alice").unwrap())
+     );
+ }
+ 
+ #[test]
+-fn an_agent_closes_a_satisfied_legacy_goal_and_is_attributed() {
++fn an_agent_cannot_close_a_legacy_goal_through_the_panel() {
+     let repo = Project::new(24.0);
+     let mut panel = repo.panel();
+     let agent = Host {
+         enabled: true,
+         agent: Some("claude".into()),
+         ..host("alice")
+     };
+     let job = panel
+         .begin_goal_review(&agent, &panel.context(), GOAL, &repo.tip)
+         .unwrap();
+     let review = panel.complete_goal_review(&agent, job.run()).unwrap();
+     assert!(review.can_confirm);
+-    let GoalPublication::Recorded { receipt } = confirm(&mut panel, &agent, &review) else {
+-        panic!("an agent may close a satisfied legacy goal")
++    let refused = confirm(&mut panel, &agent, &review);
++    let GoalPublication::Refused { error, .. } = refused else {
++        panic!("an agent must not close a legacy goal through the panel: {refused:?}")
+     };
+-    let message = repo
+-        .git
+-        .text(&["show", "-s", "--format=%B", &receipt.commit])
+-        .unwrap();
+-    assert_eq!(
+-        actor_of_commit(&message),
+-        Some(Actor::agent("alice", "claude").unwrap())
+-    );
++    assert!(error.contains("only a person can do this"), "{error}");
+ }

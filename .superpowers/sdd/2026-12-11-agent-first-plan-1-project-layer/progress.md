@@ -1,0 +1,68 @@
+# SDD ledger — plan: /home/hyjing/Code/intgral/.dev/work-items-agent-first/2026-12-11-agent-first-plan-1-project-layer.md
+Worktree: /home/hyjing/Code/intgral/intcad-client-work-items-t2fix, branch feat/work-items-agent-first from db460fd. Spec: …/2026-12-11-agent-first-work-items-design.md (approved by the user). User: do not wait for team review; keep going.
+
+## Whole-branch disposition
+
+- Final review `db460fd..0ffe1b3` requested changes. Single fix wave `0ffe1b3..e2515a8` re-reviewed by ses_d9684f8e9ffe6WwGVfHauATNlt: Spec PASS, Quality PASS, no remaining mandatory blocker. Pushed and verified `e2515a83c6103c0e37a4c60c4b028b7f83fbb105` on `origin/feat/work-items-agent-first`. Not merged. Hold remains closed.
+- Ruling: project API verification means integrity, not fresh measurement. Plan 2 owns command-level waiver coverage, integrity vs blocker presentation, compatibility tests, identity, budgets and integration with #145. Plan 3 owns legacy requirement migration, panel-created defaults and the human controls required before production enablement.
+
+## Pre-flight
+| Pair / task | Produces vs consumes | Finding |
+|---|---|---|
+| T1→T3,T4,T9,T10 | `Actor` | consistent |
+| T2→T3,T5,T6,T7,T8 | `kinds::*` readers/setters | consistent |
+| T3↔T8 | `policy::GateSummary` consumed by T3 before T8 defines `GateReport::summary` | fine: T3 defines the struct; T8 only constructs it |
+| T4↔T10 | `create_as`/`edit_as`; T10 removes raw `extra` from the command | consistent; panel path keeps `create` |
+| T5↔T8 | carried definition must equal a `task/<requirement>` commit | consistent |
+| T6↔T8 | waiver `candidate_tree` | consistent |
+| T7 | `Check.extents_mm` new member | Ruling: allowed as an optional member; `Check` readers with deny_unknown_fields must be updated in T7 — cost if wrong: evidence from this build unreadable by older builds (acceptable, draft) |
+| T9 | decision value "evidence" for agents | Ruling: extend accepted set; history shows both — cost if wrong: one enum string |
+| T10 | new write ids added to the MCP hold | consistent with "hold stays closed until Plan 2" |
+Each task's own tests match its interfaces (checked T1–T10).
+
+## Tasks
+- Task 1: implemented db460fd..c385c0f (RED e01baba, fix c385c0f), implementer ses_d9884e735ffe95WczMZ447SEde; review dispatched ses_d9880548cffe8wcNnW6aEZhDeo.
+- Ruling: Task 2 implementer (ses_d988021c6ffehERRtCE8MvjH7w, BASE c385c0f) dispatched while the Task 1 review runs — different file, no shared interface; cost if wrong: Task 1 fixes rebase under Task 2.
+- Task 1: complete (commits db460fd..c385c0f, review clean). Minors parked for Task 4's dispatch: `actor_of_commit` should return None for duplicate/out-of-order actor trailers (untrusted read-back) and refuse a whitespace-only account.
+- Task 2: implemented c385c0f..ab39bfc (RED cc82dfb), implementer ses_d988021c6ffehERRtCE8MvjH7w
+- Task 3: implemented ab39bfc..8304927 (RED 28a228c), implementer ses_d9877cd92ffeqI550w6rhA0vLA; Task 2 review ses_d98780303ffek5VGnhRckNObwJ pending
+- Task 3: complete (commits ab39bfc..8304927, review clean). Minors (deferred → carried into Task 4 dispatch): policy trusts caller for before.id==after.id and for Create kind == bytes kind; a malformed decision reads as unresolved for a person's ChooseDecision; kind change reported as "malformed kind"; test gaps (agent kind change, id mismatch, goal Create with requires, human Create of a resolved decision).
+- Task 2: fix round 1/5 dispatched (commits 8304927..e0f3f33; nested duplicates, target components, source path); re-review pending (ses_d98780303ffek5VGnhRckNObwJ).
+- Task 2: fix round 1/5 (3 addressed, 0 open; commits 8304927..e0f3f33). Task 2: complete (commits c385c0f..e0f3f33, review clean). Minor (deferred): kinds readers last-win on a duplicated top-level `kind`/`links`; policy is protected by parse_item → Task 4 must call `format::parse_item` before any kinds reader.
+- Task 4: implemented e0f3f33..5d15446 (RED 61db354), implementer ses_d986a248affeKs2jxg3pHQ5e2a
+- Task 4: fix round 1/5 (3 addressed, 0 open; commits 5d15446..a3617f9). Task 4: complete (commits e0f3f33..a3617f9, review clean). Helper for later tasks: `action::commit_on_ref_expecting` / store `commit_on_reviewed_tip` (CAS on the reviewed tip). Minors (deferred): core-extra refusal uses StoreError::NotAProject; post-check external ref move surfaces as a Git error not Conflict; `base_for` signature cannot express a goal target; malformed goal tip blocks ticket creation (fail-closed).
+- Task 5: implemented a3617f9..5b6f45f (RED 87d18c3), implementer ses_d9856aab2ffeoTQWYTZvABuP0D
+- Task 5 review: not approved (2 Important + spec items).
+  Ruling: carried bytes follow the requirement branch TIP, not the confirmation commit — a person may edit a confirmed requirement (design §5) and that edit is itself a human act, so the latest person-authored Confirmed definition is the binding one; guard: the commit that last changed the requirement's item.json must not be agent-attributed, and state must be Confirmed. My earlier "exactly the confirmation commit" decision is withdrawn. Cost if wrong: a goal follows a person's later edit without a second confirm click.
+  Ruling: carry needs no policy rule of its own (either actor may copy a confirmed definition verbatim); documented instead of adding a Change variant. Cost if wrong: one enum variant later.
+- Task 5: fix round 1/5 (4 addressed, 0 open; commits 5b6f45f..3f119d3). Task 5: complete (commits a3617f9..3f119d3, review clean). Minors (deferred): one unrelated Git read error collapses all carries into one "*" skipped; `mentions` is a substring; merge/no-trailer guard cases untested. MUST-DO in Task 10: route `work_item.edit` through `edit_as` (legacy `Store::edit` writes unattributed item.json commits, which the person-authored guard reads as a person).
+- Task 6: implemented 3f119d3..974c627 (RED 68e742c), implementer ses_d983e335bffeeWqf9IXxrar5xF
+- Task 6: complete (commits 3f119d3..974c627, review approved). Ruling: the reviewer's spec ❌ (reason with a blank line refused) came from my dispatch wording ("one or more non-empty lines"); a multi-paragraph reason is legitimate → relax to "non-empty after trim, ≤ 2000 bytes, no control characters except newline" in Task 10's dispatch. Minors (deferred): 1024-ref candidate scan truncates silently (fail-closed, misleading text); rustfmt glue at store.rs:1424; duplicate MAX_DECISION_ALTERNATIVES; doc says unreadable definitions are returned; a wholly unparseable decision item.json that mentions an id is not reported by open_decisions_for (→ Task 8 must treat it as blocking).
+- Task 7: implemented 974c627..6d238ab (RED 5482566), implementer ses_d982cf085ffefOcyQByghpOKXu
+- Task 7: complete (commits 974c627..6d238ab, review clean). Minors (deferred → Task 8/9 dispatch): envelope refusal reuses the volume text for unsupported designs; Manual check labelled ENVELOPE_METHOD/"mm" (use a neutral method); panel_goal.rs:1022 closure equality ignores extents_mm (Task 9 must compare it); measure_constraint takes the caller's Git and skips open_local_evidence's partial-clone refusal (Task 8 must pass an exact-local handle); AABB-is-conservative unstated.
+- Task 8: implemented 6d238ab..3a5bb34 (RED 6249ac1), implementer ses_d981e5bcdffeHcTDL0QJCkNImh; DONE_WITH_CONCERNS (gate.rs 513 non-comment lines; 4 hardening tests added in the fix commit)
+- Task 8 review: spec ❌ (2 deviations) + minors with security weight. Rulings:
+  Ruling: infrastructure errors (CheckError::Git/Action) from one measurement stay `Err` for the whole gate (fail closed); only Missing/Format become Uncovered. My decision 4 is revised. Cost if wrong: a transient Git error fails a gate evaluation that could have listed other verdicts.
+  Ruling: decision 3 tightened — the candidate's requirement definition must equal the definition at the TIP of task/<requirement> (the latest, person-authored, Confirmed one), not "some commit"; an older copy → Malformed("the candidate carries an older definition of this requirement; carry it again"). Consistent with the Task 5 tip ruling. Cost if wrong: after a person edits a requirement, every goal needs a re-carry before the gate can pass (carry is automatic on confirm, manual after an edit → Task 9/10 should auto-carry on edit_as of a confirmed requirement).
+  Ruling: candidate must descend from the goal tip (stricter than decision 8) — accepted.
+  Ruling: a local task ref whose item.json is missing or not a regular file blocks every gate (new report list `unreadable_items`); cost if wrong: one corrupt ref blocks all goals until a person repairs it (truthful).
+  Ruling: an agent may not remove a ticket's `parent` link (policy), since that hides the ticket from its goal's gate.
+  Ruling: history walks must use path-limited `git log` (commits that changed the file), not per-commit ls-tree, after the Windows 37 ms/spawn finding.
+- Task 8: fix round 1/5 (5 addressed, 4 open — pending-tip deconfirmation, non-commit tips/over-block in unreadable_items, first-parent merge hides choice author, mismatch path cost; commits 3a5bb34..abde42b). Legacy unattributed Store::edit stays a Task 10 MUST-DO.
+  Ruling: a requirement that was ever Confirmed on its branch and whose tip is Pending blocks (Malformed), and policy refuses Confirmed→Pending for everyone (remove the goal link instead). Cost if wrong: a person cannot "unconfirm"; they detach it from the goal.
+  Ruling: `task/` single-component refs are reserved for Work Items (spec: task/*); a single-component ref without a readable item.json blocks; nested refs (task/a/b) are ignored. Cost if wrong: a stray `task/foo` branch blocks goals until removed (reason text names it).
+  Ruling: choice/definition introducer is found without --first-parent, so a merge cannot launder an agent-authored side commit.
+- Task 8: fix round 2/5 (4 addressed, 0 open; commits abde42b..b8e2b37). Task 8: complete (commits 6d238ab..b8e2b37, review clean; reviewer's overall judgment: no bypass through the attributed API). Minors (deferred → final review): gate.rs ~766 non-comment lines; unreadable GOAL ref path untested; no real-merge test for requirement definitions; a long foreign-definition path reads up to 1024 blobs, not budget-tested; a single-component task/<x> ref without item.json blocks all goals (by ruling). Spawn budget: 63 / 53 commands. Gate tests with the counter: `cargo test -p intcad-project --features test-support --test work_items_gate`.
+- Task 9: implemented b8e2b37..623f1e6 (RED 8b7ce52), implementer ses_d97e15ac6ffeJKVdxf2enc5sHH; DONE_WITH_CONCERNS (deliver_with_review gained a private optional source pin for the event-only closure commit; gate::evaluate_at)
+- Task 9: complete (commits b8e2b37..623f1e6, review approved, no Critical/Important).
+  Ruling: delivery may accept exactly one single-parent, add-only commit under the goal's own events directory between the review's source and the goal tip (the closure) — signed off; the delivered tree excludes it and the gate is re-measured at delivery. Cost if wrong: a hand-forged event-only commit satisfies the close-before-deliver ordering (not the evidence).
+  Minors (deferred → Task 10 where cheap, else final review): set-target refusal uses the generic person-only text (restore "only a person sets a goal's delivery target"); agent closure check runs before policy; auto-carry condition is "Confirmed after edit"; lock released between gate evaluation and commit (requirement/decision/ticket refs not CASed; delivery re-evaluates); has_goal_closure matches candidate_tree only; no test with non-empty Edited.skipped; the extents test exercises same_check not read_closure; public deliver(…, "evidence") now accepted on the legacy entry (should stay "approved"-only there).
+- Task 10: implemented 623f1e6..42652c1 (RED aac129c), implementer ses_d97bdeddfffeD9GN83vbI4ddOB
+- Task 10 review: not approved (1 Critical, 3 Important). Rulings:
+  Ruling: every Work Items write command needs a signed-in actor from the Host, except init, recover and fetch (they author no records). Unsigned CLI loses restore/revert/migrate/integrate/publish/commit too. Cost if wrong: headless CLI workflows need an account source (separate design).
+  Ruling: for an AGENT host — legacy `deliver`, `restore`, `revert`, `migrate`, `migrate_preview`-apply, `publish`, `set_delivery_target`, confirm/choose are refused (person-only or "use deliver_goal"); `integrate`/`integrate_publish`/`integrate_cancel`, `comment`, `check`, `create`, `edit`, link/carry, open_decision, `close_goal`, `deliver_goal`, and `commit` of non-`.intcad/` paths are allowed and attributed. An agent may not `commit` anything under `.intcad/`.
+  Ruling: every commit that writes item or event files carries actor trailers (comment, check, restore, revert, migrate, integrate, panel routes, panel goal closure); a caller-supplied commit message may not contain `Work-Items-` trailer lines.
+- Task 10: fix round 1/5 dispatched and returned (commits 42652c1..bee3abb; RED 781b633); re-review pending
+- Task 10: fix round 2/5 returned (commits bee3abb..0d83376; RED f2c0448); re-review pending
+- Task 10: fix round 2/5 (1 addressed, 3 open: contribution-start policy, legacy unattributed writers, panel legacy closure for agents); fix round 3 returned (0d83376..0ffe1b3; RED 120151b); re-review pending
+- Task 10: fix round 3/5 (3 addressed, 0 open; commits 0d83376..0ffe1b3). Task 10: complete (commits 623f1e6..0ffe1b3, review approved). Deferred: record_saved design-save commits carry no actor trailers (RecordTask has no Host/Actor) → Plan 2. ALL TEN TASKS COMPLETE; final whole-branch review next (db460fd..0ffe1b3).

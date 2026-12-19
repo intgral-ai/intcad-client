@@ -1,0 +1,937 @@
+# Review package: c385c0f..HEAD
+
+## Commits
+ab39bfc Give each Work Item kind its own fields
+cc82dfb Test the typed fields of each Work Item kind
+
+## Files changed
+ desktop/crates/project/src/work_items/kinds.rs     | 865 +++++++++++++++++++++
+ desktop/crates/project/src/work_items/mod.rs       |   1 +
+ .../project/src/work_items/panel_definition.rs     |   2 +-
+ 3 files changed, 867 insertions(+), 1 deletion(-)
+
+## Diff
+diff --git a/desktop/crates/project/src/work_items/kinds.rs b/desktop/crates/project/src/work_items/kinds.rs
+new file mode 100644
+index 0000000..593b2e8
+--- /dev/null
++++ b/desktop/crates/project/src/work_items/kinds.rs
+@@ -0,0 +1,865 @@
++//! The typed members each Work Item kind may carry.
++//!
++//! All four kinds share `Item`. A kind's own members live beside it in `item.extra` on disk.
++//! These readers validate one kind's members; the setters write them back without disturbing
++//! unknown members. A member that is present but cannot be interpreted is malformed, never
++//! silently absent.
++
++use std::fmt;
++
++use serde::de::{DeserializeOwned, IgnoredAny, MapAccess, Visitor};
++use serde::{Deserialize, Deserializer, Serialize};
++use serde_json::{Map, Value, json};
++
++use super::format::Item;
++use super::panel_definition::{MAX_VOLUME_MM3, canonical_project_path};
++
++/// The longest envelope bound on one axis, in millimetres.
++const MAX_ENVELOPE_MM: f64 = 1.0e6;
++/// The most alternatives one decision may offer.
++const MAX_ALTERNATIVES: usize = 16;
++
++const REQUIREMENT_MEMBERS: [&str; 6] = ["state", "volume_limit", "envelope", "source", "proposed_by", "confirmed_by"];
++const DECISION_MEMBERS: [&str; 2] = ["alternatives", "choice"];
++const GOAL_MEMBERS: [&str; 1] = ["delivery_target"];
++
++/// Whether a requirement still waits for a person or already limits the work.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum RequirementState {
++    /// An agent proposed it and a person has not confirmed it.
++    Pending,
++    /// The requirement limits the work. A file without a `state` member is a legacy confirmed one.
++    Confirmed,
++}
++
++/// The measured bound a requirement places on a design.
++#[derive(Clone, Debug, PartialEq)]
++pub enum Constraint {
++    /// A whole-design volume bound, stored as the existing `volume_limit` member.
++    VolumeLimit { path: String, max_mm3: f64 },
++    /// An axis-aligned bounding box, in millimetres, stored as `envelope`.
++    Envelope { path: String, max_mm: [f64; 3] },
++    /// No typed member: the app cannot measure the requirement.
++    Manual,
++}
++
++/// Where a requirement came from.
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Source {
++    /// Who or what stated the requirement.
++    pub kind: SourceKind,
++    /// The project file that contains it, when it came from one.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub path: Option<String>,
++    /// The location inside that file, such as a line or a heading.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub locator: Option<String>,
++    /// The original words, when the source has them.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub quote: Option<String>,
++}
++
++/// The kind of source a requirement came from.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum SourceKind {
++    /// A person stated it.
++    Person,
++    /// A project file contains it.
++    ProjectFile,
++}
++
++/// A requirement's typed membership.
++#[derive(Clone, Debug, PartialEq)]
++pub struct RequirementSpec {
++    /// Whether a person has confirmed it.
++    pub state: RequirementState,
++    /// The bound it places, or `Manual` when it cannot be measured.
++    pub constraint: Constraint,
++    /// Where it came from.
++    pub source: Option<Source>,
++    /// Who proposed it.
++    pub proposed_by: Option<String>,
++    /// Who confirmed it.
++    pub confirmed_by: Option<String>,
++}
++
++/// One candidate an unresolved decision offers.
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Alternative {
++    /// The short id a choice names.
++    pub id: String,
++    /// The human-readable summary.
++    pub title: String,
++    /// The exact frozen candidate commit, when one exists.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub candidate: Option<String>,
++    /// What the alternative does and what evidence it has.
++    pub note: String,
++}
++
++/// A person's waiver of named requirements for one exact candidate tree.
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Waiver {
++    /// The exact tree the waiver covers.
++    pub candidate_tree: String,
++    /// The requirement ids the waiver covers.
++    pub requirements: Vec<String>,
++}
++
++/// The choice a person made in a decision.
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Choice {
++    /// The chosen alternative's id.
++    pub alternative: String,
++    /// Who chose.
++    pub by: String,
++    /// Why they chose it.
++    pub reason: String,
++    /// The requirements this exact candidate is excused from.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub waiver: Option<Waiver>,
++}
++
++/// A decision's typed membership.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct DecisionSpec {
++    /// The alternatives offered, at most 16.
++    pub alternatives: Vec<Alternative>,
++    /// The person's choice, absent while the decision is open.
++    pub choice: Option<Choice>,
++}
++
++/// A goal's typed membership.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct GoalSpec {
++    /// The branch a person chose for delivery, such as `refs/heads/main`.
++    pub delivery_target: Option<String>,
++}
++
++/// Why a kind's typed members could not be read.
++#[derive(Debug)]
++pub enum KindError {
++    /// A defined member is present but cannot be interpreted.
++    Malformed {
++        /// The on-disk member whose value is malformed.
++        member: &'static str,
++        /// What is wrong with the value.
++        reason: String,
++    },
++    /// The definition names a different kind than the reader.
++    WrongKind,
++}
++
++impl fmt::Display for KindError {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        match self {
++            Self::Malformed { member, reason } => write!(f, "`{member}` is malformed: {reason}"),
++            Self::WrongKind => write!(f, "the Work Item has a different kind"),
++        }
++    }
++}
++
++impl std::error::Error for KindError {}
++
++/// Read a requirement's typed members. A file with no `state` is a legacy confirmed requirement.
++pub fn requirement(bytes: &[u8]) -> Result<RequirementSpec, KindError> {
++    let document = parse_document(bytes)?;
++    expect_kind(&document, "requirement")?;
++    scan_duplicate_members(bytes, &REQUIREMENT_MEMBERS)?;
++    let members: RequirementMembers = known_members(&document, &REQUIREMENT_MEMBERS)?;
++
++    let state = decode::<RequirementState>(members.state, "state")?.unwrap_or(RequirementState::Confirmed);
++    let volume_limit = decode::<VolumeLimitMember>(members.volume_limit, "volume_limit")?;
++    let envelope = decode::<EnvelopeMember>(members.envelope, "envelope")?;
++    let constraint = match (volume_limit, envelope) {
++        (Some(limit), None) => {
++            validate_path(&limit.path, "volume_limit")?;
++            require_bound(limit.max_mm3, MAX_VOLUME_MM3, "volume_limit", "max_mm3")?;
++            Constraint::VolumeLimit { path: limit.path, max_mm3: limit.max_mm3 }
++        }
++        (None, Some(envelope)) => {
++            validate_path(&envelope.path, "envelope")?;
++            for bound in envelope.max_mm {
++                require_bound(bound, MAX_ENVELOPE_MM, "envelope", "max_mm")?;
++            }
++            Constraint::Envelope { path: envelope.path, max_mm: envelope.max_mm }
++        }
++        (None, None) => Constraint::Manual,
++        (Some(_), Some(_)) => {
++            return Err(KindError::Malformed {
++                member: "volume_limit",
++                reason: "a requirement has either `volume_limit` or `envelope`, not both".into(),
++            });
++        }
++    };
++
++    Ok(RequirementSpec {
++        state,
++        constraint,
++        source: decode::<Source>(members.source, "source")?,
++        proposed_by: decode::<String>(members.proposed_by, "proposed_by")?,
++        confirmed_by: decode::<String>(members.confirmed_by, "confirmed_by")?,
++    })
++}
++
++/// Read a decision's typed members. An open decision has alternatives but no choice.
++pub fn decision(bytes: &[u8]) -> Result<DecisionSpec, KindError> {
++    let document = parse_document(bytes)?;
++    expect_kind(&document, "decision")?;
++    scan_duplicate_members(bytes, &DECISION_MEMBERS)?;
++    let members: DecisionMembers = known_members(&document, &DECISION_MEMBERS)?;
++
++    let alternatives = decode::<Vec<Alternative>>(members.alternatives, "alternatives")?.unwrap_or_default();
++    if alternatives.len() > MAX_ALTERNATIVES {
++        return Err(KindError::Malformed {
++            member: "alternatives",
++            reason: format!("a decision offers at most {MAX_ALTERNATIVES} alternatives"),
++        });
++    }
++    for alternative in &alternatives {
++        if let Some(candidate) = &alternative.candidate && !is_commit_id(candidate) {
++            return Err(KindError::Malformed {
++                member: "alternatives",
++                reason: format!("`candidate` must be 40 or 64 lowercase hexadecimal characters, not `{candidate}`"),
++            });
++        }
++    }
++    let choice = decode::<Choice>(members.choice, "choice")?;
++    if let Some(waiver) = choice.as_ref().and_then(|choice| choice.waiver.as_ref()) && !is_commit_id(&waiver.candidate_tree) {
++        return Err(KindError::Malformed {
++            member: "choice",
++            reason: format!(
++                "`candidate_tree` must be 40 or 64 lowercase hexadecimal characters, not `{}`",
++                waiver.candidate_tree
++            ),
++        });
++    }
++    Ok(DecisionSpec { alternatives, choice })
++}
++
++/// Read a goal's typed members. No `delivery_target` means the project's default branch.
++pub fn goal(bytes: &[u8]) -> Result<GoalSpec, KindError> {
++    let document = parse_document(bytes)?;
++    expect_kind(&document, "goal")?;
++    scan_duplicate_members(bytes, &GOAL_MEMBERS)?;
++    let members: GoalMembers = known_members(&document, &GOAL_MEMBERS)?;
++
++    let delivery_target = decode::<String>(members.delivery_target, "delivery_target")?;
++    if let Some(target) = &delivery_target && !valid_delivery_target(target) {
++        return Err(KindError::Malformed {
++            member: "delivery_target",
++            reason: format!("`{target}` must name a branch under `refs/heads/`, outside `task/` and `work/`"),
++        });
++    }
++    Ok(GoalSpec { delivery_target })
++}
++
++/// Write a requirement's typed members, removing the ones whose value is the default.
++pub fn set_requirement(item: &mut Item, spec: &RequirementSpec) {
++    match spec.state {
++        RequirementState::Pending => {
++            item.extra.insert("state".into(), json!("pending"));
++        }
++        RequirementState::Confirmed => {
++            item.extra.remove("state");
++        }
++    }
++    item.extra.remove("volume_limit");
++    item.extra.remove("envelope");
++    match &spec.constraint {
++        Constraint::VolumeLimit { path, max_mm3 } => {
++            item.extra.insert("volume_limit".into(), json!({"path": path, "max_mm3": max_mm3}));
++        }
++        Constraint::Envelope { path, max_mm } => {
++            item.extra.insert("envelope".into(), json!({"path": path, "max_mm": max_mm}));
++        }
++        Constraint::Manual => {}
++    }
++    write_member(&mut item.extra, "source", spec.source.as_ref());
++    write_string(&mut item.extra, "proposed_by", spec.proposed_by.as_deref());
++    write_string(&mut item.extra, "confirmed_by", spec.confirmed_by.as_deref());
++}
++
++/// Write a decision's typed members, leaving an open decision without a `choice` member.
++pub fn set_decision(item: &mut Item, spec: &DecisionSpec) {
++    if spec.alternatives.is_empty() {
++        item.extra.remove("alternatives");
++    } else {
++        item.extra.insert(
++            "alternatives".into(),
++            serde_json::to_value(&spec.alternatives).expect("an alternative serializes"),
++        );
++    }
++    write_member(&mut item.extra, "choice", spec.choice.as_ref());
++}
++
++/// Write a goal's typed members, removing the default delivery target.
++pub fn set_goal(item: &mut Item, spec: &GoalSpec) {
++    write_string(&mut item.extra, "delivery_target", spec.delivery_target.as_deref());
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct RequirementMembers {
++    #[serde(default)]
++    state: Option<Value>,
++    #[serde(default)]
++    volume_limit: Option<Value>,
++    #[serde(default)]
++    envelope: Option<Value>,
++    #[serde(default)]
++    source: Option<Value>,
++    #[serde(default)]
++    proposed_by: Option<Value>,
++    #[serde(default)]
++    confirmed_by: Option<Value>,
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct DecisionMembers {
++    #[serde(default)]
++    alternatives: Option<Value>,
++    #[serde(default)]
++    choice: Option<Value>,
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct GoalMembers {
++    #[serde(default)]
++    delivery_target: Option<Value>,
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct VolumeLimitMember {
++    path: String,
++    max_mm3: f64,
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct EnvelopeMember {
++    path: String,
++    max_mm: [f64; 3],
++}
++
++/// Parse the definition and take only the named members, so strict decoding does not reject the
++/// members every `Item` has. An explicit null is not absence: a defined member must hold a value.
++fn known_members<T: DeserializeOwned>(document: &Value, names: &[&'static str]) -> Result<T, KindError> {
++    let Some(object) = document.as_object() else {
++        return Err(KindError::Malformed {
++            member: "item",
++            reason: "the definition is not a JSON object".into(),
++        });
++    };
++    let mut known = Map::new();
++    for name in names {
++        let Some(value) = object.get(*name) else { continue };
++        if value.is_null() {
++            return Err(KindError::Malformed { member: name, reason: "the member is null".into() });
++        }
++        known.insert((*name).to_string(), value.clone());
++    }
++    serde_json::from_value(Value::Object(known)).map_err(|error| KindError::Malformed {
++        member: "item",
++        reason: error.to_string(),
++    })
++}
++
++fn parse_document(bytes: &[u8]) -> Result<Value, KindError> {
++    serde_json::from_slice(bytes).map_err(|error| KindError::Malformed {
++        member: "item",
++        reason: error.to_string(),
++    })
++}
++
++fn expect_kind(document: &Value, expected: &str) -> Result<(), KindError> {
++    if document.get("kind").and_then(Value::as_str) == Some(expected) {
++        Ok(())
++    } else {
++        Err(KindError::WrongKind)
++    }
++}
++
++/// Refuse a known member that appears more than once in the raw object. `serde_json` keeps the
++/// last duplicate silently, so the decoded value alone cannot prove which one was written.
++fn scan_duplicate_members(bytes: &[u8], members: &'static [&'static str]) -> Result<(), KindError> {
++    struct Scan {
++        members: &'static [&'static str],
++    }
++
++    impl<'de> Visitor<'de> for Scan {
++        type Value = Option<&'static str>;
++
++        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
++            formatter.write_str("a Work Item definition object")
++        }
++
++        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
++        where
++            A: MapAccess<'de>,
++        {
++            let mut seen: Vec<&'static str> = Vec::new();
++            let mut duplicate = None;
++            while let Some(key) = map.next_key::<String>()? {
++                if let Some(member) = self.members.iter().copied().find(|member| *member == key.as_str()) {
++                    if seen.contains(&member) && duplicate.is_none() {
++                        duplicate = Some(member);
++                    }
++                    seen.push(member);
++                }
++                map.next_value::<IgnoredAny>()?;
++            }
++            Ok(duplicate)
++        }
++    }
++
++    let duplicate = serde_json::Deserializer::from_slice(bytes)
++        .deserialize_map(Scan { members })
++        .map_err(|error| KindError::Malformed {
++            member: "item",
++            reason: error.to_string(),
++        })?;
++    match duplicate {
++        Some(member) => Err(KindError::Malformed {
++            member,
++            reason: "the member appears more than once".into(),
++        }),
++        None => Ok(()),
++    }
++}
++
++fn decode<T: DeserializeOwned>(value: Option<Value>, member: &'static str) -> Result<Option<T>, KindError> {
++    value
++        .map(|value| {
++            serde_json::from_value(value).map_err(|error| KindError::Malformed { member, reason: error.to_string() })
++        })
++        .transpose()
++}
++
++fn write_member<T: Serialize>(extra: &mut Map<String, Value>, member: &'static str, value: Option<&T>) {
++    match value {
++        Some(value) => {
++            let value = serde_json::to_value(value).expect("a typed kind member serializes");
++            extra.insert(member.into(), value);
++        }
++        None => {
++            extra.remove(member);
++        }
++    }
++}
++
++fn write_string(extra: &mut Map<String, Value>, member: &'static str, value: Option<&str>) {
++    match value {
++        Some(value) => {
++            extra.insert(member.into(), Value::String(value.into()));
++        }
++        None => {
++            extra.remove(member);
++        }
++    }
++}
++
++fn validate_path(path: &str, member: &'static str) -> Result<(), KindError> {
++    if canonical_project_path(path) {
++        Ok(())
++    } else {
++        Err(KindError::Malformed {
++            member,
++            reason: format!("`{path}` is not a canonical project path"),
++        })
++    }
++}
++
++fn require_bound(value: f64, maximum: f64, member: &'static str, name: &str) -> Result<(), KindError> {
++    if value.is_finite() && value > 0.0 && value <= maximum {
++        Ok(())
++    } else {
++        Err(KindError::Malformed {
++            member,
++            reason: format!("`{name}` must be finite, greater than 0 and at most {maximum}"),
++        })
++    }
++}
++
++fn is_commit_id(value: &str) -> bool {
++    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
++}
++
++fn valid_delivery_target(target: &str) -> bool {
++    let Some(rest) = target.strip_prefix("refs/heads/") else {
++        return false;
++    };
++    let Some(first) = rest.split('/').next() else {
++        return false;
++    };
++    !rest.is_empty() && !matches!(first, "task" | "work")
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::work_items::format::{self, Item};
++    use serde_json::json;
++
++    const ID: &str = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
++    const CANDIDATE: &str = "b";
++
++    fn definition(kind: &str, extra: Value) -> Vec<u8> {
++        let mut item = Item::new(ID.into(), kind, "Typed members".into());
++        if let Value::Object(extra) = extra {
++            item.extra = extra.into_iter().collect();
++        }
++        format::item_bytes(&item).unwrap()
++    }
++
++    fn malformed(error: KindError) -> (&'static str, String) {
++        match error {
++            KindError::Malformed { member, reason } => (member, reason),
++            KindError::WrongKind => panic!("expected a malformed member, got the wrong kind"),
++        }
++    }
++
++    #[test]
++    fn a_legacy_volume_requirement_reads_as_confirmed() {
++        let bytes = definition(
++            "requirement",
++            json!({"volume_limit": {"path": "designs/Bracket.sc", "max_mm3": 25.0}}),
++        );
++        let spec = requirement(&bytes).unwrap();
++        assert_eq!(spec.state, RequirementState::Confirmed);
++        assert_eq!(
++            spec.constraint,
++            Constraint::VolumeLimit {
++                path: "designs/Bracket.sc".into(),
++                max_mm3: 25.0
++            }
++        );
++        assert_eq!(spec.source, None);
++        assert_eq!(spec.proposed_by, None);
++        assert_eq!(spec.confirmed_by, None);
++    }
++
++    #[test]
++    fn a_pending_envelope_requirement_round_trips() {
++        let spec = RequirementSpec {
++            state: RequirementState::Pending,
++            constraint: Constraint::Envelope {
++                path: "designs/Enclosure.sc".into(),
++                max_mm: [120.0, 80.5, 60.0],
++            },
++            source: Some(Source {
++                kind: SourceKind::ProjectFile,
++                path: Some("requirements.md".into()),
++                locator: Some("line 12".into()),
++                quote: Some("fits inside the enclosure".into()),
++            }),
++            proposed_by: Some("agent claude for alice".into()),
++            confirmed_by: None,
++        };
++        let mut item = Item::new(ID.into(), "requirement", "Fits the enclosure".into());
++        set_requirement(&mut item, &spec);
++        let bytes = format::item_bytes(&item).unwrap();
++        assert_eq!(requirement(&bytes).unwrap(), spec);
++        let parsed = format::parse_item(&bytes).unwrap();
++        assert_eq!(parsed.extra["state"], json!("pending"));
++        assert_eq!(
++            parsed.extra["envelope"],
++            json!({"path": "designs/Enclosure.sc", "max_mm": [120.0, 80.5, 60.0]})
++        );
++        assert_eq!(
++            parsed.extra["source"],
++            json!({
++                "kind": "project_file",
++                "path": "requirements.md",
++                "locator": "line 12",
++                "quote": "fits inside the enclosure"
++            })
++        );
++        assert!(parsed.extra.get("volume_limit").is_none());
++    }
++
++    #[test]
++    fn two_constraints_are_malformed() {
++        let bytes = definition(
++            "requirement",
++            json!({
++                "volume_limit": {"path": "designs/Bracket.sc", "max_mm3": 25.0},
++                "envelope": {"path": "designs/Bracket.sc", "max_mm": [10.0, 10.0, 10.0]}
++            }),
++        );
++        assert_eq!(malformed(requirement(&bytes).unwrap_err()).0, "volume_limit");
++    }
++
++    #[test]
++    fn a_duplicate_state_key_is_refused() {
++        let bytes = br#"{
++            "v": 1,
++            "id": "aa9994ea-90ae-44e2-ba69-2189ecab382d",
++            "kind": "requirement",
++            "title": "Duplicate state",
++            "state": "pending",
++            "state": "confirmed"
++        }"#;
++        assert_eq!(malformed(requirement(bytes).unwrap_err()).0, "state");
++    }
++
++    #[test]
++    fn a_wrong_shape_is_malformed_not_absent() {
++        let bytes = definition("requirement", json!({"state": 3}));
++        let (member, reason) = malformed(requirement(&bytes).unwrap_err());
++        assert_eq!(member, "state");
++        assert!(!reason.is_empty());
++    }
++
++    #[test]
++    fn a_decision_with_a_waiver_round_trips() {
++        let candidate = CANDIDATE.repeat(40);
++        let tree = CANDIDATE.repeat(64);
++        let spec = DecisionSpec {
++            alternatives: vec![
++                Alternative {
++                    id: "a1".into(),
++                    title: "Thin bracket".into(),
++                    candidate: Some(candidate.clone()),
++                    note: "uses less material".into(),
++                },
++                Alternative {
++                    id: "a2".into(),
++                    title: "Thick bracket".into(),
++                    candidate: None,
++                    note: "stronger".into(),
++                },
++            ],
++            choice: Some(Choice {
++                alternative: "a1".into(),
++                by: "alice".into(),
++                reason: "the goal only needs stiffness".into(),
++                waiver: Some(Waiver {
++                    candidate_tree: tree.clone(),
++                    requirements: vec!["r1".into(), "r2".into()],
++                }),
++            }),
++        };
++        let mut item = Item::new(ID.into(), "decision", "Which bracket".into());
++        set_decision(&mut item, &spec);
++        let bytes = format::item_bytes(&item).unwrap();
++        assert_eq!(decision(&bytes).unwrap(), spec);
++        let parsed = format::parse_item(&bytes).unwrap();
++        assert_eq!(
++            parsed.extra["alternatives"][0],
++            json!({
++                "id": "a1",
++                "title": "Thin bracket",
++                "candidate": candidate,
++                "note": "uses less material"
++            })
++        );
++        assert_eq!(
++            parsed.extra["choice"]["waiver"],
++            json!({"candidate_tree": tree, "requirements": ["r1", "r2"]})
++        );
++    }
++
++    #[test]
++    fn a_goal_target_under_task_is_malformed() {
++        for target in ["refs/heads/task/aa9994ea", "refs/heads/work/aa9994ea"] {
++            let bytes = definition("goal", json!({"delivery_target": target}));
++            assert_eq!(
++                malformed(goal(&bytes).unwrap_err()).0,
++                "delivery_target",
++                "{target} must be refused"
++            );
++        }
++        let bytes = definition("goal", json!({"delivery_target": "refs/heads/main"}));
++        assert_eq!(
++            goal(&bytes).unwrap(),
++            GoalSpec {
++                delivery_target: Some("refs/heads/main".into())
++            }
++        );
++    }
++
++    #[test]
++    fn unknown_members_survive_set_requirement() {
++        let bytes = definition(
++            "requirement",
++            json!({
++                "volume_limit": {"path": "designs/Old.sc", "max_mm3": 5.0},
++                "future": {"nested": [1, 2, 3]}
++            }),
++        );
++        let mut item = format::parse_item(&bytes).unwrap();
++        let spec = RequirementSpec {
++            state: RequirementState::Pending,
++            constraint: Constraint::Manual,
++            source: None,
++            proposed_by: Some("bob".into()),
++            confirmed_by: None,
++        };
++        set_requirement(&mut item, &spec);
++        let bytes = format::item_bytes(&item).unwrap();
++        let parsed = format::parse_item(&bytes).unwrap();
++        assert_eq!(parsed.extra["future"], json!({"nested": [1, 2, 3]}));
++        assert_eq!(requirement(&bytes).unwrap(), spec);
++        assert!(parsed.extra.get("volume_limit").is_none());
++        assert_eq!(parsed.extra["proposed_by"], json!("bob"));
++    }
++
++    #[test]
++    fn a_reader_refuses_another_kind() {
++        let goal_bytes = definition("goal", json!({}));
++        assert!(matches!(requirement(&goal_bytes), Err(KindError::WrongKind)));
++        assert!(matches!(decision(&goal_bytes), Err(KindError::WrongKind)));
++        let requirement_bytes = definition("requirement", json!({}));
++        assert!(matches!(goal(&requirement_bytes), Err(KindError::WrongKind)));
++        let decision_bytes = definition("decision", json!({}));
++        assert!(matches!(requirement(&decision_bytes), Err(KindError::WrongKind)));
++    }
++
++    #[test]
++    fn set_requirement_removes_default_members() {
++        let mut item = Item::new(ID.into(), "requirement", "Confirmed".into());
++        set_requirement(
++            &mut item,
++            &RequirementSpec {
++                state: RequirementState::Pending,
++                constraint: Constraint::Envelope {
++                    path: "designs/Box.sc".into(),
++                    max_mm: [1.0, 2.0, 3.0],
++                },
++                source: Some(Source {
++                    kind: SourceKind::Person,
++                    path: None,
++                    locator: None,
++                    quote: Some("make it small".into()),
++                }),
++                proposed_by: Some("alice".into()),
++                confirmed_by: Some("alice".into()),
++            },
++        );
++        set_requirement(
++            &mut item,
++            &RequirementSpec {
++                state: RequirementState::Confirmed,
++                constraint: Constraint::Manual,
++                source: None,
++                proposed_by: None,
++                confirmed_by: None,
++            },
++        );
++        assert!(item.extra.is_empty(), "{:?}", item.extra);
++    }
++
++    #[test]
++    fn a_decision_is_bounded_to_sixteen_alternatives() {
++        let alternatives = |count: usize| {
++            (0..count)
++                .map(|index| json!({"id": format!("a{index}"), "title": "Option", "note": ""}))
++                .collect::<Vec<_>>()
++        };
++        let sixteen = definition("decision", json!({"alternatives": alternatives(16)}));
++        assert_eq!(decision(&sixteen).unwrap().alternatives.len(), 16);
++        let seventeen = definition("decision", json!({"alternatives": alternatives(17)}));
++        assert_eq!(
++            malformed(decision(&seventeen).unwrap_err()).0,
++            "alternatives"
++        );
++    }
++
++    #[test]
++    fn measured_bounds_are_finite_positive_and_bounded() {
++        for max_mm in [
++            json!([0.0, 10.0, 10.0]),
++            json!([-1.0, 10.0, 10.0]),
++            json!([1.0e6 + 1.0, 10.0, 10.0]),
++        ] {
++            let bytes = definition(
++                "requirement",
++                json!({"envelope": {"path": "designs/Box.sc", "max_mm": max_mm}}),
++            );
++            assert_eq!(
++                malformed(requirement(&bytes).unwrap_err()).0,
++                "envelope",
++                "{max_mm} must be refused"
++            );
++        }
++        for max_mm3 in [0.0, -1.0, 1.0e12 + 1.0] {
++            let bytes = definition(
++                "requirement",
++                json!({"volume_limit": {"path": "designs/Box.sc", "max_mm3": max_mm3}}),
++            );
++            assert_eq!(
++                malformed(requirement(&bytes).unwrap_err()).0,
++                "volume_limit",
++                "{max_mm3} must be refused"
++            );
++        }
++        let bytes = definition(
++            "requirement",
++            json!({"envelope": {"path": "designs/Box.sc", "max_mm": [1.0e6, 1.0, 1.0]}}),
++        );
++        assert!(requirement(&bytes).is_ok());
++        let bytes = definition(
++            "requirement",
++            json!({"volume_limit": {"path": "designs/Box.sc", "max_mm3": 1.0e12}}),
++        );
++        assert!(requirement(&bytes).is_ok());
++    }
++
++    #[test]
++    fn candidate_ids_are_exact_lowercase_hex() {
++        for candidate in ["A".repeat(40), "b".repeat(39), "g".repeat(40), "c".repeat(41)] {
++            let bytes = definition(
++                "decision",
++                json!({"alternatives": [{"id": "a1", "title": "T", "candidate": candidate, "note": ""}]}),
++            );
++            assert_eq!(
++                malformed(decision(&bytes).unwrap_err()).0,
++                "alternatives",
++                "{candidate} must be refused"
++            );
++        }
++        let bytes = definition(
++            "decision",
++            json!({"choice": {
++                "alternative": "a1",
++                "by": "alice",
++                "reason": "because",
++                "waiver": {"candidate_tree": "C".repeat(40), "requirements": []}
++            }}),
++        );
++        assert_eq!(malformed(decision(&bytes).unwrap_err()).0, "choice");
++    }
++
++    #[test]
++    fn a_constraint_path_is_a_canonical_project_path() {
++        for path in ["", "/designs/Box.sc", "../Box.sc", "designs//Box.sc", "C:/Box.sc", "designs/./Box.sc"] {
++            let bytes = definition(
++                "requirement",
++                json!({"envelope": {"path": path, "max_mm": [1.0, 1.0, 1.0]}}),
++            );
++            assert_eq!(
++                malformed(requirement(&bytes).unwrap_err()).0,
++                "envelope",
++                "{path:?} must be refused"
++            );
++        }
++        let bytes = definition(
++            "requirement",
++            json!({"volume_limit": {"path": "designs//Box.sc", "max_mm3": 1.0}}),
++        );
++        assert_eq!(
++            malformed(requirement(&bytes).unwrap_err()).0,
++            "volume_limit"
++        );
++    }
++}
+diff --git a/desktop/crates/project/src/work_items/mod.rs b/desktop/crates/project/src/work_items/mod.rs
+index 771c2a5..9ea87eb 100644
+--- a/desktop/crates/project/src/work_items/mod.rs
++++ b/desktop/crates/project/src/work_items/mod.rs
+@@ -7,20 +7,21 @@
+ 
+ pub mod action;
+ pub mod actor;
+ pub mod check;
+ pub mod contribution;
+ pub mod deliver;
+ pub mod format;
+ pub mod git;
+ mod git_history_process;
+ pub mod integrate;
++pub mod kinds;
+ pub mod lock;
+ pub mod migrate;
+ pub mod panel;
+ mod panel_compare;
+ mod panel_definition;
+ mod panel_delivery;
+ mod panel_editor;
+ mod panel_goal;
+ mod panel_history_change;
+ mod panel_history_snapshot;
+diff --git a/desktop/crates/project/src/work_items/panel_definition.rs b/desktop/crates/project/src/work_items/panel_definition.rs
+index d950592..5076348 100644
+--- a/desktop/crates/project/src/work_items/panel_definition.rs
++++ b/desktop/crates/project/src/work_items/panel_definition.rs
+@@ -479,21 +479,21 @@ struct ManifestDesigns {
+     designs: Vec<String>,
+ }
+ 
+ /// The most design files the requirement form offers. A manifest is untrusted text; beyond this
+ /// bound the list stops rather than building an unbounded page.
+ const MAX_REQUIREMENT_MODELS: usize = 256;
+ 
+ /// The canonical project-path rule the closure's `check::pin_inputs` applies to a model path:
+ /// a repository-relative sequence of ordinary components, at most 1,024 UTF-8 bytes, with no
+ /// colon at all (Windows normalizes it away elsewhere, and closure rejects it on every platform).
+-fn canonical_project_path(path: &str) -> bool {
++pub(super) fn canonical_project_path(path: &str) -> bool {
+     path.len() <= 1024
+         && !path.contains(':')
+         && action::safe_path(path).is_ok()
+         && path.split('/').all(|component| !matches!(component, "" | "." | ".."))
+ }
+ 
+ /// The project manifest's design files that are regular files at `tip`, in
+ /// manifest order. A select offers only these; free text is never accepted.
+ pub(super) fn requirement_models(git: &Git, tip: &str) -> Result<Vec<String>, GitError> {
+     let manifest_path = format!("{}/{}", crate::project::FOLDER, crate::project::MANIFEST);

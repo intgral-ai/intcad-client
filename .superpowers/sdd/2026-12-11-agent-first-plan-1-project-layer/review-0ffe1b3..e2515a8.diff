@@ -1,0 +1,3971 @@
+# Review package: 0ffe1b3..HEAD
+
+## Commits
+e2515a8 Keep the locked commit helper clippy-clean
+4b0c51f Document the agent edit revision and frozen review alternative
+b1e3a21 Read gated closure evidence with candidate, review, verdicts and status
+3d189bf Test typed closure evidence readback and malformed/stale status
+3abfa6d Let decisions name a verified frozen review and waive its exact tree
+7fd9c52 Test real frozen review alternatives and waiver tree binding
+ea21738 Require complete evidence, revalidate closure under the lock, and preserve review attribution
+d93c25f Test complete evidence, closure revalidation, and review attribution
+b01ae32 Report a missing task branch for legacy embedded requirements
+bb7358f Test the legacy missing-task-branch verdict
+4d54821 Guard agent integration topology and Work Record provenance
+6e7bc67 Test integration topology and Work Record protection through commands
+10f496f Persist one app-resolved delivery target on new goals
+9380daa Test that a new goal persists one default destination
+326c21a Validate attributed messages and require an agent's expected revision
+895c110 Test edit CAS and actor-trailer injection for both actors
+
+## Files changed
+ desktop/crates/project/src/command/work_items.rs   |  23 +-
+ desktop/crates/project/src/work_items/action.rs    |  27 +-
+ desktop/crates/project/src/work_items/check.rs     |   5 +-
+ desktop/crates/project/src/work_items/deliver.rs   |  96 ++--
+ desktop/crates/project/src/work_items/gate.rs      |  10 +-
+ desktop/crates/project/src/work_items/git.rs       |  43 ++
+ desktop/crates/project/src/work_items/integrate.rs | 245 ++++++++-
+ desktop/crates/project/src/work_items/kinds.rs     |  13 +
+ desktop/crates/project/src/work_items/mod.rs       |   6 +
+ desktop/crates/project/src/work_items/panel.rs     |   2 +-
+ .../crates/project/src/work_items/panel_compare.rs |   1 +
+ .../crates/project/src/work_items/panel_goal.rs    | 403 ++++++++++++---
+ desktop/crates/project/src/work_items/policy.rs    |   1 +
+ desktop/crates/project/src/work_items/store.rs     | 234 +++++++--
+ desktop/crates/project/tests/work_items_closure.rs | 538 +++++++++++++++++--
+ .../crates/project/tests/work_items_commands.rs    | 568 ++++++++++++++++++++-
+ desktop/crates/project/tests/work_items_gate.rs    |  73 +++
+ desktop/crates/project/tests/work_items_git.rs     |  63 +++
+ 18 files changed, 2148 insertions(+), 203 deletions(-)
+
+## Diff
+diff --git a/desktop/crates/project/src/command/work_items.rs b/desktop/crates/project/src/command/work_items.rs
+index 3f0fca0..3448f9a 100644
+--- a/desktop/crates/project/src/command/work_items.rs
++++ b/desktop/crates/project/src/command/work_items.rs
+@@ -24,36 +24,36 @@ pub static COMMANDS: &[CommandSpec] = &[
+         .doc_only()
+         .params("id: the item's id; path?: a design or folder → item, typed members (or the malformed reason), events and every tip that claims the id; no write"),
+     CommandSpec::new("work_item.create", "Create a Work Item", |s, host, p| create(s, host, p))
+         .doc_only()
+         .params("kind: goal | ticket | requirement | decision; title; key?; description?; links? [{rel,id}]; requirement? {constraint?, source?}; decision? {alternatives[]}; goal? {deliveryTarget}; path? → item, branch, commit. Typed members come only from these named parameters."),
+     CommandSpec::new("work_item.comment", "Comment on a Work Item", |s, host, p| comment(s, host, p))
+         .doc_only()
+         .params("id; actor?: accepted but ignored, the signed-in account or agent is recorded; text; action?: a stable callback id; path? → commit, recorded, actor"),
+     CommandSpec::new("work_item.edit", "Edit a Work Item", |s, host, p| edit(s, host, p))
+         .doc_only()
+-        .params("id; title?; description?; links?; requirement? {constraint?, source?}; decision? {alternatives[]}; seen?: the tip the reviewer saw; why?; path? → item, ref, commit, recorded, skipped. A goal's deliveryTarget changes only through work_item.set_delivery_target."),
++        .params("id; title?; description?; links?; requirement? {constraint?, source?}; decision? {alternatives[]}; seen?: the tip the reviewer saw (an agent must supply it); why?; path? → item, ref, commit, recorded, skipped. A goal's deliveryTarget changes only through work_item.set_delivery_target."),
+     CommandSpec::new("work_item.check", "Record a Check Report", |s, host, p| check(s, host, p))
+         .doc_only()
+         .params("item; actor?: accepted but ignored, the signed-in account or agent is recorded; inputs, or paths with revision? and requirements?; result: pass | miss | not_checked | manual; measured?; uncovered?; action?; path? → commit, recorded, actor, status: reported_unverified, reportedResult"),
+     CommandSpec::new("work_item.confirm_requirement", "Confirm a Requirement", |s, host, p| confirm_requirement(s, host, p))
+         .doc_only()
+         .params("id; seen: the requirement tip the person reviewed; path? → requirement, carried, skipped. Only a person confirms."),
+     CommandSpec::new("work_item.link_requirement", "Link a Requirement to a Goal", |s, host, p| link_requirement(s, host, p))
+         .doc_only()
+         .params("goal; requirement; seen: the goal tip the reviewer saw; path? → commit, recorded. A confirmed requirement's definition is carried at once."),
+     CommandSpec::new("work_item.carry_requirement", "Carry a Confirmed Requirement", |s, host, p| carry_requirement(s, host, p))
+         .doc_only()
+         .params("goal; requirement; seen: the goal tip the reviewer saw; path? → commit, recorded"),
+     CommandSpec::new("work_item.open_decision", "Open a Decision", |s, host, p| open_decision(s, host, p))
+         .doc_only()
+-        .params("title; description?; resolves[]: goal, ticket or requirement ids; alternatives[] [{id,title,candidate?,note}]; path? → item, branch, commit"),
++        .params("title; description?; resolves[]: goal, ticket or requirement ids; alternatives[] [{id,title,candidate?,review?,note}]; path? → item, branch, commit"),
+     CommandSpec::new("work_item.choose_decision", "Choose in a Decision", |s, host, p| choose_decision(s, host, p))
+         .doc_only()
+         .params("id; seen: the decision tip the person reviewed; alternative; reason; waive? {candidate_tree, requirements[]}; path? → commit. Only a person chooses."),
+     CommandSpec::new("work_item.set_delivery_target", "Set a Goal's Delivery Target", |s, host, p| set_delivery_target(s, host, p))
+         .doc_only()
+         .params("goal; seen: the goal tip the person reviewed; target: a local refs/heads branch outside task/ and work/; path? → commit. Only a person sets it."),
+     CommandSpec::new("work_item.gate", "Evaluate the Evidence Gate", |s, host, p| gate(s, host, p))
+         .doc_only()
+         .params("goal; review?: a frozen review; candidate?: an exact commit; with neither, the goal's task tip; path? → candidate, requirements, unintegrated_tickets, open_decisions, unreadable_items, satisfied, reasons; no write"),
+     CommandSpec::new("work_item.open_decisions", "List Open Decisions", |s, host, p| open_decisions(s, host, p))
+@@ -591,44 +591,54 @@ fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+             "requirement",
+             "decision",
+             "seen",
+             "why",
+             "path",
+         ],
+     )?;
+     let id = str_(p, "id").ok_or_else(|| bad(ID, "missing `id`"))?;
+     let actor = actor_for(host, ID)?;
+     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+-    let mut item = store
++    let found = store
+         .load(id)
+-        .map_err(|error| bad(ID, error.to_string()))?
++        .map_err(|error| bad(ID, error.to_string()))?;
++    let loaded_tip = found.tip.clone();
++    let mut item = found
+         .item
+         .ok_or_else(|| bad(ID, "the definition could not be read"))?;
++    #[cfg(any(test, feature = "test-support"))]
++    work_items::store::test_hooks::before_edit_load();
+     for name in ["requirement", "decision"] {
+         if item.kind != name && p.get(name).is_some() {
+             return Err(bad(ID, format!("`{name}` only applies to a `{name}` item")));
+         }
+     }
+     edit_typed(&mut item, p, ID)?;
+     if let Some(title) = str_(p, "title") {
+         item.title = title.to_string();
+     }
+     if let Some(description) = str_(p, "description") {
+         item.description = description.to_string();
+     }
+     if p.get("links").is_some() {
+         item.links = parse_links_for(p, ID)?;
+     }
+-    let seen = str_(p, "seen");
++    let seen = match str_(p, "seen") {
++        Some(seen) => seen.to_string(),
++        None if actor.is_agent() => {
++            return Err(bad(ID, "an agent edit needs the revision it read"));
++        }
++        None => loaded_tip,
++    };
+     let why = str_(p, "why");
+     let edited = store
+-        .edit_as(&actor, &item, seen, why)
++        .edit_as(&actor, &item, Some(&seen), why)
+         .map_err(|error| bad(ID, error.to_string()))?;
+     let skipped: Vec<Value> = edited
+         .skipped
+         .iter()
+         .map(|(id, reason)| json!({"id": id, "reason": reason}))
+         .collect();
+     reply(
+         json!({"item": item, "ref": edited.ref_name, "commit": edited.commit.commit, "tree": edited.commit.tree, "recorded": edited.recorded, "skipped": skipped}),
+         ID,
+     )
+@@ -1109,20 +1119,21 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     let mut integration = if let Some(id) = optional_text("integrationId")? {
+         if p.get("source").is_some() || p.get("target").is_some() {
+             return Err(bad(ID, "resume with `integrationId` instead of `source` and `target`"));
+         }
+         work_items::integrate::Integration::resume(&root, id)
+     } else {
+         let source = optional_text("source")?.ok_or_else(|| bad(ID, "missing `source`"))?;
+         let target = optional_text("target")?.ok_or_else(|| bad(ID, "missing `target`"))?;
+         work_items::integrate::Integration::start(&root, source, target)
+     }.map_err(|error| bad(ID, error.to_string()))?;
++    integration.bind_actor(&actor);
+     integration.bind_review_item(item).map_err(|error| bad(ID, error.to_string()))?;
+     let initial = integration.conflicts().map_err(|error| bad(ID, error.to_string()))?;
+     for path in choices.keys() {
+         work_items::action::safe_path(path).map_err(|error| bad(ID, error.to_string()))?;
+         if !initial.iter().any(|conflict| conflict.path == *path) {
+             return Err(bad(ID, format!("`{path}` is not a conflicted path")));
+         }
+     }
+     for (path, choice) in choices {
+         integration.resolve(path, choice).map_err(|error| bad(ID, error.to_string()))?;
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index 81cd48f..2f9ce78 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -1151,25 +1151,50 @@ pub fn commit_on_ref(
+ /// given. The comparison happens under the writer lock, before anything is written, so the
+ /// bytes a caller reviewed can never land on a ref that moved in the meantime.
+ pub fn commit_on_ref_expecting(
+     git: &Git,
+     ref_name: &str,
+     base_for_new: Option<&str>,
+     expected: Option<&str>,
+     changes: &[(String, Option<Vec<u8>>)],
+     message: &str,
+     expect_absent: bool,
++) -> Result<ActionResult, ActionError> {
++    let lock = Lock::acquire(git)?;
++    commit_on_ref_expecting_held(
++        git,
++        &lock,
++        ref_name,
++        base_for_new,
++        expected,
++        changes,
++        message,
++        expect_absent,
++    )
++}
++
++/// The same compare-and-swap commit while the caller already holds the project writer lock.
++/// Nested acquisition would deadlock; the caller proves it holds this repository's lock.
++#[allow(clippy::too_many_arguments)]
++pub(super) fn commit_on_ref_expecting_held(
++    git: &Git,
++    _lock: &Lock,
++    ref_name: &str,
++    base_for_new: Option<&str>,
++    expected: Option<&str>,
++    changes: &[(String, Option<Vec<u8>>)],
++    message: &str,
++    expect_absent: bool,
+ ) -> Result<ActionResult, ActionError> {
+     for (path, _) in changes {
+         safe_path(path)?;
+     }
+-    let _lock = Lock::acquire(git)?;
+     require_no_unfinished_action(git)?;
+     let unsafe_configuration = git.unsafe_configuration()?;
+     if !unsafe_configuration.is_empty() {
+         return Err(ActionError::UnsafeConfiguration(unsafe_configuration));
+     }
+     git.require_identity()?;
+     let base = git.ref_target(ref_name)?;
+     if expect_absent && let Some(base) = &base {
+         return Err(ActionError::Verification(format!(
+             "the ref `{ref_name}` already exists at {base}"
+diff --git a/desktop/crates/project/src/work_items/check.rs b/desktop/crates/project/src/work_items/check.rs
+index b39cd49..561abc0 100644
+--- a/desktop/crates/project/src/work_items/check.rs
++++ b/desktop/crates/project/src/work_items/check.rs
+@@ -321,23 +321,22 @@ pub(super) fn exact_commit(git: &Git, candidate: &str) -> Result<String, CheckEr
+     let resolved = git.resolve(&format!("{candidate}^{{commit}}"))
+         .map_err(|_| invalid("the candidate is not a commit in this project"))?;
+     if !resolved.eq_ignore_ascii_case(candidate) {
+         return Err(invalid("`candidate` must be an exact commit object ID, not a ref or tag"));
+     }
+     Ok(resolved)
+ }
+ 
+ pub(super) fn open_local_evidence(root: &Path) -> Result<Git, CheckError> {
+     let git = Git::open(root)?.exact_local_objects();
+-    if git.is_partial_clone()? {
+-        return Err(CheckError::Format("local measurements require a complete repository, not a partial clone".into()));
+-    }
++    git.require_complete_local_objects()
++        .map_err(|error| CheckError::Format(error.to_string()))?;
+     Ok(git)
+ }
+ 
+ pub(super) fn raw_commit_parents(git: &Git, commit: &str) -> Result<Vec<String>, CheckError> {
+     let output = git.output(&["cat-file", "commit", commit])?;
+     if !output.status.success() {
+         return Err(CheckError::Missing(format!("could not read evidence commit `{commit}`")));
+     }
+     output.stdout.split(|&byte| byte == b'\n').take_while(|line| !line.is_empty())
+         .filter_map(|line| line.strip_prefix(b"parent "))
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index 3abc738..397eda8 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -173,76 +173,95 @@ pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview
+ /// The shared delivery machinery. `source_tip` is only set by a gated goal delivery whose goal
+ /// branch advanced by exactly one event-only closure commit after the review froze; every other
+ /// caller leaves the frozen source pin in force.
+ fn deliver_with_review(
+     root: &Path,
+     confirm: &Confirm,
+     actor: &Actor,
+     decision: &str,
+     shown: Option<&FrozenReview>,
+     source_tip: Option<&str>,
++) -> Result<Delivery, DeliveryError> {
++    let git = Git::open(root)?.exact_local_objects();
++    require_delivery_evidence(&git)?;
++    let lock = Lock::acquire(&git)?;
++    deliver_with_review_held(&git, &lock, confirm, actor, decision, shown, source_tip)
++}
++
++fn require_delivery_evidence(git: &Git) -> Result<(), DeliveryError> {
++    git.require_complete_local_objects().map_err(|error| {
++        DeliveryError::Invalid(format!(
++            "delivery needs complete local Git evidence: {error}"
++        ))
++    })
++}
++
++fn deliver_with_review_held(
++    git: &Git,
++    _lock: &Lock,
++    confirm: &Confirm,
++    actor: &Actor,
++    decision: &str,
++    shown: Option<&FrozenReview>,
++    source_tip: Option<&str>,
+ ) -> Result<Delivery, DeliveryError> {
+     format::safe_id(&confirm.item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+     if !matches!(decision, "approved" | "evidence") {
+         return Err(DeliveryError::Invalid(
+             "delivery requires an affirmative `approved` or `evidence` decision".into(),
+         ));
+     }
+-    let git = Git::open(root)?.exact_local_objects();
+-    if git.is_partial_clone()? {
+-        return Err(DeliveryError::Invalid("delivery needs a complete local repository".into()));
+-    }
+-    let _lock = Lock::acquire(&git)?;
+     let unsafe_configuration = git.unsafe_configuration()?;
+     if !unsafe_configuration.is_empty() {
+         return Err(DeliveryError::Invalid(format!(
+             "the repository configures {}; delivery is disabled until it is trusted",
+             unsafe_configuration.join("; ")
+         )));
+     }
+     git.require_identity()?;
+-    let target_ref = full_ref(&git, &confirm.target_ref)?
+-        .ok_or_else(|| DeliveryError::Invalid(format!("`{}` does not exist", confirm.target_ref)))?;
+-    ensure_delivery_checkout(&git, &target_ref)?;
++    let target_ref =
++        full_ref(git, &confirm.target_ref)?
++            .ok_or_else(|| DeliveryError::Invalid(format!("`{}` does not exist", confirm.target_ref)))?;
++    ensure_delivery_checkout(git, &target_ref)?;
+     if shown.is_some() && !is_panel_destination(&target_ref) {
+         return Err(DeliveryError::Invalid("choose a local delivery branch; a task or contribution branch is not a destination".into()));
+     }
+     let target_tip = git.ref_target(&target_ref)?
+         .ok_or_else(|| DeliveryError::Invalid(format!("`{target_ref}` does not exist")))?;
+     if target_tip != confirm.target {
+         return Err(DeliveryError::Stale {
+             reference: target_ref.clone(),
+             expected: confirm.target.clone(),
+             found: target_tip,
+         });
+     }
+-    let frozen = read_review(&git, confirm, &target_ref)?;
++    let frozen = read_review(git, confirm, &target_ref)?;
+     if let Some(shown) = shown {
+         if shown != &frozen || frozen.source_ref != format!("refs/heads/task/{}", confirm.item) {
+             return Err(DeliveryError::Invalid("the stored review does not match the delivery candidate shown in Tickets".into()));
+         }
+         for reference in [&target_ref, &frozen.source_ref, &format!("refs/intcad/candidates/{}", confirm.review)] {
+             if git.output(&["symbolic-ref", "--quiet", reference])?.status.code() != Some(1) {
+                 return Err(DeliveryError::Invalid(format!("`{reference}` is no longer a direct ref")));
+             }
+         }
+     }
+     let accepted_source = source_tip.unwrap_or(frozen.source.as_str());
+     let current_source = git.ref_target(&frozen.source_ref)?;
+     if current_source.as_deref() != Some(accepted_source) {
+         return Err(DeliveryError::Stale {
+             reference: frozen.source_ref.clone(),
+             expected: accepted_source.into(),
+             found: current_source.unwrap_or_else(|| "missing source ref".into()),
+         });
+     }
+-    for receipt in history_at(&git, &confirm.item, &target_ref, &target_tip)?.receipts {
++    for receipt in history_at(git, &confirm.item, &target_ref, &target_tip)?.receipts {
+         if receipt.event.extra.get("source").and_then(Value::as_str) == Some(frozen.source.as_str()) {
+             if receipt.undone || !receipt.present {
+                 let reason = if receipt.undone { "an undo is still in effect" } else { "its receipt is no longer present" };
+                 return Err(DeliveryError::Invalid(format!(
+                     "this source was delivered before but {reason}; revert the undo or review a new change"
+                 )));
+             }
+             if shown.is_some() {
+                 return Err(DeliveryError::Invalid("this source already has a delivery receipt on the selected target".into()));
+             }
+@@ -286,21 +305,21 @@ fn deliver_with_review(
+             confirm.candidate
+         )));
+     }
+     let commit = git.commit_object(&tree, &frozen.parents, &message)?;
+     #[cfg(test)]
+     super::action::tests::interrupt_at("delivery-commit");
+     // The publication outcome is sampled under the writer lock: a checked-out target is
+     // installed through the journal and reports its actual write set; an unchecked target is
+     // one expected-old ref update transaction with the source and candidate checks.
+     let publication = super::action::publish_target_outcome(
+-        &git, RefUpdate { name: target_ref.clone(), new: commit.clone(), old: target_tip },
++        git, RefUpdate { name: target_ref.clone(), new: commit.clone(), old: target_tip },
+         &[
+             (&frozen.source_ref, accepted_source),
+             (&format!("refs/intcad/candidates/{}", confirm.review), &frozen.commit),
+         ],
+     )?;
+     Ok(Delivery {
+         commit,
+         tree,
+         receipt: path,
+         candidate: confirm.candidate.clone(),
+@@ -331,25 +350,24 @@ fn invalid(message: impl Into<String>) -> DeliveryError {
+ /// `approved`.
+ pub fn deliver_goal(
+     root: &Path,
+     actor: &Actor,
+     goal: &str,
+     review: &str,
+     expected_target: &str,
+ ) -> Result<Delivery, DeliveryError> {
+     format::safe_id(goal).map_err(|error| invalid(error.to_string()))?;
+     let git = Git::open(root)?.exact_local_objects();
+-    if git.is_partial_clone()? {
+-        return Err(invalid("delivery needs a complete local repository"));
+-    }
++    require_delivery_evidence(&git)?;
++    let lock = Lock::acquire(&git)?;
++    let task_refs_before = git.refs(&["refs/heads/task"])?;
+     let (confirm, decision, source_tip) = {
+-        let _lock = Lock::acquire(&git)?;
+         let frozen = read_frozen_review(&git, goal, review)?;
+         let goal_ref = format!("refs/heads/task/{goal}");
+         if frozen.source_ref != goal_ref {
+             return Err(invalid("the review is not for this goal"));
+         }
+         let Some(goal_tip) = git.ref_target(&goal_ref)? else {
+             return Err(invalid("the goal has no task branch"));
+         };
+         let (item, bytes) =
+             check::read_definition_at(&git, &goal_tip, goal).map_err(delivery_check)?;
+@@ -405,28 +423,26 @@ pub fn deliver_goal(
+                 item: goal.into(),
+                 source: frozen.source.clone(),
+                 target_ref: frozen.target_ref.clone(),
+                 target: frozen.target.clone(),
+                 candidate: frozen.tree.clone(),
+             },
+             if actor.is_agent() { "evidence" } else { "approved" },
+             source_tip,
+         )
+     };
+-    deliver_with_review(
+-        root,
+-        &confirm,
+-        actor,
+-        decision,
+-        None,
+-        Some(&source_tip),
+-    )
++    if git.refs(&["refs/heads/task"])? != task_refs_before {
++        return Err(invalid(
++            "the Work Items evidence changed during review; review the goal again",
++        ));
++    }
++    deliver_with_review_held(&git, &lock, &confirm, actor, decision, None, Some(&source_tip))
+ }
+ 
+ /// A delivery or undo target checked out by another worktree is refused with the folder that
+ /// owns it. The current project window may deliver into its own checkout; the publication path
+ /// installs that index and work tree under the writer lock.
+ fn ensure_delivery_checkout(git: &Git, reference: &str) -> Result<(), DeliveryError> {
+     let branch = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+     for entry in git.worktrees()? {
+         if entry.branch.as_deref() == Some(reference)
+             && !super::contribution::same_path(&entry.path, git.root())
+@@ -449,20 +465,44 @@ pub(super) fn is_panel_destination(reference: &str) -> bool {
+ ///
+ /// The review file is a bounded regular file; its candidate ref, commit tree, parents and the
+ /// named item definition must all still match the recorded pins. This is the reader the gated
+ /// closure and delivery entry points use; the legacy [`Confirm`] path adds its own pins.
+ pub(super) fn read_frozen_review(
+     git: &Git,
+     item: &str,
+     review_id: &str,
+ ) -> Result<FrozenReview, DeliveryError> {
+     format::safe_id(item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
++    let review = read_review_record(git, review_id)?;
++    if review.item.as_deref() != Some(item) {
++        return Err(DeliveryError::Invalid(
++            "confirmation does not match the frozen review; review the candidate again".into(),
++        ));
++    }
++    let definition = format::Item::path(item);
++    let bytes = git.blob(&review.commit, &definition)?
++        .ok_or_else(|| DeliveryError::Invalid("the reviewed candidate does not contain the named work item".into()))?;
++    let parsed = format::parse_item(&bytes).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
++    if parsed.id != item {
++        return Err(DeliveryError::Invalid("the reviewed work item definition has a different id".into()));
++    }
++    Ok(review)
++}
++
++/// Read and validate one app-issued frozen review record without binding it to an item.
++///
++/// The record is a bounded regular file; its candidate ref, commit tree and parents must still
++/// match the recorded pins. Callers that know the item check that association themselves.
++pub(super) fn read_review_record(
++    git: &Git,
++    review_id: &str,
++) -> Result<FrozenReview, DeliveryError> {
+     format::safe_id(review_id).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+     let record = git
+         .git_dir()
+         .join("intcad-work-items/reviews")
+         .join(format!("{review_id}.json"));
+     let open_error = |error: std::io::Error| {
+         if error.kind() == std::io::ErrorKind::NotFound {
+             DeliveryError::MissingCandidate(review_id.to_string())
+         } else {
+             DeliveryError::Io(error.to_string())
+@@ -474,34 +514,26 @@ pub(super) fn read_frozen_review(
+         return Err(DeliveryError::Invalid("expected a bounded regular frozen review file".into()));
+     }
+     let file = std::fs::File::open(&record).map_err(open_error)?;
+     let mut bytes = Vec::new();
+     file.take(MAX_REVIEW_BYTES + 1).read_to_end(&mut bytes).map_err(open_error)?;
+     if bytes.len() as u64 > MAX_REVIEW_BYTES {
+         return Err(DeliveryError::Invalid("the frozen review exceeds its size limit".into()));
+     }
+     let review: FrozenReview = serde_json::from_slice(&bytes).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+     let reference = format!("refs/intcad/candidates/{review_id}");
+-    if review.item.as_deref() != Some(item)
+-        || git.ref_target(&reference)?.as_deref() != Some(review.commit.as_str())
++    if git.ref_target(&reference)?.as_deref() != Some(review.commit.as_str())
+         || git.commit_tree(&review.commit)? != review.tree
+         || git.parents(&review.commit)? != review.parents
+     {
+         return Err(DeliveryError::Invalid("confirmation does not match the frozen review; review the candidate again".into()));
+     }
+-    let definition = format::Item::path(item);
+-    let bytes = git.blob(&review.commit, &definition)?
+-        .ok_or_else(|| DeliveryError::Invalid("the reviewed candidate does not contain the named work item".into()))?;
+-    let parsed = format::parse_item(&bytes).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+-    if parsed.id != item {
+-        return Err(DeliveryError::Invalid("the reviewed work item definition has a different id".into()));
+-    }
+     Ok(review)
+ }
+ 
+ fn read_review(git: &Git, confirm: &Confirm, target_ref: &str) -> Result<FrozenReview, DeliveryError> {
+     let review = read_frozen_review(git, &confirm.item, &confirm.review)?;
+     if !target_ref.starts_with("refs/heads/")
+         || review.target_ref != target_ref || review.target != confirm.target
+         || review.source != confirm.source
+         || review.source_ref == target_ref || review.tree != confirm.candidate
+         || review.parents.first() != Some(&confirm.target)
+diff --git a/desktop/crates/project/src/work_items/gate.rs b/desktop/crates/project/src/work_items/gate.rs
+index 36dc82c..4b4c748 100644
+--- a/desktop/crates/project/src/work_items/gate.rs
++++ b/desktop/crates/project/src/work_items/gate.rs
+@@ -29,20 +29,24 @@ pub enum RequirementVerdict {
+     /// A person waived the requirement for this exact candidate tree.
+     Waived { decision: String },
+     /// The app measured the candidate and it misses the requirement.
+     Miss,
+     /// The app could not check the condition, or the condition has no measurement.
+     Uncovered(String),
+     /// The candidate carries an unconfirmed requirement; it is not a constraint yet.
+     Pending,
+     /// The candidate does not carry the requirement definition at all.
+     NotInCandidate,
++    /// The candidate carries the requirement, but no local `task/<requirement>` branch defines
++    /// it. Legacy embedded requirements were written onto the goal branch; they stay read-only
++    /// here until the migration makes their own branch.
++    MissingTaskBranch,
+     /// The definition cannot be trusted: unreadable, malformed, shadowed or agent-written.
+     Malformed(String),
+ }
+ 
+ /// The gate's complete finding for one goal and one exact candidate commit.
+ #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+ pub struct GateReport {
+     /// The exact commit that was evaluated.
+     pub candidate: String,
+     /// Its exact tree, which is what a waiver records.
+@@ -254,20 +258,23 @@ impl GateReport {
+             match verdict {
+                 RequirementVerdict::Miss => {
+                     reasons.push(format!("requirement {id} misses its limit"));
+                 }
+                 RequirementVerdict::Uncovered(text) => {
+                     reasons.push(format!("requirement {id} is not covered: {text}"));
+                 }
+                 RequirementVerdict::NotInCandidate => {
+                     reasons.push(format!("requirement {id} is not in the candidate"));
+                 }
++                RequirementVerdict::MissingTaskBranch => {
++                    reasons.push(format!("requirement {id} has no task branch"));
++                }
+                 RequirementVerdict::Malformed(text) => {
+                     reasons.push(format!("requirement {id} is malformed: {text}"));
+                 }
+                 RequirementVerdict::Pass
+                 | RequirementVerdict::Waived { .. }
+                 | RequirementVerdict::Pending => {}
+             }
+         }
+         for id in &self.unintegrated_tickets {
+             reasons.push(format!("ticket {id} is not integrated"));
+@@ -744,21 +751,21 @@ fn requirement_verdict(
+         Ok(spec) => spec,
+         Err(error) => {
+             return Ok((
+                 RequirementVerdict::Malformed(error.to_string()),
+                 None,
+             ));
+         }
+     };
+ 
+     let Some(task) = tasks.iter().find(|task| task.id == requirement) else {
+-        return Ok((RequirementVerdict::NotInCandidate, None));
++        return Ok((RequirementVerdict::MissingTaskBranch, None));
+     };
+     if task.unreadable() {
+         return Ok((
+             RequirementVerdict::Malformed(
+                 "the requirement branch definition cannot be read".into(),
+             ),
+             None,
+         ));
+     }
+     let tip_blob = task
+@@ -858,20 +865,21 @@ mod tests {
+ 
+     fn decision(choice: Choice) -> Item {
+         let mut item = Item::new("decision-bound".into(), "decision", "Bound".into());
+         kinds::set_decision(
+             &mut item,
+             &DecisionSpec {
+                 alternatives: vec![Alternative {
+                     id: "a1".into(),
+                     title: "A".into(),
+                     candidate: None,
++                    review: None,
+                     note: String::new(),
+                 }],
+                 choice: Some(choice),
+             },
+         );
+         item
+     }
+ 
+     /// The waiver bound is tested with an injected limit of 3: four path-changing commits are
+     /// enough; a 1025-commit real fixture would only repeat the same walk.
+diff --git a/desktop/crates/project/src/work_items/git.rs b/desktop/crates/project/src/work_items/git.rs
+index 28f74bb..32ef758 100644
+--- a/desktop/crates/project/src/work_items/git.rs
++++ b/desktop/crates/project/src/work_items/git.rs
+@@ -376,20 +376,63 @@ impl Git {
+     /// on a path that promises not to fetch, even on the supported Git floor.
+     pub(super) fn is_partial_clone(&self) -> Result<bool, GitError> {
+         let extension = self.output(&["config", "--get", "extensions.partialclone"])?;
+         let remotes = self.output(&["config", "--bool", "--get-regexp", r"^remote\..*\.promisor$"])?;
+         if !matches!(extension.status.code(), Some(0 | 1)) || !matches!(remotes.status.code(), Some(0 | 1)) {
+             return Err(GitError::Repository("could not verify the repository's partial clone configuration".into()));
+         }
+         Ok(extension.status.success() || String::from_utf8_lossy(&remotes.stdout).lines().any(|line| line.ends_with(" true")))
+     }
+ 
++    /// Refuse a repository whose local objects cannot prove complete evidence: a partial clone,
++    /// a shallow repository, or a promisor pack (even if its remote setting was removed).
++    pub(super) fn require_complete_local_objects(&self) -> Result<(), GitError> {
++        if self.is_partial_clone()? {
++            return Err(GitError::Repository(
++                "a partial clone has incomplete local objects; complete local Git evidence is required".into(),
++            ));
++        }
++        if self.text(&["rev-parse", "--is-shallow-repository"])? != "false" {
++            return Err(GitError::Repository(
++                "a shallow repository has incomplete local history; complete local Git evidence is required".into(),
++            ));
++        }
++        let packs = self.root().join(self.text(&["rev-parse", "--git-path", "objects/pack"])?);
++        match std::fs::read_dir(packs) {
++            Ok(entries) => {
++                for (index, entry) in entries.enumerate() {
++                    if index == 4096 {
++                        return Err(GitError::ReadLimited);
++                    }
++                    let entry = entry.map_err(|_| {
++                        GitError::Repository("could not inspect local Git packs".into())
++                    })?;
++                    if Path::new(&entry.file_name())
++                        .extension()
++                        .is_some_and(|extension| extension == "promisor")
++                    {
++                        return Err(GitError::Repository(
++                            "a promisor pack has incomplete local objects; complete local Git evidence is required".into(),
++                        ));
++                    }
++                }
++            }
++            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
++            Err(_) => {
++                return Err(GitError::Repository(
++                    "could not inspect local Git packs".into(),
++                ))
++            }
++        }
++        Ok(())
++    }
++
+     /// The status entries of the work tree and index.
+     pub fn status(&self) -> Result<Vec<StatusEntry>, GitError> {
+         let output = self.output(&[
+             OsStr::new("-c"), self.no_hooks_option().as_os_str(),
+             OsStr::new("--no-optional-locks"), OsStr::new("status"),
+             OsStr::new("--porcelain=v1"), OsStr::new("-z"), OsStr::new("-M"),
+             OsStr::new("--untracked-files=all"),
+         ])?;
+         if !output.status.success() {
+             return Err(git_failed("status", &output));
+diff --git a/desktop/crates/project/src/work_items/integrate.rs b/desktop/crates/project/src/work_items/integrate.rs
+index 059c78a..4b61996 100644
+--- a/desktop/crates/project/src/work_items/integrate.rs
++++ b/desktop/crates/project/src/work_items/integrate.rs
+@@ -1,12 +1,13 @@
+ //! Isolated integration of one contribution into a target, with explicit per-path choices.
+ 
++use std::collections::BTreeMap;
+ use std::fmt;
+ use std::io::{Read, Write};
+ use std::path::{Path, PathBuf};
+ 
+ use serde::{Deserialize, Serialize};
+ use sha2::{Digest, Sha256};
+ 
+ use super::action::{ActionError, publish_target, safe_path, write_worktree_file};
+ use super::actor::Actor;
+ use super::format;
+@@ -132,21 +133,21 @@ pub struct Candidate {
+     pub commit: String,
+     pub tree: String,
+     pub source: String,
+     pub target: String,
+     pub base: String,
+     pub parents: Vec<String>,
+     pub conflicts: Vec<Conflict>,
+ }
+ 
+ /// Local record of the refs and object IDs presented for review.
+-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ pub(super) struct FrozenReview {
+     pub item: Option<String>,
+     pub source_ref: String,
+     pub source: String,
+     pub target_ref: String,
+     pub target: String,
+     pub commit: String,
+     pub tree: String,
+     pub parents: Vec<String>,
+ }
+@@ -241,20 +242,31 @@ fn publish_task_with_review(
+         return Err(IntegrationError::Invalid("the candidate no longer matches the reviewed commit, tree and parents".into()));
+     }
+     if parents.len() == 1 && git.commit_tree(&review.target)? == review.tree {
+         return Err(IntegrationError::Invalid("the contribution is already reachable and has no change to publish".into()));
+     }
+     let definition = git.blob(&review.commit, &format::Item::path(item))?
+         .ok_or_else(|| IntegrationError::Invalid("the reviewed candidate is missing its work item definition".into()))?;
+     if format::parse_item(&definition).map_err(|error| IntegrationError::Invalid(error.to_string()))?.id != item {
+         return Err(IntegrationError::Invalid("the reviewed candidate contains a different work item".into()));
+     }
++    if actor.is_agent() {
++        require_agent_task_topology(&git, &review.source_ref, &review.target_ref, &review.source, &review.target)?;
++        let target_tree = git.commit_tree(&review.target)?;
++        require_agent_work_record_provenance(&git, &review.tree, &target_tree)?;
++        let review_message = git.text(&["log", "-1", "--format=%B", &review.commit])?;
++        if super::actor::actor_of_commit(&review_message).as_ref() != Some(actor) {
++            return Err(IntegrationError::Invalid(
++                "an agent can only publish a review it froze".into(),
++            ));
++        }
++    }
+     let publish = if shown.is_some() { super::action::publish_unchecked_out_target } else { publish_target };
+     publish(
+         &git, RefUpdate { name: target_ref.clone(), old: review.target.clone(), new: review.commit.clone() },
+         &[(&review.source_ref, &review.source), (&candidate_ref, &review.commit)],
+     )?;
+     Ok(TaskPublication { reference: target_ref, previous: review.target, commit: review.commit, tree: review.tree })
+ }
+ 
+ /// An in-progress integration, held in its own detached worktree.
+ #[derive(Debug)]
+@@ -266,20 +278,22 @@ pub struct Integration {
+     source_tip: String,
+     target: String,
+     target_tip: String,
+     base: String,
+     item: Option<String>,
+     registration: Option<String>,
+     last_snapshot: Option<Snapshot>,
+     lock: Option<Lock>,
+     finished: bool,
+     preserve: bool,
++    /// Whether this integration was opened for an agent, which restricts conflict choices.
++    agent: bool,
+ }
+ 
+ #[derive(Serialize, Deserialize)]
+ struct Checkpoint {
+     version: u32,
+     source: String,
+     source_tip: String,
+     target: String,
+     target_tip: String,
+     base: String,
+@@ -348,20 +362,21 @@ impl Integration {
+             source_tip,
+             target,
+             target_tip,
+             base,
+             item: None,
+             registration: None,
+             last_snapshot: None,
+             lock: Some(lock),
+             finished: false,
+             preserve: false,
++            agent: false,
+         };
+         let admin = owned_worktree(&integration.git, &integration.worktree)?;
+         #[cfg(test)]
+         tests::plant_admin_symlink(&admin)?;
+         let registration = format::new_id();
+         write_owned_file(&integration.git, &admin, "intcad-integration-owner", registration.as_bytes(), false)?;
+         integration.registration = Some(registration);
+         require_safe_scratch_config(&integration.worktree)?;
+         run_text(&integration.worktree, &["read-tree", "--reset", "-u", "HEAD"])?;
+         let mut merge_args = Vec::new();
+@@ -447,20 +462,21 @@ impl Integration {
+         let record: Checkpoint = serde_json::from_slice(&bytes)
+             .map_err(|error| IntegrationError::Invalid(format!("invalid integration checkpoint `{id}`: {error}")))?;
+         if record.version != 1 {
+             return Err(IntegrationError::Invalid("unsupported integration checkpoint version".into()));
+         }
+         let integration = Self {
+             git, id: id.into(), worktree, lock: Some(lock), finished: false, preserve: true,
+             source: record.source, source_tip: record.source_tip,
+             target: record.target, target_tip: record.target_tip, base: record.base, item: record.item,
+             registration: Some(record.registration), last_snapshot: Some(record.snapshot),
++            agent: false,
+         };
+         integration.verify_registration()?;
+         if check_live_refs {
+             integration.check_parents(&admin)?;
+         } else {
+             integration.check_scratch_parents(&admin)?;
+         }
+         integration.verify_snapshot(&admin)?;
+         integration.conflicts()?;
+         Ok(integration)
+@@ -471,20 +487,26 @@ impl Integration {
+             if item.is_some() && self.item.as_deref() != item {
+                 return Err(IntegrationError::Invalid("the review item cannot change while resuming an integration".into()));
+             }
+         } else if let Some(item) = item {
+             format::safe_id(item).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+             self.item = Some(item.into());
+         }
+         Ok(())
+     }
+ 
++    /// Record whether this integration was opened for an agent. An agent may not choose how a
++    /// `.intcad` path is resolved; Work Items records change only through the app's own writes.
++    pub(crate) fn bind_actor(&mut self, actor: &Actor) {
++        self.agent = actor.is_agent();
++    }
++
+     fn checkpoint_path(&self) -> PathBuf {
+         self.worktree.with_file_name(format!("{}.json", self.id))
+     }
+ 
+     fn verify_registration(&self) -> Result<PathBuf, IntegrationError> {
+         let admin = owned_worktree(&self.git, &self.worktree)?;
+         if let Some(owner) = &self.registration
+             && read_regular(&admin.join("intcad-integration-owner"))? != owner.as_bytes()
+         {
+             return Err(IntegrationError::Invalid("the integration worktree registration was replaced".into()));
+@@ -571,20 +593,25 @@ impl Integration {
+         conflicts_in(&self.worktree, &self.git)
+     }
+ 
+     /// Resolve one path with an explicit choice.
+     pub fn resolve(
+         &mut self,
+         path: &str,
+         choice: Choice,
+     ) -> Result<Vec<Conflict>, IntegrationError> {
+         safe_path(path).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
++        if self.agent && is_intcad_path(path) {
++            return Err(IntegrationError::Invalid(
++                "an agent cannot resolve Work Items records in an integration".into(),
++            ));
++        }
+         let admin = self.verify_before_edit()?;
+         let conflicts = self.conflicts()?;
+         let conflict = conflicts.iter().find(|conflict| conflict.path == path)
+             .ok_or_else(|| IntegrationError::Invalid(format!("`{path}` is not a conflicted path")))?;
+         match &choice {
+             Choice::Current | Choice::Incoming => {
+                 let (stage, flag) = if matches!(choice, Choice::Current) {
+                     (2, "--ours")
+                 } else {
+                     (3, "--theirs")
+@@ -630,20 +657,25 @@ impl Integration {
+             }));
+         }
+         self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
+         self.conflicts()
+     }
+ 
+     /// Stage already reopened bytes without writing through the merge
+     /// worktree or feeding them through a text filter.
+     pub(super) fn stage_validated_model(&mut self, path: &str, mode: &str, bytes: &[u8]) -> Result<(), IntegrationError> {
+         safe_path(path).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
++        if self.agent && is_intcad_path(path) {
++            return Err(IntegrationError::Invalid(
++                "an agent cannot resolve Work Items records in an integration".into(),
++            ));
++        }
+         let admin = self.verify_before_edit()?;
+         if !matches!(mode, "100644" | "100755")
+             || !self.conflicts()?.iter().any(|conflict| conflict.path == path && conflict.stages.iter().any(|entry| entry.mode == mode))
+         {
+             return Err(IntegrationError::Invalid("the validated model no longer matches a regular conflict path".into()));
+         }
+         let object = self.git.write_blob(bytes)?;
+         run_text(&self.worktree, &["update-index", "--add", "--cacheinfo", &format!("{mode},{object},{path}")])?;
+         self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
+         Ok(())
+@@ -679,20 +711,25 @@ impl Integration {
+         self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
+         if let Some(item) = item {
+             let definition = format::Item::path(item);
+             let bytes = self.git.blob(&tree, &definition)?
+                 .ok_or_else(|| IntegrationError::Invalid("the candidate does not contain the work item being reviewed".into()))?;
+             let parsed = format::parse_item(&bytes).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+             if parsed.id != item {
+                 return Err(IntegrationError::Invalid("the candidate definition has a different work item id".into()));
+             }
+         }
++        if actor.is_agent() {
++            require_agent_task_topology(&self.git, &self.source, &self.target, &self.source_tip, &self.target_tip)?;
++            let target_tree = self.git.commit_tree(&self.target_tip)?;
++            require_agent_work_record_provenance(&self.git, &tree, &target_tree)?;
++        }
+         let mut parents = vec![self.target_tip.clone()];
+         if self.base != self.source_tip {
+             parents.push(self.source_tip.clone());
+         }
+         self.git.require_identity()?;
+         let message = super::actor::attributed_message(message, actor)
+             .map_err(|error| IntegrationError::Invalid(error.into()))?;
+         let commit = self.git.commit_object(&tree, &parents, &message)?;
+         let review = format::new_id();
+         let candidate_ref = format!("refs/intcad/candidates/{review}");
+@@ -770,20 +807,226 @@ impl Drop for Integration {
+     fn drop(&mut self) {
+         if !self.preserve && !self.finished && self.lock.is_some() && self.last_snapshot.is_some() {
+             let _ = self.verify_before_edit();
+         }
+         if !self.preserve {
+             let _ = self.close();
+         }
+     }
+ }
+ 
++/// Whether a path belongs to the app's own project settings and Work Items records.
++fn is_intcad_path(path: &str) -> bool {
++    path == ".intcad" || path.starts_with(".intcad/")
++}
++
++/// The item id a `.intcad/work-items/<id>/...` path names.
++fn work_record_id(path: &str) -> Option<&str> {
++    let rest = path.strip_prefix(".intcad/work-items/")?;
++    let (id, tail) = rest.split_once('/')?;
++    (!id.is_empty()
++        && !id.contains('/')
++        && !tail.is_empty()
++        && format::safe_id(id).is_ok())
++    .then_some(id)
++}
++
++/// Every blob under `.intcad/work-items` in one tree, by path and exact mode/blob.
++fn work_record_entries(
++    git: &Git,
++    tree: &str,
++) -> Result<BTreeMap<String, (String, String)>, IntegrationError> {
++    let output = git.output(&[
++        "ls-tree",
++        "-r",
++        "-z",
++        "--full-tree",
++        tree,
++        "--",
++        ".intcad/work-items",
++    ])?;
++    if !output.status.success() || !output.stderr.is_empty() {
++        return Err(IntegrationError::Invalid(
++            "could not inspect the Work Items tree".into(),
++        ));
++    }
++    let mut entries = BTreeMap::new();
++    for entry in output.stdout.split(|byte| *byte == 0) {
++        if entry.is_empty() {
++            continue;
++        }
++        let text = std::str::from_utf8(entry).map_err(|_| {
++            IntegrationError::Invalid("a Work Items tree path is not UTF-8".into())
++        })?;
++        let (metadata, path) = text
++            .split_once('\t')
++            .ok_or_else(|| IntegrationError::Invalid("invalid Work Items tree entry".into()))?;
++        let mut fields = metadata.split(' ');
++        let (Some(mode), Some(kind), Some(object), None) =
++            (fields.next(), fields.next(), fields.next(), fields.next())
++        else {
++            return Err(IntegrationError::Invalid(
++                "invalid Work Items tree metadata".into(),
++            ));
++        };
++        if kind != "blob" || !path.starts_with(".intcad/work-items/") {
++            continue;
++        }
++        entries.insert(path.into(), (mode.into(), object.into()));
++    }
++    Ok(entries)
++}
++
++fn item_definition(
++    git: &Git,
++    tip: &str,
++    id: &str,
++) -> Result<(format::Item, Vec<u8>), IntegrationError> {
++    let path = format::Item::path(id);
++    let bytes = git.blob(tip, &path)?.ok_or_else(|| {
++        IntegrationError::Invalid(format!("`{id}` has no definition at {tip}"))
++    })?;
++    let item = format::parse_item(&bytes)
++        .map_err(|error| IntegrationError::Invalid(error.to_string()))?;
++    if item.id != id {
++        return Err(IntegrationError::Invalid(format!(
++            "`{path}` is not the definition of `{id}`"
++        )));
++    }
++    Ok((item, bytes))
++}
++
++/// An agent's integration may only bring Work Items record bytes that are exactly the current
++/// definition on the record's own task branch. Existing records stay in place; an agent cannot
++/// forge or rewrite one through a conflict choice or a contribution commit.
++fn require_agent_work_record_provenance(
++    git: &Git,
++    candidate_tree: &str,
++    target_tree: &str,
++) -> Result<(), IntegrationError> {
++    let candidate = work_record_entries(git, candidate_tree)?;
++    let target = work_record_entries(git, target_tree)?;
++    let mut owning: BTreeMap<String, BTreeMap<String, (String, String)>> = BTreeMap::new();
++    let paths: std::collections::BTreeSet<&String> =
++        candidate.keys().chain(target.keys()).collect();
++    for path in paths {
++        let candidate_entry = candidate.get(path);
++        if candidate_entry == target.get(path) {
++            continue;
++        }
++        let Some(entry) = candidate_entry else {
++            return Err(IntegrationError::Invalid(format!(
++                "automatic integration cannot delete Work Items record `{path}`"
++            )));
++        };
++        let Some(id) = work_record_id(path) else {
++            return Err(IntegrationError::Invalid(format!(
++                "automatic integration cannot introduce Work Items record `{path}`"
++            )));
++        };
++        if !owning.contains_key(id) {
++            let reference = format!("refs/heads/task/{id}");
++            let Some(tip) = git.ref_target(&reference)? else {
++                return Err(IntegrationError::Invalid(format!(
++                    "automatic integration cannot introduce `{path}`; `{reference}` does not exist"
++                )));
++            };
++            owning.insert(id.into(), work_record_entries(git, &tip)?);
++        }
++        if owning[id].get(path) != Some(entry) {
++            return Err(IntegrationError::Invalid(format!(
++                "automatic integration cannot change `{path}`; only the exact definition on `refs/heads/task/{id}` may land"
++            )));
++        }
++    }
++    Ok(())
++}
++
++/// The task topology an agent may integrate. A contribution goes only to the task it was copied
++/// from; a child ticket's task goes only to its parent goal; and a goal's task goes only to the
++/// delivery target the goal recorded, as a review-only candidate.
++fn require_agent_task_topology(
++    git: &Git,
++    source_ref: &str,
++    target_ref: &str,
++    source_tip: &str,
++    target_tip: &str,
++) -> Result<(), IntegrationError> {
++    let general = || {
++        IntegrationError::Invalid(
++            "an agent integrates only its item's contribution into its own task, or a child ticket into its parent goal".into(),
++        )
++    };
++    if let Some(target_id) = target_ref.strip_prefix("refs/heads/task/") {
++        if target_id.is_empty()
++            || target_id.contains('/')
++            || format::safe_id(target_id).is_err()
++        {
++            return Err(general());
++        }
++        let contribution = format!("refs/heads/work/{target_id}/");
++        if let Some(branch) = source_ref.strip_prefix(&contribution)
++            && !branch.is_empty()
++            && !branch.contains('/')
++        {
++            return Ok(());
++        }
++        let Some(source_id) = source_ref.strip_prefix("refs/heads/task/") else {
++            return Err(general());
++        };
++        if source_id.is_empty()
++            || source_id.contains('/')
++            || source_id == target_id
++            || format::safe_id(source_id).is_err()
++        {
++            return Err(general());
++        }
++        let (target_item, _) = item_definition(git, target_tip, target_id)?;
++        let (source_item, _) = item_definition(git, source_tip, source_id)?;
++        let is_child = source_item.kind == "ticket"
++            && source_item
++                .links
++                .iter()
++                .any(|link| link.rel == "parent" && link.id == target_id);
++        if target_item.kind != "goal" || !is_child {
++            return Err(general());
++        }
++        return Ok(());
++    }
++
++    let Some(source_id) = source_ref.strip_prefix("refs/heads/task/") else {
++        return Err(IntegrationError::Invalid(
++            "an agent may only review the goal's recorded delivery target".into(),
++        ));
++    };
++    if source_id.is_empty() || source_id.contains('/') || format::safe_id(source_id).is_err() {
++        return Err(IntegrationError::Invalid(
++            "an agent may only review the goal's recorded delivery target".into(),
++        ));
++    }
++    let (source_item, source_bytes) = item_definition(git, source_tip, source_id)?;
++    if source_item.kind != "goal" {
++        return Err(IntegrationError::Invalid(
++            "an agent may only review the goal's recorded delivery target".into(),
++        ));
++    }
++    let recorded = super::kinds::goal(&source_bytes)
++        .map_err(|error| IntegrationError::Invalid(error.to_string()))?
++        .delivery_target;
++    if recorded.as_deref() != Some(target_ref) {
++        return Err(IntegrationError::Invalid(
++            "an agent may only review the goal's recorded delivery target".into(),
++        ));
++    }
++    Ok(())
++}
++
+ #[cfg(windows)]
+ fn reparse_attributes(attributes: u32) -> bool {
+     attributes & 0x0000_0400 != 0
+ }
+ 
+ #[cfg(windows)]
+ fn metadata_is_reparse(metadata: &std::fs::Metadata) -> bool {
+     use std::os::windows::fs::MetadataExt;
+     reparse_attributes(metadata.file_attributes())
+ }
+diff --git a/desktop/crates/project/src/work_items/kinds.rs b/desktop/crates/project/src/work_items/kinds.rs
+index d2de9ec..955742e 100644
+--- a/desktop/crates/project/src/work_items/kinds.rs
++++ b/desktop/crates/project/src/work_items/kinds.rs
+@@ -92,20 +92,23 @@ pub struct RequirementSpec {
+ #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(deny_unknown_fields)]
+ pub struct Alternative {
+     /// The short id a choice names.
+     pub id: String,
+     /// The human-readable summary.
+     pub title: String,
+     /// The exact frozen candidate commit, when one exists.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub candidate: Option<String>,
++    /// The app's frozen review that produced this candidate, when one exists.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub review: Option<String>,
+     /// What the alternative does and what evidence it has.
+     pub note: String,
+ }
+ 
+ /// A person's waiver of named requirements for one exact candidate tree.
+ #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(deny_unknown_fields)]
+ pub struct Waiver {
+     /// The exact tree the waiver covers.
+     pub candidate_tree: String,
+@@ -226,20 +229,28 @@ pub fn decision(bytes: &[u8]) -> Result<DecisionSpec, KindError> {
+             reason: format!("a decision offers at most {MAX_ALTERNATIVES} alternatives"),
+         });
+     }
+     for alternative in &alternatives {
+         if let Some(candidate) = &alternative.candidate && !is_commit_id(candidate) {
+             return Err(KindError::Malformed {
+                 member: "alternatives",
+                 reason: format!("`candidate` must be 40 or 64 lowercase hexadecimal characters, not `{candidate}`"),
+             });
+         }
++        if let Some(review) = &alternative.review
++            && (review.is_empty() || crate::work_items::format::safe_id(review).is_err())
++        {
++            return Err(KindError::Malformed {
++                member: "alternatives",
++                reason: "`review` must be a safe frozen review id".into(),
++            });
++        }
+     }
+     let choice = decode::<Choice>(&document, "choice")?;
+     if let Some(waiver) = choice.as_ref().and_then(|choice| choice.waiver.as_ref()) && !is_commit_id(&waiver.candidate_tree) {
+         return Err(KindError::Malformed {
+             member: "choice",
+             reason: format!(
+                 "`candidate_tree` must be 40 or 64 lowercase hexadecimal characters, not `{}`",
+                 waiver.candidate_tree
+             ),
+         });
+@@ -594,26 +605,28 @@ mod tests {
+     #[test]
+     fn a_decision_with_a_waiver_round_trips() {
+         let candidate = CANDIDATE.repeat(40);
+         let tree = CANDIDATE.repeat(64);
+         let spec = DecisionSpec {
+             alternatives: vec![
+                 Alternative {
+                     id: "a1".into(),
+                     title: "Thin bracket".into(),
+                     candidate: Some(candidate.clone()),
++                    review: None,
+                     note: "uses less material".into(),
+                 },
+                 Alternative {
+                     id: "a2".into(),
+                     title: "Thick bracket".into(),
+                     candidate: None,
++                    review: None,
+                     note: "stronger".into(),
+                 },
+             ],
+             choice: Some(Choice {
+                 alternative: "a1".into(),
+                 by: "alice".into(),
+                 reason: "the goal only needs stiffness".into(),
+                 waiver: Some(Waiver {
+                     candidate_tree: tree.clone(),
+                     requirements: vec!["r1".into(), "r2".into()],
+diff --git a/desktop/crates/project/src/work_items/mod.rs b/desktop/crates/project/src/work_items/mod.rs
+index 41658b3..1bc9e93 100644
+--- a/desktop/crates/project/src/work_items/mod.rs
++++ b/desktop/crates/project/src/work_items/mod.rs
+@@ -33,20 +33,26 @@ pub mod store;
+ pub mod transport;
+ 
+ #[cfg(test)]
+ pub(crate) mod test_support;
+ 
+ /// Save adoption: snapshot a design just written by the Engine, then record its bytes as one
+ /// local commit without installing or rewriting the work-tree file. `unrecorded_changes` and
+ /// `record_current` expose the "saved changes not recorded" recovery route to the desktop.
+ #[cfg(feature = "test-support")]
+ pub use action::{set_test_publication_failure, set_test_replace_failure};
++#[cfg(feature = "test-support")]
++pub use store::test_hooks::set_before_checked_commit as set_test_before_edit_commit;
++#[cfg(feature = "test-support")]
++pub use store::test_hooks::set_before_edit_load as set_test_before_edit_load;
++#[cfg(feature = "test-support")]
++pub use store::test_hooks::set_before_closure_commit as set_test_before_closure_commit;
+ pub use action::{
+     ActionError, ActionResult, RecordOutcome, Recovery, RecoveryArchive, RecoveryArchiveFile,
+     RestoreConflict, RestoreOutcome, SavedSnapshot, Writer, keep_recovery_archive, record_current,
+     record_saved, recover, recovery_archives, restore_recovery_archive, snapshot_saved,
+     unfinished_action, unrecorded_changes,
+ };
+ pub use actor::{Actor, ActorKind, actor_of_commit, append_trailers, attributed_message};
+ pub use check::{Check, CheckResult, Inputs, Mass, MassOutcome};
+ pub use contribution::{
+     ContributionError, ContributionPlan, ContributionStarted, plan_contribution,
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index 11ffd96..0c67cb7 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -17,21 +17,21 @@ use super::panel_goal;
+ use super::panel_history_change as delivery_change;
+ use super::panel_history_snapshot as delivery_snapshot;
+ use super::deliver::{PanelHistoryResult, Receipt, is_panel_destination, panel_history};
+ pub use super::panel_definition::{
+     AddVolumeRequirement, CreateDefinition, DefinitionKind, DefinitionOperation, DefinitionPin,
+     DefinitionReceipt, DefinitionResult, EditDefinition, RequirementReceipt, RequirementResult,
+     VolumeRequirement,
+ };
+ pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
+ pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
+-pub use super::panel_goal::{GoalClosed, GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, close_goal, read_goal_history};
++pub use super::panel_goal::{GoalClosed, GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, ClosureEvidence, ClosureEvidenceStatus, ClosureVerdict, close_goal, read_closure_evidence, read_goal_history};
+ pub use super::panel_history_change::{
+     DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeConfirmJob, DeliveryChangeOutcome,
+     DeliveryChangePreview, DeliveryChangePreviewCompletion, DeliveryChangePreviewJob, DeliveryFile,
+     DeliveryParent, DeliveryPathChange, DeliveryVersion,
+ };
+ pub use super::panel_history_snapshot::{
+     DeliveryResultCompletion, DeliveryResultEvidence, DeliveryResultGeometry, DeliveryResultHeader,
+     DeliveryResultJob, DeliveryResultModelCompletion, DeliveryResultModelJob, DeliveryResultModelRequest,
+     DeliveryResultPicture, DeliveryResultRequest, DeliveryResultView, DeliverySnapshotActivity,
+     DeliverySnapshotCompletion, DeliverySnapshotError, DeliverySnapshotGeometry, DeliverySnapshotJob,
+diff --git a/desktop/crates/project/src/work_items/panel_compare.rs b/desktop/crates/project/src/work_items/panel_compare.rs
+index 28a41ae..b5a4dca 100644
+--- a/desktop/crates/project/src/work_items/panel_compare.rs
++++ b/desktop/crates/project/src/work_items/panel_compare.rs
+@@ -439,20 +439,21 @@ impl Comparison {
+         if self.has_third_editor() {
+             return Err(IntegrationError::Invalid("finish or cancel the third-result editor before preparing".into()));
+         }
+         let unresolved: Vec<_> = self.conflicts.iter().filter(|path| path.choice.is_none())
+             .map(|path| path.path.clone()).collect();
+         if !unresolved.is_empty() {
+             return Err(IntegrationError::Unresolved(unresolved));
+         }
+         let checkpoint = self.checkpoint.as_deref().ok_or_else(|| IntegrationError::Invalid("the result is already frozen".into()))?;
+         let mut integration = Integration::resume(root, checkpoint)?;
++        integration.bind_actor(actor);
+         self.choices_locked = true;
+         let result = (|| {
+             for conflict in integration.conflicts()? {
+                 let path = self.conflicts.iter().find(|path| path.path == conflict.path)
+                     .ok_or_else(|| IntegrationError::Unresolved(vec![conflict.path.clone()]))?;
+                 match path.choice {
+                     Some(Side::Current) => { integration.resolve(&conflict.path, Choice::Current)?; }
+                     Some(Side::Incoming) => { integration.resolve(&conflict.path, Choice::Incoming)?; }
+                     Some(Side::Third) => {
+                         let (mode, bytes) = path.third.as_ref()
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index f1f0c88..23499ad 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -229,44 +229,21 @@ impl GoalReviewJob {
+ }
+ 
+ fn exact_ref(git: &Git, reference: &str, tip: &str) -> Result<bool, GitError> {
+     Ok(git
+         .direct_history_branches(reference)?
+         .iter()
+         .any(|(name, object)| name == reference && object == tip))
+ }
+ 
+ fn complete_local(git: &Git) -> Result<(), GitError> {
+-    if git.is_partial_clone()? || git.text(&["rev-parse", "--is-shallow-repository"])? != "false" {
+-        return Err(invalid("goal evidence requires complete local Git history"));
+-    }
+-    // Like delivery history, don't let a removed promisor remote setting make
+-    // a graph with omitted objects appear complete.
+-    let packs = git.root().join(git.text(&["rev-parse", "--git-path", "objects/pack"])?);
+-    match std::fs::read_dir(packs) {
+-        Ok(entries) => {
+-            for (index, entry) in entries.enumerate() {
+-                if index == 4096 {
+-                    return Err(GitError::ReadLimited);
+-                }
+-                let entry = entry.map_err(|_| invalid("could not inspect local Git packs"))?;
+-                if Path::new(&entry.file_name())
+-                    .extension()
+-                    .is_some_and(|extension| extension == "promisor")
+-                {
+-                    return Err(invalid("goal evidence requires complete local Git history"));
+-                }
+-            }
+-        }
+-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+-        Err(_) => return Err(invalid("could not inspect local Git packs")),
+-    }
++    git.require_complete_local_objects()?;
+     Ok(())
+ }
+ 
+ fn review(git: &Git, request: &Request) -> Result<Review, String> {
+     let inspect = || -> Result<Review, CheckError> {
+         complete_local(git)?;
+         let reference = WorkItems::task_ref_for(&request.item);
+         let tip = check::exact_commit(git, &request.tip)?;
+         if !exact_ref(git, &reference, &tip)? {
+             return Err(invalid("the canonical direct goal ref changed; refresh before reviewing").into());
+@@ -881,30 +858,38 @@ fn gate_event(report: &GateReport) -> Value {
+         .requirements
+         .iter()
+         .map(|(id, verdict, _)| {
+             let (name, decision) = match verdict {
+                 RequirementVerdict::Pass => ("pass", None),
+                 RequirementVerdict::Waived { decision } => ("waived", Some(decision.clone())),
+                 RequirementVerdict::Miss => ("miss", None),
+                 RequirementVerdict::Uncovered(_) => ("uncovered", None),
+                 RequirementVerdict::Pending => ("pending", None),
+                 RequirementVerdict::NotInCandidate => ("not_in_candidate", None),
++                RequirementVerdict::MissingTaskBranch => ("missing_task_branch", None),
+                 RequirementVerdict::Malformed(_) => ("malformed", None),
+             };
+             let mut object = json!({"id": id, "verdict": name});
+             if let Some(decision) = decision {
+                 object["decision"] = json!(decision);
+             }
+             object
+         })
+         .collect();
+-    json!({"satisfied": report.satisfied, "requirements": requirements})
++    json!({
++        "satisfied": report.satisfied,
++        "requirements": requirements,
++        "reasons": report.reasons(),
++        "unintegrated_tickets": &report.unintegrated_tickets,
++        "open_decisions": &report.open_decisions,
++        "unreadable_items": &report.unreadable_items,
++    })
+ }
+ 
+ /// Whether the goal's event tree at `tip` holds a closure for this exact candidate tree.
+ pub(super) fn has_goal_closure(
+     git: &Git,
+     item: &str,
+     tip: &str,
+     candidate_tree: &str,
+ ) -> Result<bool, CheckError> {
+     let dir = Item::event_dir(item);
+@@ -991,72 +976,70 @@ pub(super) fn closure_advance(
+ pub fn close_goal(
+     root: &Path,
+     actor: &Actor,
+     goal: &str,
+     review: &str,
+ ) -> Result<GoalClosed, WorkItemsError> {
+     format::safe_id(goal)?;
+     let git = Git::open(root)?.exact_local_objects();
+     complete_local(&git)?;
+     let reference = WorkItems::task_ref_for(goal);
+-    let (report, goal_tip) = {
+-        let _lock = Lock::acquire(&git)?;
+-        let frozen = super::deliver::read_frozen_review(&git, goal, review)
+-            .map_err(work_item_delivery_error)?;
+-        if frozen.source_ref != reference {
+-            return Err(work_item_refused("the review is not for this goal"));
+-        }
+-        let Some(goal_tip) = git.ref_target(&reference)? else {
+-            return Err(work_item_refused("the goal has no task branch"));
+-        };
+-        // A second closure is refused before the source advance is called a moved goal.
+-        if has_goal_closure(&git, goal, &goal_tip, &frozen.tree).map_err(work_item_check_error)? {
+-            return Err(work_item_refused(
+-                "this goal is already closed for this candidate",
+-            ));
+-        }
+-        let (item, bytes) = check::read_definition_at(&git, &goal_tip, goal)
+-            .map_err(work_item_check_error)?;
+-        if item.kind != "goal" {
+-            return Err(work_item_refused("this Work Item is not a goal"));
+-        }
+-        let target = kinds::goal(&bytes)
+-            .map_err(|error| work_item_refused(error.to_string()))?
+-            .delivery_target
+-            .ok_or_else(|| work_item_refused("this goal has no delivery target; a person sets it"))?;
+-        if frozen.target_ref != target {
+-            return Err(work_item_refused("this review is for another target"));
+-        }
+-        if goal_tip != frozen.source {
+-            return Err(work_item_refused(
+-                "the goal or its target changed; review it again",
+-            ));
+-        }
+-        let Some(target_tip) = git.ref_target(&frozen.target_ref)? else {
+-            return Err(work_item_refused(
+-                "the goal or its target changed; review it again",
+-            ));
+-        };
+-        if target_tip != frozen.target {
+-            return Err(work_item_refused(
+-                "the goal or its target changed; review it again",
+-            ));
+-        }
+-        let report = gate::evaluate_at(&git, goal, &frozen.commit, Some(&frozen.source))
+-            .map_err(work_item_check_error)?;
+-        policy::authorize(actor, &Change::CloseGoal { gate: &report.summary() }).map_err(
+-            |refusal| {
+-                work_item_refused(format!("{}: {}", refusal, report.reasons().join("; ")))
+-            },
+-        )?;
+-        (report, goal_tip)
++    let lock = Lock::acquire(&git)?;
++    let task_refs_before = git.refs(&["refs/heads/task"])?;
++    let frozen = super::deliver::read_frozen_review(&git, goal, review)
++        .map_err(work_item_delivery_error)?;
++    if frozen.source_ref != reference {
++        return Err(work_item_refused("the review is not for this goal"));
++    }
++    let Some(goal_tip) = git.ref_target(&reference)? else {
++        return Err(work_item_refused("the goal has no task branch"));
++    };
++    // A second closure is refused before the source advance is called a moved goal.
++    if has_goal_closure(&git, goal, &goal_tip, &frozen.tree).map_err(work_item_check_error)? {
++        return Err(work_item_refused(
++            "this goal is already closed for this candidate",
++        ));
++    }
++    let (item, bytes) = check::read_definition_at(&git, &goal_tip, goal)
++        .map_err(work_item_check_error)?;
++    if item.kind != "goal" {
++        return Err(work_item_refused("this Work Item is not a goal"));
++    }
++    let target = kinds::goal(&bytes)
++        .map_err(|error| work_item_refused(error.to_string()))?
++        .delivery_target
++        .ok_or_else(|| work_item_refused("this goal has no delivery target; a person sets it"))?;
++    if frozen.target_ref != target {
++        return Err(work_item_refused("this review is for another target"));
++    }
++    if goal_tip != frozen.source {
++        return Err(work_item_refused(
++            "the goal or its target changed; review it again",
++        ));
++    }
++    let Some(target_tip) = git.ref_target(&frozen.target_ref)? else {
++        return Err(work_item_refused(
++            "the goal or its target changed; review it again",
++        ));
+     };
++    if target_tip != frozen.target {
++        return Err(work_item_refused(
++            "the goal or its target changed; review it again",
++        ));
++    }
++    let report = gate::evaluate_at(&git, goal, &frozen.commit, Some(&frozen.source))
++        .map_err(work_item_check_error)?;
++    policy::authorize(actor, &Change::CloseGoal { gate: &report.summary() }).map_err(
++        |refusal| {
++            work_item_refused(format!("{}: {}", refusal, report.reasons().join("; ")))
++        },
++    )?;
+ 
+     let mut changes = Vec::with_capacity(report.requirements.len() + 1);
+     for (_, _, check) in &report.requirements {
+         let Some(check) = check else {
+             continue;
+         };
+         let mut event = Event::new(MEASUREMENT, "intcad.engine".into(), None);
+         event.extra.insert("candidate".into(), json!(report.candidate));
+         event.extra.insert("candidate_tree".into(), json!(report.candidate_tree));
+         event
+@@ -1079,21 +1062,39 @@ pub fn close_goal(
+     closure
+         .extra
+         .insert("candidate_tree".into(), json!(report.candidate_tree));
+     closure.extra.insert("review".into(), json!(review));
+     closure.extra.insert("gate".into(), gate_event(&report));
+     changes.push((
+         Item::event_path(goal, &format::new_id()),
+         Some(format::event_bytes(&closure).map_err(WorkItemsError::Format)?),
+     ));
+     let message = format!("Work Items: close goal\n\n{}", actor.trailers());
+-    let commit = store::commit_reviewed(&git, &reference, &goal_tip, &changes, &message)?;
++    #[cfg(any(test, feature = "test-support"))]
++    store::test_hooks::before_closure_commit();
++    // The exact review, goal, target and local task refs that produced the report must still
++    // hold under this same writer lock. A change after the gate ran would invalidate it, so
++    // nothing is recorded and the caller reviews again.
++    let frozen_now = super::deliver::read_frozen_review(&git, goal, review)
++        .map_err(work_item_delivery_error)?;
++    if frozen_now != frozen
++        || git.ref_target(&reference)?.as_deref() != Some(goal_tip.as_str())
++        || git.ref_target(&frozen.target_ref)?.as_deref() != Some(frozen.target.as_str())
++        || git.refs(&["refs/heads/task"])? != task_refs_before
++    {
++        return Err(work_item_refused(
++            "the Work Items evidence changed during closure; try again",
++        ));
++    }
++    let commit = store::commit_reviewed_locked(
++        &git, &lock, &reference, &goal_tip, &changes, &message,
++    )?;
+     Ok(GoalClosed {
+         commit: commit.commit,
+         report,
+     })
+ }
+ 
+ /// Read goal history from an exact local commit, without changing anything.
+ /// Use off the render thread and correlate the result with the requested tip.
+ pub fn read_goal_history(root: &Path, item: &str, tip: &str) -> Result<Vec<GoalClosure>, String> {
+     let read = || -> Result<Vec<GoalClosure>, CheckError> {
+@@ -1118,20 +1119,268 @@ pub fn read_goal_history(root: &Path, item: &str, tip: &str) -> Result<Vec<GoalC
+                 receipt.applicable = current
+                     .as_ref()
+                     .is_some_and(|current| check::applies(&receipt.check.inputs, &current.inputs));
+             }
+         }
+         Ok(receipts)
+     };
+     read().map_err(|error| error.to_string())
+ }
+ 
++/// One requirement verdict in a gated closure record.
++#[derive(Clone, Debug, PartialEq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct ClosureVerdict {
++    pub requirement: String,
++    pub verdict: String,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub decision: Option<String>,
++}
++
++/// Whether a gated closure record proved itself, went stale, or cannot be interpreted.
++#[derive(Clone, Debug, PartialEq, Serialize)]
++#[serde(rename_all = "snake_case")]
++pub enum ClosureEvidenceStatus {
++    /// Every exact pin, the review, the gate and the measurements agree.
++    Verified,
++    /// The frozen review or candidate no longer matches its pins.
++    Stale(String),
++    /// The record itself is unreadable or has the wrong shape.
++    Malformed(String),
++}
++
++/// The typed evidence a gated `goal_closure` event recorded.
++#[derive(Clone, Debug, PartialEq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct ClosureEvidence {
++    pub commit: String,
++    pub closure_path: String,
++    pub candidate: String,
++    pub candidate_tree: String,
++    pub review: String,
++    pub actor: String,
++    pub actor_provenance: String,
++    pub verdicts: Vec<ClosureVerdict>,
++    pub blockers: Vec<String>,
++    pub measurements: Vec<Check>,
++    pub status: ClosureEvidenceStatus,
++}
++
++/// Read the gated closure records in an exact local goal history.
++///
++/// This reader preserves the legacy [`read_goal_history`] surface: events written by the old
++/// panel closure (an object `review`) are skipped here. New records are verified against their
++/// exact candidate commit and tree, the app-issued frozen review, the recorded gate verdicts and
++/// the measurement events the same commit added. A stale review is reported as `Stale`; a record
++/// with a missing or malformed field is `Malformed`; only a fully matching record is `Verified`.
++pub fn read_closure_evidence(
++    root: &Path,
++    item: &str,
++    tip: &str,
++) -> Result<Vec<ClosureEvidence>, String> {
++    let read = || -> Result<Vec<ClosureEvidence>, CheckError> {
++        format::safe_id(item).map_err(|error| invalid(error.to_string()))?;
++        let git = Git::open(root)?.bounded_history(false);
++        complete_local(&git)?;
++        let tip = check::exact_commit(&git, tip)?;
++        let mut records = Vec::new();
++        closure_claims(&git, &tip, item, |commit, path, event| {
++            if let Some(record) = read_gated_closure(&git, item, commit, path, event)? {
++                records.push(record);
++            }
++            Ok(false)
++        })?;
++        Ok(records)
++    };
++    read().map_err(|error| error.to_string())
++}
++
++fn read_gated_closure(
++    git: &Git,
++    item: &str,
++    commit: &str,
++    path: &str,
++    event: Event,
++) -> Result<Option<ClosureEvidence>, CheckError> {
++    // Legacy panel closures carry an object `review`. They stay on the legacy reader.
++    if matches!(event.extra.get("review"), Some(Value::Object(_))) {
++        return Ok(None);
++    }
++    let field = |name: &str| event.extra.get(name).and_then(Value::as_str);
++    let mut record = ClosureEvidence {
++        commit: commit.into(),
++        closure_path: path.into(),
++        candidate: field("candidate").unwrap_or_default().into(),
++        candidate_tree: field("candidate_tree").unwrap_or_default().into(),
++        review: field("review").unwrap_or_default().into(),
++        actor: event.actor.clone(),
++        actor_provenance: field("actor_provenance").unwrap_or_default().into(),
++        verdicts: Vec::new(),
++        blockers: Vec::new(),
++        measurements: Vec::new(),
++        status: ClosureEvidenceStatus::Verified,
++    };
++    macro_rules! malformed {
++        ($reason:expr) => {{
++            record.status = ClosureEvidenceStatus::Malformed($reason.into());
++            return Ok(Some(record));
++        }};
++    }
++    macro_rules! stale {
++        ($reason:expr) => {{
++            record.status = ClosureEvidenceStatus::Stale($reason.into());
++            return Ok(Some(record));
++        }};
++    }
++    if record.actor.trim().is_empty() {
++        malformed!("the closure names no actor");
++    }
++    if !matches!(
++        record.actor_provenance.as_str(),
++        "human_reported_unverified" | "agent_reported_unverified"
++    ) {
++        malformed!("the closure names no supported actor provenance");
++    }
++    if format::safe_id(&record.review).is_err() {
++        malformed!("the closure names no safe frozen review");
++    }
++    if field("goal_ref") != Some(WorkItems::task_ref_for(item).as_str()) {
++        malformed!("the closure is not for this goal branch");
++    }
++    let candidate = match check::exact_commit(git, &record.candidate) {
++        Ok(candidate) => candidate,
++        Err(_) => malformed!("the closure candidate is not an exact commit"),
++    };
++    record.candidate = candidate.clone();
++    let Some(parent) = check::raw_commit_parents(git, commit)?.as_slice().first().cloned() else {
++        malformed!("the closure commit has no parent");
++    };
++    if check::raw_commit_parents(git, commit)?.len() != 1 {
++        malformed!("the closure commit is not a single-parent addition");
++    }
++    // A later commit that merely carries the same event is not another record.
++    if git.tree_entry(&parent, path)?.is_some() {
++        return Ok(None);
++    }
++    if git.commit_tree(&candidate)? != record.candidate_tree {
++        malformed!("the closure candidate tree does not match");
++    }
++    let diff = git.output(&[
++        "diff-tree",
++        "--no-commit-id",
++        "-r",
++        "-z",
++        "--no-renames",
++        "--name-status",
++        &parent,
++        commit,
++    ])?;
++    if !diff.status.success() {
++        return Err(invalid("could not read the closure commit's exact additions").into());
++    }
++    let text = String::from_utf8_lossy(&diff.stdout);
++    let mut fields = text.split_terminator('\0');
++    let mut added = Vec::new();
++    while let Some(status) = fields.next() {
++        let Some(added_path) = fields.next() else {
++            malformed!("the closure commit has an invalid tree delta");
++        };
++        if status != "A" {
++            malformed!("the closure commit changes or deletes an existing path");
++        }
++        added.push(added_path.to_string());
++    }
++    if !added.iter().any(|added_path| added_path == path) {
++        malformed!("the closure commit does not add its event");
++    }
++    let gate = match event.extra.get("gate").and_then(Value::as_object) {
++        Some(gate) => gate,
++        None => malformed!("the closure gate is missing"),
++    };
++    if gate.get("satisfied").and_then(Value::as_bool).is_none() {
++        malformed!("the closure gate has no satisfied flag");
++    }
++    let Some(requirements) = gate.get("requirements").and_then(Value::as_array) else {
++        malformed!("the closure gate has no requirement verdicts");
++    };
++    for requirement in requirements {
++        let Some(requirement_id) = requirement.get("id").and_then(Value::as_str) else {
++            malformed!("a gate verdict names no requirement");
++        };
++        let Some(verdict) = requirement.get("verdict").and_then(Value::as_str) else {
++            malformed!("a gate verdict has no verdict");
++        };
++        let decision = requirement
++            .get("decision")
++            .and_then(Value::as_str)
++            .map(str::to_string);
++        record.verdicts.push(ClosureVerdict {
++            requirement: requirement_id.into(),
++            verdict: verdict.into(),
++            decision,
++        });
++    }
++    let Some(reasons) = gate.get("reasons").and_then(Value::as_array) else {
++        malformed!("the closure gate has no blocker list");
++    };
++    for reason in reasons {
++        let Some(reason) = reason.as_str() else {
++            malformed!("a closure blocker is not text");
++        };
++        record.blockers.push(reason.into());
++    }
++    for added_path in &added {
++        if added_path == path {
++            continue;
++        }
++        if format::event_id(added_path, item).is_none() {
++            malformed!("the closure commit adds an unknown path");
++        }
++        let Some((mode, object)) = git.tree_entry(commit, added_path)? else {
++            malformed!("the closure commit's added record is missing");
++        };
++        if !matches!(mode.as_str(), "100644" | "100755") {
++            malformed!("the closure commit's added record is not a regular file");
++        }
++        let added_event = read_event(git, &mode, &object)?;
++        if added_event.kind != MEASUREMENT
++            || added_event.actor != "intcad.engine"
++            || added_event.extra.get("candidate").and_then(Value::as_str) != Some(candidate.as_str())
++        {
++            malformed!("the closure commit adds a record that is not this candidate's measurement");
++        }
++        let Some(check) = added_event
++            .extra
++            .get("check")
++            .cloned()
++            .and_then(|value| serde_json::from_value::<Check>(value).ok())
++        else {
++            malformed!("the closure measurement has no readable check");
++        };
++        record.measurements.push(check);
++    }
++    match super::deliver::read_review_record(git, &record.review) {
++        Ok(review) => {
++            if review.commit != record.candidate
++                || review.tree != record.candidate_tree
++                || review.item.as_deref() != Some(item)
++                || review.source != parent
++            {
++                stale!("the frozen review no longer matches the closure candidate");
++            }
++        }
++        Err(super::deliver::DeliveryError::Git(error)) => return Err(CheckError::Git(error)),
++        Err(error) => stale!(error.to_string()),
++    }
++    Ok(Some(record))
++}
++
+ fn read_closure(
+     git: &Git,
+     tip: &str,
+     id: &str,
+     commit: &str,
+     path: &str,
+     event: Event,
+ ) -> Result<Option<GoalClosure>, CheckError> {
+     let Some(review) = event
+         .extra
+diff --git a/desktop/crates/project/src/work_items/policy.rs b/desktop/crates/project/src/work_items/policy.rs
+index 7da7cd2..639a881 100644
+--- a/desktop/crates/project/src/work_items/policy.rs
++++ b/desktop/crates/project/src/work_items/policy.rs
+@@ -473,20 +473,21 @@ mod tests {
+ 
+     fn decision(choice: Option<Choice>) -> Vec<u8> {
+         item_bytes("decision", |item| {
+             kinds::set_decision(
+                 item,
+                 &DecisionSpec {
+                     alternatives: vec![Alternative {
+                         id: "a1".into(),
+                         title: "Thin bracket".into(),
+                         candidate: None,
++                        review: None,
+                         note: String::new(),
+                     }],
+                     choice,
+                 },
+             );
+         })
+     }
+ 
+     fn goal(target: Option<&str>, requires: &[&str]) -> Vec<u8> {
+         item_bytes("goal", |item| {
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index b6be38f..888f8f3 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -619,53 +619,81 @@ impl WorkItems {
+         subject: Option<&str>,
+     ) -> Result<Created, StoreError> {
+         if let Some(member) = ITEM_MEMBERS
+             .iter()
+             .find(|member| draft.extra.contains_key(**member))
+         {
+             return Err(StoreError::NotAProject(format!(
+                 "extra cannot set {member}"
+             )));
+         }
+-        let (prepared, bytes, ref_name) = self.prepare_create(draft)?;
++        let (prepared, mut bytes, ref_name) = self.prepare_create(draft)?;
+         // These bytes are authoritative: parse them before any typed kind reader, so a caller
+         // that disagrees with them cannot get a different kind past the policy.
+-        let item = format::parse_item(&bytes)?;
++        let mut item = format::parse_item(&bytes)?;
+         if item.id != prepared.id {
+             return Err(StoreError::Mismatch(
+                 "this definition is for another Work Item".into(),
+             ));
+         }
+         policy::authorize(
+             actor,
+             &Change::Create {
+                 kind: &prepared.kind,
+                 after: &bytes,
+             },
+         )?;
+-        let delivery_target = if item.kind == "goal" {
++        let mut delivery_target = if item.kind == "goal" {
+             kinds::goal(&bytes)
+                 .map_err(|error| StoreError::Refused(error.to_string()))?
+                 .delivery_target
+         } else {
+             None
+         };
+-        let base = self.base_for_target(&item.kind, &item.links, delivery_target.as_deref())?;
++        // A goal with no explicit person target records the project default once. The app, not
++        // the agent, resolves it, and the branch starts from the exact commit that target names.
++        let default_base = if item.kind == "goal" && delivery_target.is_none() {
++            let (target, tip) = self.default_branch()?;
++            let spec = kinds::GoalSpec {
++                delivery_target: Some(target.clone()),
++            };
++            kinds::set_goal(&mut item, &spec);
++            bytes = format::item_bytes(&item)?;
++            let checked = format::parse_item(&bytes)?;
++            if checked.id != item.id || checked.kind != "goal" {
++                return Err(StoreError::Mismatch(
++                    "this definition is for another Work Item".into(),
++                ));
++            }
++            kinds::goal(&bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
++            delivery_target = Some(target);
++            Some(tip)
++        } else {
++            None
++        };
++        let base = match default_base {
++            Some(tip) => tip,
++            None => self.base_for_target(&item.kind, &item.links, delivery_target.as_deref())?,
++        };
+         let message = match subject {
+-            Some(subject) => format!("{subject}\n\n{}", actor.trailers()),
+-            None => format!(
+-                "Work Items: create {} {}: {}\n\n{}",
+-                item.kind,
+-                item.key.as_deref().unwrap_or(&item.id),
+-                item.title,
+-                actor.trailers()
+-            ),
++            Some(subject) => super::actor::attributed_message(subject, actor)
++                .map_err(|reason| StoreError::Refused(reason.into()))?,
++            None => super::actor::attributed_message(
++                &format!(
++                    "Work Items: create {} {}: {}",
++                    item.kind,
++                    item.key.as_deref().unwrap_or(&item.id),
++                    item.title
++                ),
++                actor,
++            )
++            .map_err(|reason| StoreError::Refused(reason.into()))?,
+         };
+         let result = action::commit_on_ref(
+             &self.git,
+             &ref_name,
+             Some(&base),
+             &[(Item::path(&item.id), Some(bytes))],
+             &message,
+             true,
+         )?;
+         Ok(Created {
+@@ -680,21 +708,21 @@ impl WorkItems {
+     ///
+     /// Every id in `resolves` must name a local goal, ticket or requirement. The decision offers
+     /// 1 to 16 alternatives with unique, safe ids; a candidate must be a commit reachable from a
+     /// local `task/*` or `work/*` branch. It starts from the default branch and carries no choice.
+     pub fn open_decision(
+         &self,
+         actor: &Actor,
+         title: &str,
+         description: &str,
+         resolves: &[String],
+-        alternatives: Vec<kinds::Alternative>,
++        mut alternatives: Vec<kinds::Alternative>,
+     ) -> Result<Created, StoreError> {
+         if resolves.is_empty() {
+             return Err(StoreError::Refused(
+                 "a decision must say what it resolves".into(),
+             ));
+         }
+         let mut links = Vec::with_capacity(resolves.len());
+         for id in resolves {
+             if format::safe_id(id).is_err() {
+                 return Err(StoreError::Refused(
+@@ -729,32 +757,67 @@ impl WorkItems {
+         if alternatives.is_empty() {
+             return Err(StoreError::Refused(
+                 "a decision needs at least one alternative".into(),
+             ));
+         }
+         if alternatives.len() > MAX_DECISION_ALTERNATIVES {
+             return Err(StoreError::Refused(
+                 "a decision offers at most 16 alternatives".into(),
+             ));
+         }
++        let resolved_ids: BTreeSet<String> = links.iter().map(|link| link.id.clone()).collect();
+         let mut alternative_ids = BTreeSet::new();
+-        for alternative in &alternatives {
++        for alternative in &mut alternatives {
+             if format::safe_id(&alternative.id).is_err() {
+                 return Err(StoreError::Refused(
+                     "an alternative id must be a safe name".into(),
+                 ));
+             }
+             if !alternative_ids.insert(alternative.id.as_str()) {
+                 return Err(StoreError::Refused(
+                     "each alternative needs its own id".into(),
+                 ));
+             }
++            if let Some(review_id) = &alternative.review {
++                format::safe_id(review_id)?;
++                let review = super::deliver::read_review_record(&self.git, review_id)
++                    .map_err(|error| StoreError::Refused(error.to_string()))?;
++                if alternative
++                    .candidate
++                    .as_deref()
++                    .is_some_and(|candidate| candidate != review.commit)
++                {
++                    return Err(StoreError::Refused(
++                        "the alternative's candidate must be the frozen review's candidate".into(),
++                    ));
++                }
++                let Some(review_item) = review.item.as_deref() else {
++                    return Err(StoreError::Refused(
++                        "a frozen review alternative must belong to one of the decision's work items"
++                            .into(),
++                    ));
++                };
++                if !resolved_ids.contains(review_item) {
++                    return Err(StoreError::Refused(
++                        "a frozen review alternative must belong to one of the decision's work items"
++                            .into(),
++                    ));
++                }
++                if !super::deliver::is_panel_destination(&review.target_ref) {
++                    return Err(StoreError::Refused(
++                        "a frozen review alternative must be a delivery review, not a task publication"
++                            .into(),
++                    ));
++                }
++                alternative.candidate = Some(review.commit);
++                continue;
++            }
+             if let Some(candidate) = &alternative.candidate
+                 && !self.candidate_on_task_or_work(candidate)?
+             {
+                 return Err(StoreError::Refused(
+                     "an alternative's candidate must be a commit on a task or contribution branch"
+                         .into(),
+                 ));
+             }
+         }
+ 
+@@ -879,39 +942,45 @@ impl WorkItems {
+                     if parent.id == link.id && parent.kind == "goal" {
+                         return Ok(tip);
+                     }
+                 }
+                 self.default_branch_tip()
+             }
+             _ => self.default_branch_tip(),
+         }
+     }
+ 
+-    /// The tip of the branch the main worktree has checked out. A detached main worktree has no
+-    /// project default branch.
+-    fn default_branch_tip(&self) -> Result<String, StoreError> {
++    /// The branch the main worktree has checked out, with its tip. A detached main worktree has
++    /// no project default branch.
++    fn default_branch(&self) -> Result<(String, String), StoreError> {
+         let worktrees = self.git.text(&["worktree", "list", "--porcelain"])?;
+         let mut lines = worktrees.lines().map(str::trim_end);
+         lines.next();
+         for line in lines {
+             if line.is_empty() {
+                 break;
+             }
+             if let Some(branch) = line.strip_prefix("branch ") {
+-                return Ok(self.git.resolve(branch)?);
++                return Ok((branch.to_string(), self.git.resolve(branch)?));
+             }
+         }
+         Err(StoreError::Refused(
+             "the project has no default branch checked out".into(),
+         ))
+     }
+ 
++    /// The tip of the branch the main worktree has checked out. A detached main worktree has no
++    /// project default branch.
++    fn default_branch_tip(&self) -> Result<String, StoreError> {
++        Ok(self.default_branch()?.1)
++    }
++
+     /// Every item id under local and fetched task refs, with every tip that claims it.
+     pub fn discover(&self) -> Result<Vec<Discovery>, StoreError> {
+         let refs = self.git.refs(&["refs/heads/task", "refs/remotes"])?;
+         let mut by_id: BTreeMap<String, Vec<Found>> = BTreeMap::new();
+         for (name, tip) in refs {
+             let Some((source, id)) = task_ref_parts(&name) else {
+                 continue;
+             };
+             if id.is_empty() {
+                 continue;
+@@ -1206,35 +1275,37 @@ impl WorkItems {
+             return Err(StoreError::Refused(KIND_CHANGE.into()));
+         }
+         policy::authorize(
+             actor,
+             &Change::Edit {
+                 before: &before_bytes,
+                 after: &bytes,
+             },
+         )?;
+         let message = match why {
+-            Some(why) if !why.trim().is_empty() => format!(
+-                "Work Items: edit {}: {}\n\n{}\n\n{}",
+-                item.id,
+-                item.title,
+-                why.trim(),
+-                actor.trailers()
+-            ),
+-            _ => format!(
+-                "Work Items: edit {}: {}\n\n{}",
+-                item.id,
+-                item.title,
+-                actor.trailers()
+-            ),
++            Some(why) if !why.trim().is_empty() => super::actor::attributed_message(
++                &format!(
++                    "Work Items: edit {}: {}\n\n{}",
++                    item.id,
++                    item.title,
++                    why.trim()
++                ),
++                actor,
++            )
++            .map_err(|reason| StoreError::Refused(reason.into()))?,
++            _ => super::actor::attributed_message(
++                &format!("Work Items: edit {}: {}", item.id, item.title),
++                actor,
++            )
++            .map_err(|reason| StoreError::Refused(reason.into()))?,
+         };
+-        #[cfg(test)]
++        #[cfg(any(test, feature = "test-support"))]
+         test_hooks::before_checked_commit();
+         let commit = self.commit_on_reviewed_tip(
+             &ref_name,
+             &tip,
+             &[(path, Some(bytes.clone()))],
+             &message,
+         )?;
+         let mut skipped = Vec::new();
+         let confirmed = item.kind == "requirement"
+             && kinds::requirement(&bytes)
+@@ -1394,32 +1465,66 @@ impl WorkItems {
+         }
+         let Some(chosen) = spec
+             .alternatives
+             .iter()
+             .find(|candidate| candidate.id == alternative)
+         else {
+             return Err(StoreError::Refused(
+                 "that alternative is not in this decision".into(),
+             ));
+         };
+-        if let Some(waiver) = &waive {
+-            let Some(candidate) = &chosen.candidate else {
++        if let Some(review_id) = &chosen.review {
++            format::safe_id(review_id)?;
++            let review = super::deliver::read_review_record(&self.git, review_id)
++                .map_err(|error| StoreError::Refused(error.to_string()))?;
++            if chosen.candidate.as_deref() != Some(review.commit.as_str())
++                || review.tree != self.git.commit_tree(&review.commit)?
++            {
++                return Err(StoreError::Refused(
++                    "the frozen review alternative no longer matches its candidate".into(),
++                ));
++            }
++            let Some(review_item) = review.item.as_deref() else {
+                 return Err(StoreError::Refused(
+-                    "a waiver needs an alternative with a candidate".into(),
++                    "a frozen review alternative must belong to one of the decision's work items"
++                        .into(),
+                 ));
+             };
+-            let tree = match self.git.object_kind(candidate)?.as_deref() {
+-                Some("commit") => self.git.commit_tree(candidate)?,
+-                _ => {
++            if !item
++                .links
++                .iter()
++                .any(|link| link.rel == "resolves" && link.id == review_item)
++            {
++                return Err(StoreError::Refused(
++                    "a frozen review alternative must belong to one of the decision's work items"
++                        .into(),
++                ));
++            }
++        }
++        if let Some(waiver) = &waive {
++            let tree = if let Some(review_id) = &chosen.review {
++                super::deliver::read_review_record(&self.git, review_id)
++                    .map_err(|error| StoreError::Refused(error.to_string()))?
++                    .tree
++            } else {
++                let Some(candidate) = &chosen.candidate else {
+                     return Err(StoreError::Refused(
+-                        "the waiver must name the chosen candidate's tree".into(),
++                        "a waiver needs an alternative with a candidate".into(),
+                     ));
++                };
++                match self.git.object_kind(candidate)?.as_deref() {
++                    Some("commit") => self.git.commit_tree(candidate)?,
++                    _ => {
++                        return Err(StoreError::Refused(
++                            "the waiver must name the chosen candidate's tree".into(),
++                        ));
++                    }
+                 }
+             };
+             if waiver.candidate_tree != tree {
+                 return Err(StoreError::Refused(
+                     "the waiver must name the chosen candidate's tree".into(),
+                 ));
+             }
+             if waiver.requirements.is_empty() {
+                 return Err(StoreError::Refused(
+                     "a waiver needs at least one requirement".into(),
+@@ -1905,22 +2010,36 @@ impl WorkItems {
+ ///
+ /// This is the store's compare-and-swap used by attributed writes, including a gated goal
+ /// closure recorded from another module. A moved ref is [`StoreError::Conflict`].
+ pub(super) fn commit_reviewed(
+     git: &Git,
+     ref_name: &str,
+     reviewed_tip: &str,
+     changes: &[(String, Option<Vec<u8>>)],
+     message: &str,
+ ) -> Result<Commit, StoreError> {
+-    let result = match action::commit_on_ref_expecting(
++    let lock = super::lock::Lock::acquire(git)?;
++    commit_reviewed_locked(git, &lock, ref_name, reviewed_tip, changes, message)
++}
++
++/// The same reviewed-tip commit while the caller already holds the project writer lock.
++pub(super) fn commit_reviewed_locked(
++    git: &Git,
++    lock: &super::lock::Lock,
++    ref_name: &str,
++    reviewed_tip: &str,
++    changes: &[(String, Option<Vec<u8>>)],
++    message: &str,
++) -> Result<Commit, StoreError> {
++    let result = match action::commit_on_ref_expecting_held(
+         git,
++        lock,
+         ref_name,
+         None,
+         Some(reviewed_tip),
+         changes,
+         message,
+         false,
+     ) {
+         Ok(result) => result,
+         Err(ActionError::RefMoved {
+             ref_name,
+@@ -2067,28 +2186,56 @@ fn marker_exists(path: &Path) -> Result<bool, StoreError> {
+         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+         Err(error) => Err(StoreError::Io(format!("could not check `{}`: {error}", path.display()))),
+     }
+ }
+ 
+ fn init_digest(bytes: &[u8]) -> String {
+     format!("{:x}", Sha256::digest(bytes))
+ }
+ 
+ /// Test-only interruption points for otherwise impossible interleavings.
+-#[cfg(test)]
+-pub(crate) mod test_hooks {
++#[cfg(any(test, feature = "test-support"))]
++pub mod test_hooks {
+     use std::cell::RefCell;
+ 
+     thread_local! {
++        static BEFORE_EDIT_LOAD: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+         static BEFORE_CHECKED_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+         static BEFORE_CARRY_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+         static AFTER_CONFIRMATION_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
++        static BEFORE_CLOSURE_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
++    }
++
++    /// Run once, after a command loaded an item and before it calls the store edit.
++    pub fn set_before_edit_load(hook: Box<dyn FnOnce()>) {
++        BEFORE_EDIT_LOAD.with(|slot| *slot.borrow_mut() = Some(hook));
++    }
++
++    #[allow(dead_code)]
++    pub(crate) fn before_edit_load() {
++        let hook = BEFORE_EDIT_LOAD.with(|slot| slot.borrow_mut().take());
++        if let Some(hook) = hook {
++            hook();
++        }
++    }
++
++    /// Run once, immediately before the gated goal closure commit.
++    pub fn set_before_closure_commit(hook: Box<dyn FnOnce()>) {
++        BEFORE_CLOSURE_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
++    }
++
++    #[allow(dead_code)]
++    pub(crate) fn before_closure_commit() {
++        let hook = BEFORE_CLOSURE_COMMIT.with(|slot| slot.borrow_mut().take());
++        if let Some(hook) = hook {
++            hook();
++        }
+     }
+ 
+     /// Run once, immediately before [`super::WorkItems::commit_on_reviewed_tip`].
+     pub fn set_before_checked_commit(hook: Box<dyn FnOnce()>) {
+         BEFORE_CHECKED_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+     }
+ 
+     /// Run once, immediately before one carry commit in [`super::WorkItems::carry_on_tip`].
+     pub fn set_before_carry_commit(hook: Box<dyn FnOnce()>) {
+         BEFORE_CARRY_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+@@ -2099,27 +2246,29 @@ pub(crate) mod test_hooks {
+         AFTER_CONFIRMATION_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
+     }
+ 
+     pub(super) fn before_checked_commit() {
+         let hook = BEFORE_CHECKED_COMMIT.with(|slot| slot.borrow_mut().take());
+         if let Some(hook) = hook {
+             hook();
+         }
+     }
+ 
++    #[allow(dead_code)]
+     pub(super) fn before_carry_commit() {
+         let hook = BEFORE_CARRY_COMMIT.with(|slot| slot.borrow_mut().take());
+         if let Some(hook) = hook {
+             hook();
+         }
+     }
+ 
++    #[allow(dead_code)]
+     pub(super) fn after_confirmation_commit() {
+         let hook = AFTER_CONFIRMATION_COMMIT.with(|slot| slot.borrow_mut().take());
+         if let Some(hook) = hook {
+             hook();
+         }
+     }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+@@ -2209,20 +2358,21 @@ mod tests {
+         let decision = store
+             .open_decision(
+                 &claude,
+                 "Which bracket",
+                 "",
+                 &[requirement.item.id.clone()],
+                 vec![Alternative {
+                     id: "a1".into(),
+                     title: "Thin bracket".into(),
+                     candidate: None,
++                    review: None,
+                     note: String::new(),
+                 }],
+             )
+             .unwrap();
+         let reviewed_tip = decision.commit.clone();
+ 
+         let hook_git = git.clone();
+         let hook_ref = decision.branch.clone();
+         test_hooks::set_before_checked_commit(Box::new(move || {
+             action::commit_on_ref(
+diff --git a/desktop/crates/project/tests/work_items_closure.rs b/desktop/crates/project/tests/work_items_closure.rs
+index 933818b..4281486 100644
+--- a/desktop/crates/project/tests/work_items_closure.rs
++++ b/desktop/crates/project/tests/work_items_closure.rs
+@@ -10,21 +10,20 @@ use intcad_project::work_items::{
+     Actor, Check, CheckResult, CreateDraft, Event, Git, Item, Link, WorkItems, close_goal,
+     deliver_goal, format, gate, kinds,
+ };
+ use serde_json::{Value, json};
+ use solidcraft_engine::Session;
+ 
+ const GOAL: &str = "goal-1";
+ const VOLUME: &str = "requirement-1";
+ const ENVELOPE: &str = "requirement-2";
+ const TICKET: &str = "ticket-1";
+-const DECISION: &str = "decision-1";
+ 
+ struct Project {
+     root: PathBuf,
+     git: Git,
+     base: String,
+     store: WorkItems,
+ }
+ 
+ impl Drop for Project {
+     fn drop(&mut self) {
+@@ -259,50 +258,20 @@ fn goal(requires: &[&str], target: Option<&str>) -> Item {
+ fn ticket(parent: &str) -> Item {
+     let mut item = Item::new(TICKET.into(), "ticket", "Rework the bracket".into());
+     item.links.push(Link {
+         rel: "parent".into(),
+         id: parent.into(),
+         extra: Default::default(),
+     });
+     item
+ }
+ 
+-fn waived_decision(requirement: &str, tree: &str) -> Item {
+-    let mut item = Item::new(DECISION.into(), "decision", "Waive the miss".into());
+-    item.links.push(Link {
+-        rel: "resolves".into(),
+-        id: requirement.into(),
+-        extra: Default::default(),
+-    });
+-    kinds::set_decision(
+-        &mut item,
+-        &kinds::DecisionSpec {
+-            alternatives: vec![kinds::Alternative {
+-                id: "a1".into(),
+-                title: "Ship anyway".into(),
+-                candidate: None,
+-                note: "the goal only needs stiffness".into(),
+-            }],
+-            choice: Some(kinds::Choice {
+-                alternative: "a1".into(),
+-                by: "alice".into(),
+-                reason: "the goal only needs stiffness".into(),
+-                waiver: Some(kinds::Waiver {
+-                    candidate_tree: tree.into(),
+-                    requirements: vec![requirement.into()],
+-                }),
+-            }),
+-        },
+-    );
+-    item
+-}
+-
+ fn envelope(limit: [f64; 3]) -> kinds::Constraint {
+     kinds::Constraint::Envelope {
+         path: "Bracket.sc".into(),
+         max_mm: limit,
+     }
+ }
+ 
+ fn volume(limit: f64) -> kinds::Constraint {
+     kinds::Constraint::VolumeLimit {
+         path: "Bracket.sc".into(),
+@@ -445,20 +414,124 @@ fn an_agent_closes_and_delivers_when_everything_passes() {
+     assert_eq!(receipt.kind, "delivery");
+     assert_eq!(receipt.actor, "agent claude for alice");
+     assert_eq!(receipt.extra["decision"], "evidence");
+     assert_eq!(receipt.extra["candidate"], json!(candidate.tree));
+     assert_eq!(receipt.extra["target_ref"], "refs/heads/main");
+     assert_eq!(receipt.extra["source"], json!(goal_tip));
+     assert_eq!(
+         project.git.ref_target("refs/heads/main").unwrap().unwrap(),
+         delivery.commit
+     );
++
++    // The typed evidence reader returns the exact frozen candidate the person or agent closed
++    // and delivered, with the recorded actor, verdicts, blockers and measurements.
++    let evidence = intcad_project::work_items::panel::read_closure_evidence(
++        &project.root,
++        GOAL,
++        &closed.commit,
++    )
++    .unwrap();
++    assert_eq!(evidence.len(), 1);
++    let record = &evidence[0];
++    assert_eq!(
++        record.status,
++        intcad_project::work_items::panel::ClosureEvidenceStatus::Verified,
++        "{record:?}"
++    );
++    assert_eq!(record.commit, closed.commit);
++    assert_eq!(record.candidate, candidate.commit);
++    assert_eq!(record.candidate_tree, candidate.tree);
++    assert_eq!(record.review, candidate.review);
++    assert_eq!(record.actor, "agent claude for alice");
++    assert_eq!(record.actor_provenance, "agent_reported_unverified");
++    assert!(record.blockers.is_empty(), "{record:?}");
++    assert_eq!(record.verdicts.len(), 2);
++    assert!(
++        record
++            .verdicts
++            .iter()
++            .all(|verdict| verdict.verdict == "pass"),
++        "{record:?}"
++    );
++    assert_eq!(record.measurements.len(), 2);
++    assert!(
++        record
++            .measurements
++            .iter()
++            .any(|check| check.inputs.method == check::VOLUME_METHOD),
++        "{record:?}"
++    );
++    assert!(
++        record
++            .measurements
++            .iter()
++            .any(|check| check.inputs.method == check::ENVELOPE_METHOD),
++        "{record:?}"
++    );
++}
++
++#[test]
++fn closure_evidence_distinguishes_malformed_and_stale_records() {
++    use intcad_project::work_items::panel::{ClosureEvidenceStatus, read_closure_evidence};
++
++    let project = Project::new("closure-evidence-status");
++    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
++    let closed = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
++    let evidence = read_closure_evidence(&project.root, GOAL, &closed.commit).unwrap();
++    assert_eq!(evidence.len(), 1);
++    assert_eq!(evidence[0].status, ClosureEvidenceStatus::Verified);
++
++    // A closure event without the gate or verification fields is malformed, never verified.
++    let malformed = Event::new("goal_closure", "alice".into(), None);
++    let bytes = format::event_bytes(&malformed).unwrap();
++    project.advance(
++        GOAL,
++        &[(Item::event_path(GOAL, "malformed-closure"), Some(bytes))],
++        "Work Items: comment on goal-1",
++        human(),
++    );
++    let tip = project
++        .git
++        .ref_target(&WorkItems::task_ref_for(GOAL))
++        .unwrap()
++        .unwrap();
++    let evidence = read_closure_evidence(&project.root, GOAL, &tip).unwrap();
++    assert_eq!(evidence.len(), 2);
++    assert!(
++        matches!(
++            evidence[1].status,
++            ClosureEvidenceStatus::Malformed(_)
++        ),
++        "{evidence:?}"
++    );
++
++    // A frozen review that no longer matches its candidate ref is stale, not verified.
++    let stale = Project::new("closure-evidence-stale");
++    let (_, stale_candidate) = build_passing(&stale, "refs/heads/main", false);
++    let stale_closed = close_goal(&stale.root, &agent_actor(), GOAL, &stale_candidate.review).unwrap();
++    stale
++        .git
++        .text(&[
++            "update-ref",
++            "-d",
++            &format!("refs/intcad/candidates/{}", stale_candidate.review),
++        ])
++        .unwrap();
++    let evidence = read_closure_evidence(&stale.root, GOAL, &stale_closed.commit).unwrap();
++    assert_eq!(evidence.len(), 1);
++    assert!(
++        matches!(
++            evidence[0].status,
++            ClosureEvidenceStatus::Stale(ref reason) if reason.contains("frozen review") || reason.contains("candidate")
++        ),
++        "{evidence:?}"
++    );
+ }
+ 
+ #[test]
+ fn an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiver() {
+     let project = Project::new("miss-waiver");
+     let requirement_tip = project.task(
+         ENVELOPE,
+         &project.base,
+         &confirmed(ENVELOPE, envelope([20.0, 30.0, 39.0])),
+         human(),
+@@ -484,43 +557,196 @@ fn an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiver() {
+     assert_eq!(
+         project
+             .git
+             .ref_target("refs/heads/task/goal-1")
+             .unwrap()
+             .unwrap(),
+         goal_tip,
+         "a refused closure records nothing"
+     );
+ 
+-    project.task(
+-        DECISION,
+-        &project.base,
+-        &waived_decision(ENVELOPE, &candidate.tree),
+-        human(),
++    // The frozen delivery candidate is the alternative, not a caller's assertion.
++    let association = project.store.open_decision(
++        &agent_actor(),
++        "Accept the miss",
++        "",
++        std::slice::from_ref(&ENVELOPE.to_string()),
++        vec![kinds::Alternative {
++            id: "a1".into(),
++            title: "Ship anyway".into(),
++            candidate: Some(candidate.commit.clone()),
++            review: Some(candidate.review.clone()),
++            note: "the goal only needs stiffness".into(),
++        }],
+     );
++    assert!(
++        association
++            .as_ref()
++            .map_err(|error| error.to_string())
++            .unwrap_err()
++            .contains("a frozen review alternative must belong to one of the decision's work items"),
++        "{association:?}"
++    );
++
++    let opened = project
++        .store
++        .open_decision(
++            &agent_actor(),
++            "Accept the miss",
++            "",
++            &[GOAL.to_string(), ENVELOPE.to_string()],
++            vec![kinds::Alternative {
++                id: "a1".into(),
++                title: "Ship anyway".into(),
++                candidate: Some(candidate.commit.clone()),
++                review: Some(candidate.review.clone()),
++                note: "the goal only needs stiffness".into(),
++            }],
++        )
++        .unwrap();
++    let decision = opened.item.id.clone();
++    let chosen = project
++        .store
++        .choose_decision(
++            &human_actor(),
++            &decision,
++            &opened.commit,
++            "a1",
++            "the goal only needs stiffness",
++            Some(kinds::Waiver {
++                candidate_tree: candidate.tree.clone(),
++                requirements: vec![ENVELOPE.to_string()],
++            }),
++        )
++        .unwrap();
++    let chosen_bytes = project
++        .git
++        .blob(&chosen.commit, &Item::path(&decision))
++        .unwrap()
++        .unwrap();
++    let spec = kinds::decision(&chosen_bytes).unwrap();
++    let choice = spec.choice.expect("the person chose");
++    assert_eq!(choice.alternative, "a1");
++    assert_eq!(
++        choice.waiver.as_ref().map(|waiver| waiver.candidate_tree.as_str()),
++        Some(candidate.tree.as_str()),
++        "the waiver names the review's exact candidate tree"
++    );
++
+     let closed = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+     assert!(closed.report.satisfied, "{:?}", closed.report.reasons());
+     let closure = project.closure(&closed.commit);
+     assert_eq!(verdict(&closure, ENVELOPE)["verdict"], "waived");
+-    assert_eq!(verdict(&closure, ENVELOPE)["decision"], DECISION);
++    assert_eq!(verdict(&closure, ENVELOPE)["decision"], decision);
+ 
+     let delivery = deliver_goal(
+         &project.root,
+         &agent_actor(),
+         GOAL,
+         &candidate.review,
+         &project.base,
+     )
+     .unwrap();
+     assert_eq!(project.receipt(&delivery).extra["decision"], "evidence");
+ }
+ 
++#[test]
++fn a_changed_candidate_cannot_reuse_a_waiver() {
++    let project = Project::new("changed-waiver");
++    let requirement_tip = project.task(
++        ENVELOPE,
++        &project.base,
++        &confirmed(ENVELOPE, envelope([20.0, 30.0, 39.0])),
++        human(),
++    );
++    let _goal_tip = project.task(
++        GOAL,
++        &requirement_tip,
++        &goal(&[ENVELOPE], Some("refs/heads/main")),
++        human(),
++    );
++    let candidate = project.freeze(GOAL, "refs/heads/main");
++    let opened = project
++        .store
++        .open_decision(
++            &agent_actor(),
++            "Accept the miss",
++            "",
++            &[GOAL.to_string(), ENVELOPE.to_string()],
++            vec![kinds::Alternative {
++                id: "a1".into(),
++                title: "Ship anyway".into(),
++                candidate: Some(candidate.commit.clone()),
++                review: Some(candidate.review.clone()),
++                note: "the goal only needs stiffness".into(),
++            }],
++        )
++        .unwrap();
++    project
++        .store
++        .choose_decision(
++            &human_actor(),
++            &opened.item.id,
++            &opened.commit,
++            "a1",
++            "the goal only needs stiffness",
++            Some(kinds::Waiver {
++                candidate_tree: candidate.tree.clone(),
++                requirements: vec![ENVELOPE.to_string()],
++            }),
++        )
++        .unwrap();
++    assert!(gate::evaluate(&project.git, GOAL, &candidate.commit).unwrap().satisfied);
++
++    // One more commit on the goal branch changes the frozen candidate's tree.
++    project.advance(
++        GOAL,
++        &[(
++            Item::event_path(GOAL, "after-the-waiver"),
++            Some(
++                format::event_bytes(&Event::new("comment", "alice".into(), Some("changed".into())))
++                    .unwrap(),
++            ),
++        )],
++        "Work Items: comment on goal-1",
++        human(),
++    );
++    let changed = project.freeze(GOAL, "refs/heads/main");
++    let moved_goal = project
++        .git
++        .ref_target(&WorkItems::task_ref_for(GOAL))
++        .unwrap()
++        .unwrap();
++    assert_ne!(changed.tree, candidate.tree);
++    let report = gate::evaluate(&project.git, GOAL, &changed.commit).unwrap();
++    assert!(
++        report.requirements.iter().any(|(id, verdict, _)| {
++            id == ENVELOPE && verdict == &gate::RequirementVerdict::Miss
++        }),
++        "the old waiver does not cover the changed tree: {report:?}"
++    );
++    let refused = close_goal(&project.root, &agent_actor(), GOAL, &changed.review).unwrap_err();
++    assert!(
++        refused.to_string().contains("misses its limit"),
++        "{refused}"
++    );
++    assert_eq!(
++        project
++            .git
++            .ref_target(&WorkItems::task_ref_for(GOAL))
++            .unwrap()
++            .unwrap(),
++        moved_goal,
++        "the refused closure leaves the goal branch alone"
++    );
++}
++
+ #[test]
+ fn an_agent_is_refused_with_no_confirmed_requirement_and_a_person_is_not() {
+     let project = Project::new("no-confirmed");
+     let requirement_tip = project.task(
+         ENVELOPE,
+         &project.base,
+         &pending(ENVELOPE, envelope([20.0, 30.0, 40.0])),
+         agent(),
+     );
+     let goal_tip = project.task(
+@@ -860,20 +1086,80 @@ fn a_goal_with_no_target_is_refused_for_both_actors() {
+             &project.base,
+         )
+         .unwrap_err();
+         assert_eq!(
+             refused.to_string(),
+             "this goal has no delivery target; a person sets it"
+         );
+     }
+ }
+ 
++#[test]
++fn a_deleted_destination_is_refused_instead_of_redirected() {
++    let project = Project::new("deleted-target");
++    let requirement_tip = project.task(
++        VOLUME,
++        &project.base,
++        &confirmed(VOLUME, volume(24_000.0)),
++        human(),
++    );
++    project
++        .git
++        .text(&["update-ref", "refs/heads/release", &project.base])
++        .unwrap();
++    let goal_tip = project.task(
++        GOAL,
++        &requirement_tip,
++        &goal(&[VOLUME], Some("refs/heads/release")),
++        human(),
++    );
++    let candidate = project.freeze(GOAL, "refs/heads/release");
++    let before_main = project.git.ref_target("refs/heads/main").unwrap();
++    project
++        .git
++        .text(&["update-ref", "-d", "refs/heads/release"])
++        .unwrap();
++
++    for actor in [human_actor(), agent_actor()] {
++        let refused = close_goal(&project.root, &actor, GOAL, &candidate.review).unwrap_err();
++        assert_eq!(
++            refused.to_string(),
++            "the goal or its target changed; review it again"
++        );
++        let refused = deliver_goal(
++            &project.root,
++            &actor,
++            GOAL,
++            &candidate.review,
++            &project.base,
++        )
++        .unwrap_err();
++        assert_eq!(
++            refused.to_string(),
++            "the goal or its target changed; review it again"
++        );
++    }
++    assert_eq!(
++        project.git.ref_target("refs/heads/main").unwrap(),
++        before_main,
++        "a missing destination never falls back to main"
++    );
++    assert_eq!(
++        project
++            .git
++            .ref_target(&WorkItems::task_ref_for(GOAL))
++            .unwrap()
++            .unwrap(),
++        goal_tip
++    );
++}
++
+ #[test]
+ fn the_receipt_says_evidence_and_names_the_agent() {
+     let project = Project::new("receipt");
+     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+     close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+     let delivery = deliver_goal(
+         &project.root,
+         &agent_actor(),
+         GOAL,
+         &candidate.review,
+@@ -985,20 +1271,198 @@ fn a_persons_edit_of_a_confirmed_requirement_is_carried_to_the_goal() {
+         &goal.item.id,
+         &candidate.review,
+     )
+     .unwrap_err();
+     assert_eq!(
+         refused.to_string(),
+         "the goal or its target changed; review it again"
+     );
+ }
+ 
++#[test]
++fn an_agent_goal_delivery_review_flows_through_the_integrate_command() {
++    let project = Project::new("goal-integrate");
++    let (_goal_tip, _first_candidate) = build_passing(&project, "refs/heads/main", true);
++    let mut session = Session::default();
++    session.path = Some(
++        project
++            .root
++            .join("Bracket.sc")
++            .to_string_lossy()
++            .into_owned(),
++    );
++    let host = command_host(Some("claude"));
++    let source = WorkItems::task_ref_for(GOAL);
++    let review = command::execute(
++        &mut session,
++        &host,
++        "work_item.integrate",
++        &json!({"source": source, "target": "refs/heads/main", "item": GOAL}),
++    )
++    .unwrap()
++    .unwrap();
++    let report = command::execute(
++        &mut session,
++        &host,
++        "work_item.gate",
++        &json!({"goal": GOAL, "review": review["review"]}),
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(report["candidate"], review["commit"]);
++    assert_eq!(report["satisfied"], true, "{report}");
++    let closed = command::execute(
++        &mut session,
++        &host,
++        "work_item.close_goal",
++        &json!({"goal": GOAL, "review": review["review"]}),
++    )
++    .unwrap()
++    .unwrap();
++    let delivered = command::execute(
++        &mut session,
++        &host,
++        "work_item.deliver_goal",
++        &json!({
++            "goal": GOAL, "review": review["review"],
++            "expectedTarget": project.base
++        }),
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(delivered["decision"], "evidence");
++    assert_ne!(closed["commit"], delivered["commit"]);
++
++    // The goal -> destination review is review-only; it never publishes onto a task.
++    let refused = command::execute(
++        &mut session,
++        &host,
++        "work_item.integrate_publish",
++        &json!({
++            "item": GOAL, "review": review["review"],
++            "expectedTarget": review["expectedTarget"]
++        }),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused
++            .to_string()
++            .contains("does not belong to the named task branch"),
++        "{refused}"
++    );
++    assert_eq!(
++        project
++            .git
++            .ref_target(&WorkItems::task_ref_for(GOAL))
++            .unwrap()
++            .unwrap(),
++        closed["commit"].as_str().unwrap(),
++        "the goal branch holds the review candidate plus its closure"
++    );
++}
++
++#[test]
++fn a_promisor_pack_blocks_delivery_before_publication() {
++    let project = Project::new("delivery-promisor");
++    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
++    let main_before = project.git.ref_target("refs/heads/main").unwrap();
++    let marker = project
++        .git
++        .git_dir()
++        .join("objects/pack/pack-unavailable.promisor");
++    std::fs::write(&marker, []).unwrap();
++    let refused = deliver_goal(
++        &project.root,
++        &human_actor(),
++        GOAL,
++        &candidate.review,
++        &project.base,
++    )
++    .unwrap_err();
++    assert!(
++        refused.to_string().contains("promisor"),
++        "delivery must fail closed on incomplete evidence: {refused}"
++    );
++    assert_eq!(
++        project.git.ref_target("refs/heads/main").unwrap(),
++        main_before,
++        "nothing is published before the evidence prerequisite holds"
++    );
++    std::fs::remove_file(marker).unwrap();
++    deliver_goal(
++        &project.root,
++        &human_actor(),
++        GOAL,
++        &candidate.review,
++        &project.base,
++    )
++    .unwrap();
++}
++
++#[test]
++#[cfg(feature = "test-support")]
++fn closure_revalidates_its_inputs_under_the_writer_lock() {
++    let project = Project::new("closure-revalidate");
++    let (goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
++    let requirement_reference = WorkItems::task_ref_for(VOLUME);
++    let requirement_tip = project.git.resolve(&requirement_reference).unwrap();
++    let requirement_path = Item::path(VOLUME);
++    let root = project.root.clone();
++    intcad_project::work_items::set_test_before_closure_commit(Box::new(move || {
++        let git = Git::open(&root).unwrap();
++        let bytes = git
++            .blob(&requirement_tip, &requirement_path)
++            .unwrap()
++            .unwrap();
++        let mut item = format::parse_item(&bytes).unwrap();
++        item.title = "A concurrent person's revision".into();
++        let tree = git
++            .tree_from(
++                Some(&requirement_tip),
++                &[(requirement_path, Some(format::item_bytes(&item).unwrap()))],
++            )
++            .unwrap();
++        let moved = git
++            .commit_object(&tree, std::slice::from_ref(&requirement_tip), "concurrent edit\n")
++            .unwrap();
++        git
++            .text(&["update-ref", &requirement_reference, &moved, &requirement_tip])
++            .unwrap();
++    }));
++    let refused = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap_err();
++    assert!(
++        refused
++            .to_string()
++            .contains("the Work Items evidence changed during closure"),
++        "{refused}"
++    );
++    assert_eq!(
++        project
++            .git
++            .ref_target(&WorkItems::task_ref_for(GOAL))
++            .unwrap()
++            .unwrap(),
++        goal_tip,
++        "a refused closure records nothing"
++    );
++    assert!(
++        project
++            .store
++            .events_at(GOAL, &goal_tip)
++            .unwrap()
++            .iter()
++            .all(|event| event.kind != "goal_closure"),
++        "no closure claim lands"
++    );
++}
++
+ mod check {
+     pub const VOLUME_METHOD: &str = "intcad.engine.single_box_volume";
+     pub const ENVELOPE_METHOD: &str = "intcad.engine.single_box_envelope";
+ }
+ 
+ fn command_host(agent: Option<&str>) -> Host {
+     Host {
+         enabled: true,
+         account: Some(Person {
+             account: "alice".into(),
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 3a6f302..5f7da18 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -3767,23 +3767,27 @@ fn panel_publication_moves_only_the_exact_unchecked_out_task() {
+     assert!(publish(&mut panel).is_err());
+     assert_eq!(git.resolve("HEAD").unwrap(), target);
+     git.text(&["checkout", "-q", "main"]).unwrap();
+     let linked = git.private("test-publish").unwrap().join("task-checkout");
+     git.text(&["worktree", "add", "--quiet", linked.to_str().unwrap(), &format!("task/{item}")]).unwrap();
+     assert!(publish(&mut panel).is_err());
+     assert_eq!(Git::open(&linked).unwrap().resolve("HEAD").unwrap(), target);
+     git.worktree_remove(&linked).unwrap();
+     assert_eq!(git.text(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"]).unwrap(), shared_refs);
+     let agent = Host { agent: Some("claude".into()), ..host.clone() };
+-    panel
++    let refused = panel
+         .publish_comparison(&agent, &context, comparison, candidate)
+-        .unwrap();
++        .unwrap_err();
++    assert!(
++        refused.contains("an agent can only publish a review it froze"),
++        "{refused}"
++    );
+     publish(&mut panel).unwrap();
+     assert_eq!(git.resolve(&task).unwrap(), candidate);
+     assert_eq!(git.text(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"]).unwrap(),
+         shared_refs.replace(&format!("{task} {target}"), &format!("{task} {candidate}")));
+     assert_eq!(git.resolve("HEAD").unwrap(), old_head);
+     assert_eq!(git.status().unwrap(), old_status);
+     assert_eq!(git.commit_tree(candidate).unwrap(), reviewed_tree, "no delivery receipt or extra files");
+     assert_eq!(serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comparison"]["published"], true);
+     panel.cancel_comparison(&context, comparison).unwrap();
+     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+@@ -3936,20 +3940,382 @@ fn task_publication_rejects_stale_refs_and_publishes_only_the_frozen_contributio
+     std::fs::remove_file(journal).unwrap();
+     let next_published = publish(&mut session, next_request).unwrap();
+     assert_eq!(next_published["commit"], next["commit"]);
+     assert_eq!(git.resolve("HEAD").unwrap(), next["commit"].as_str().unwrap());
+     assert_eq!(git.text(&["write-tree"]).unwrap(), next["candidate"].as_str().unwrap());
+     assert_eq!(std::fs::read(path.join("next.txt")).unwrap(), b"second contribution\n");
+     assert_eq!(git.text(&["status", "--porcelain=v1"]).unwrap(), "");
+     std::fs::remove_dir_all(path).unwrap();
+ }
+ 
++#[test]
++fn an_agent_integrates_publishes_and_guards_work_records_through_commands() {
++    let (path, mut session) = project();
++    let agent = agent_host("alice", "claude");
++    let human = signed_in("alice");
++    let call = |session: &mut Session, host: &Host, command: &str, params| {
++        command::execute(session, host, command, &params).unwrap()
++    };
++    let created = call(
++        &mut session,
++        &agent,
++        "work_item.create",
++        json!({"kind": "ticket", "title": "Bracket"}),
++    )
++    .unwrap();
++    let item = created["item"]["id"].as_str().unwrap().to_string();
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let task = format!("refs/heads/task/{item}");
++    let base = git.resolve(&task).unwrap();
++    let work = format!(
++        "refs/heads/work/{item}/{}",
++        intcad_project::work_items::format::new_id()
++    );
++    let tree = git
++        .tree_from(
++            Some(&base),
++            &[("notes.txt".into(), Some(b"contribution\n".to_vec()))],
++        )
++        .unwrap();
++    let source = git
++        .commit_object(&tree, &[base.clone()], "contribution\n")
++        .unwrap();
++    git.text(&["update-ref", &work, &source]).unwrap();
++    let review = call(
++        &mut session,
++        &agent,
++        "work_item.integrate",
++        json!({"source": work, "target": task, "item": item}),
++    )
++    .unwrap();
++    let published = call(
++        &mut session,
++        &agent,
++        "work_item.integrate_publish",
++        json!({
++            "item": item, "review": review["review"],
++            "expectedTarget": review["expectedTarget"]
++        }),
++    )
++    .unwrap();
++    assert_eq!(published["commit"], review["commit"]);
++    assert_eq!(git.resolve(&task).unwrap(), review["commit"]);
++    assert_eq!(
++        committed_actor(&git, review["commit"].as_str().unwrap()),
++        Some(agent_actor("alice", "claude"))
++    );
++
++    // A contribution cannot rewrite or add a Work Items record the owning branch does not hold.
++    let current_tip = git.resolve(&task).unwrap();
++    let mut forged_item = intcad_project::work_items::format::parse_item(
++        &git.blob(
++            &current_tip,
++            &intcad_project::work_items::Item::path(&item),
++        )
++        .unwrap()
++        .unwrap(),
++    )
++    .unwrap();
++    forged_item.title = "Forged".into();
++    let forged_bytes = intcad_project::work_items::format::item_bytes(&forged_item).unwrap();
++    for (label, changes) in [
++        (
++            "rewrite the ticket",
++            vec![(
++                intcad_project::work_items::Item::path(&item),
++                Some(forged_bytes),
++            )],
++        ),
++        (
++            "add another record",
++            vec![(
++                intcad_project::work_items::Item::path("forged-record"),
++                Some(b"{\"v\":1,\"id\":\"forged-record\",\"kind\":\"ticket\",\"title\":\"Forged\"}\n".to_vec()),
++            )],
++        ),
++    ] {
++        let current = git.resolve(&task).unwrap();
++        let forged_work = format!(
++            "refs/heads/work/{item}/{}",
++            intcad_project::work_items::format::new_id()
++        );
++        let forged_tree = git.tree_from(Some(&current), &changes).unwrap();
++        let forged = git
++            .commit_object(&forged_tree, &[current], "forged contribution\n")
++            .unwrap();
++        git.text(&["update-ref", &forged_work, &forged]).unwrap();
++        let before = git.resolve(&task).unwrap();
++        let refused = command::execute(
++            &mut session,
++            &agent,
++            "work_item.integrate",
++            &json!({"source": forged_work, "target": task, "item": item}),
++        )
++        .unwrap()
++        .unwrap_err();
++        let text = refused.to_string();
++        assert!(
++            text.contains("automatic integration cannot"),
++            "{label}: {text}"
++        );
++        assert_eq!(git.resolve(&task).unwrap(), before, "{label}: nothing landed");
++    }
++
++    // An agent cannot resolve a Work Items record through a conflict choice.
++    let current = git.resolve(&task).unwrap();
++    let mut edited = intcad_project::work_items::Item::new(item.clone(), "ticket", "Source side".into());
++    edited.key = Some("T01".into());
++    let source_bytes = intcad_project::work_items::format::item_bytes(&edited).unwrap();
++    let conflict_work = format!(
++        "refs/heads/work/{item}/{}",
++        intcad_project::work_items::format::new_id()
++    );
++    let conflict_tree = git
++        .tree_from(
++            Some(&current),
++            &[(intcad_project::work_items::Item::path(&item), Some(source_bytes))],
++        )
++        .unwrap();
++    let conflict_source = git
++        .commit_object(&conflict_tree, &[current.clone()], "source side\n")
++        .unwrap();
++    git.text(&["update-ref", &conflict_work, &conflict_source]).unwrap();
++    let mut target_item = call(
++        &mut session,
++        &human,
++        "work_item.inspect",
++        json!({"id": item}),
++    )
++    .unwrap()["item"]
++        .clone();
++    target_item["title"] = json!("Target side");
++    let target_bytes = serde_json::to_vec_pretty(&target_item).unwrap();
++    let target_tree = git
++        .tree_from(
++            Some(&current),
++            &[(
++                intcad_project::work_items::Item::path(&item),
++                Some(target_bytes),
++            )],
++        )
++        .unwrap();
++    let target_side = git
++        .commit_object(&target_tree, &[current.clone()], "target side\n")
++        .unwrap();
++    git
++        .text(&["update-ref", &task, &target_side, &current])
++        .unwrap();
++    let refused = command::execute(
++        &mut session,
++        &agent,
++        "work_item.integrate",
++        &json!({
++            "source": conflict_work, "target": task, "item": item,
++            "resolutions": [{
++                "path": intcad_project::work_items::Item::path(&item),
++                "choice": "incoming"
++            }]
++        }),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused
++            .to_string()
++            .contains("an agent cannot resolve Work Items records in an integration"),
++        "{refused}"
++    );
++    assert_eq!(git.resolve(&task).unwrap(), target_side, "nothing landed");
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn an_agent_integrates_a_child_ticket_into_its_parent_goal_through_commands() {
++    let (path, mut session) = project();
++    let agent = agent_host("alice", "claude");
++    let goal = command::execute(
++        &mut session,
++        &agent,
++        "work_item.create",
++        &json!({"kind": "goal", "title": "Ship the bracket"}),
++    )
++    .unwrap()
++    .unwrap();
++    let goal_id = goal["item"]["id"].as_str().unwrap().to_string();
++    let ticket = command::execute(
++        &mut session,
++        &agent,
++        "work_item.create",
++        &json!({
++            "kind": "ticket", "title": "Bracket work",
++            "links": [{"rel": "parent", "id": goal_id}]
++        }),
++    )
++    .unwrap()
++    .unwrap();
++    let ticket_id = ticket["item"]["id"].as_str().unwrap().to_string();
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let ticket_task = format!("refs/heads/task/{ticket_id}");
++    let goal_task = format!("refs/heads/task/{goal_id}");
++    let ticket_tip = git.resolve(&ticket_task).unwrap();
++    let ticket_tree = git
++        .tree_from(
++            Some(&ticket_tip),
++            &[("notes.txt".into(), Some(b"ticket work\n".to_vec()))],
++        )
++        .unwrap();
++    let ticket_work = git
++        .commit_object(&ticket_tree, &[ticket_tip.clone()], "ticket work\n")
++        .unwrap();
++    git
++        .text(&["update-ref", &ticket_task, &ticket_work, &ticket_tip])
++        .unwrap();
++
++    let review = command::execute(
++        &mut session,
++        &agent,
++        "work_item.integrate",
++        &json!({"source": ticket_task, "target": goal_task, "item": goal_id}),
++    )
++    .unwrap()
++    .unwrap();
++    let published = command::execute(
++        &mut session,
++        &agent,
++        "work_item.integrate_publish",
++        &json!({
++            "item": goal_id, "review": review["review"],
++            "expectedTarget": review["expectedTarget"]
++        }),
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(published["commit"], review["commit"]);
++    let goal_tip = git.resolve(&goal_task).unwrap();
++    assert_eq!(goal_tip, review["commit"]);
++    assert!(
++        git.blob(&goal_tip, &intcad_project::work_items::Item::path(&ticket_id))
++            .unwrap()
++            .is_some(),
++        "the child ticket record is integrated into the goal branch"
++    );
++    assert_eq!(
++        git.blob(&goal_tip, "notes.txt").unwrap().unwrap(),
++        b"ticket work\n"
++    );
++
++    // Only a child ticket's task may integrate into its parent goal.
++    let sibling = format!(
++        "refs/heads/sibling/{}",
++        intcad_project::work_items::format::new_id()
++    );
++    let sibling_base = git.resolve("refs/heads/main").unwrap();
++    let sibling_tree = git
++        .tree_from(Some(&sibling_base), &[("other.txt".into(), Some(b"other\n".to_vec()))])
++        .unwrap();
++    let sibling_tip = git
++        .commit_object(&sibling_tree, &[sibling_base], "sibling\n")
++        .unwrap();
++    git.text(&["update-ref", &sibling, &sibling_tip]).unwrap();
++    let refused = command::execute(
++        &mut session,
++        &agent,
++        "work_item.integrate",
++        &json!({"source": sibling, "target": goal_task, "item": goal_id}),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused
++            .to_string()
++            .contains("an agent integrates only its item's contribution into its own task, or a child ticket into its parent goal"),
++        "{refused}"
++    );
++    assert_eq!(git.resolve(&goal_task).unwrap(), goal_tip);
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn an_agent_cannot_publish_a_review_a_person_froze() {
++    let (path, mut session) = project();
++    let human = signed_in("alice");
++    let agent = agent_host("alice", "claude");
++    let created = command::execute(
++        &mut session,
++        &human,
++        "work_item.create",
++        &json!({"kind": "ticket", "title": "Bracket"}),
++    )
++    .unwrap()
++    .unwrap();
++    let item = created["item"]["id"].as_str().unwrap().to_string();
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let task = format!("refs/heads/task/{item}");
++    let base = git.resolve(&task).unwrap();
++    let work = format!(
++        "refs/heads/work/{item}/{}",
++        intcad_project::work_items::format::new_id()
++    );
++    let tree = git
++        .tree_from(Some(&base), &[("notes.txt".into(), Some(b"person\n".to_vec()))])
++        .unwrap();
++    let source = git
++        .commit_object(&tree, &[base.clone()], "person contribution\n")
++        .unwrap();
++    git.text(&["update-ref", &work, &source]).unwrap();
++    let review = command::execute(
++        &mut session,
++        &human,
++        "work_item.integrate",
++        &json!({"source": work, "target": task, "item": item}),
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(
++        committed_actor(&git, review["commit"].as_str().unwrap()),
++        Some(human_actor("alice")),
++        "the frozen review belongs to the person"
++    );
++    let before = git.resolve(&task).unwrap();
++    let refused = command::execute(
++        &mut session,
++        &agent,
++        "work_item.integrate_publish",
++        &json!({
++            "item": item, "review": review["review"],
++            "expectedTarget": review["expectedTarget"]
++        }),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused
++            .to_string()
++            .contains("an agent can only publish a review it froze"),
++        "{refused}"
++    );
++    assert_eq!(git.resolve(&task).unwrap(), before, "nothing landed");
++    let published = command::execute(
++        &mut session,
++        &human,
++        "work_item.integrate_publish",
++        &json!({
++            "item": item, "review": review["review"],
++            "expectedTarget": review["expectedTarget"]
++        }),
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(published["commit"], review["commit"]);
++    std::fs::remove_dir_all(path).unwrap();
++}
++
+ #[test]
+ fn integration_command_resumes_only_the_named_checkpoint() {
+     let (path, mut session) = project();
+     let host = signed_in("fixture");
+     let git = intcad_project::work_items::Git::open(&path).unwrap();
+     let item = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+     let definition = intcad_project::work_items::Item::new(item.into(), "ticket", "Bracket".into());
+     let item_path = intcad_project::work_items::Item::path(item);
+     let full = path.join(&item_path);
+     std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+@@ -5026,20 +5392,218 @@ fn legacy_delivery_commit_ends_with_its_actor_and_refuses_an_agent() {
+     let refused = command::execute(&mut session, &agent, "work_item.deliver", &confirm)
+         .unwrap()
+         .unwrap_err();
+     assert!(
+         refused.to_string().contains("an agent delivers a goal through deliver_goal"),
+         "{refused}"
+     );
+     std::fs::remove_dir_all(path).unwrap();
+ }
+ 
++#[test]
++#[cfg(feature = "test-support")]
++fn a_human_edit_without_seen_keeps_a_concurrent_person_s_edits() {
++    let (path, mut session) = project();
++    let human = signed_in("alice");
++    let created = command::execute(
++        &mut session,
++        &human,
++        "work_item.create",
++        &json!({"kind": "ticket", "title": "Bracket"}),
++    )
++    .unwrap()
++    .unwrap();
++    let id = created["item"]["id"].as_str().unwrap().to_string();
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let reference = format!("refs/heads/task/{id}");
++    let seen = git.resolve(&reference).unwrap();
++    let concurrent = id.clone();
++    let concurrent_reference = reference.clone();
++    let concurrent_root = path.clone();
++    intcad_project::work_items::set_test_before_edit_load(Box::new(move || {
++        let store = intcad_project::work_items::WorkItems::open(&concurrent_root).unwrap();
++        let mut item = store.load(&concurrent).unwrap().item.unwrap();
++        item.title = "Edited by the other person".into();
++        store
++            .edit_as(
++                &intcad_project::work_items::Actor::human("bob").unwrap(),
++                &item,
++                Some(&seen),
++                None,
++            )
++            .unwrap();
++        assert_ne!(
++            store.git().resolve(&concurrent_reference).unwrap(),
++            seen,
++            "the hook must move the branch"
++        );
++    }));
++    let refused = command::execute(
++        &mut session,
++        &human,
++        "work_item.edit",
++        &json!({"id": id, "title": "Edited by this person"}),
++    )
++    .unwrap()
++    .unwrap_err();
++    let text = refused.to_string();
++    assert!(
++        text.contains("moved from") && text.contains("reload the item before recording"),
++        "{text}"
++    );
++    let tip = git.resolve(&reference).unwrap();
++    let bytes = git
++        .blob(&tip, &intcad_project::work_items::Item::path(&id))
++        .unwrap()
++        .unwrap();
++    let item = intcad_project::work_items::format::parse_item(&bytes).unwrap();
++    assert_eq!(
++        item.title, "Edited by the other person",
++        "the concurrent person's edit is preserved"
++    );
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn an_agent_edit_needs_the_revision_it_read() {
++    let (path, mut session) = project();
++    let human = signed_in("alice");
++    let agent = agent_host("alice", "claude");
++    let created = command::execute(
++        &mut session,
++        &human,
++        "work_item.create",
++        &json!({"kind": "ticket", "title": "Bracket"}),
++    )
++    .unwrap()
++    .unwrap();
++    let id = created["item"]["id"].as_str().unwrap().to_string();
++    let refused = command::execute(
++        &mut session,
++        &agent,
++        "work_item.edit",
++        &json!({"id": id, "title": "Agent revision"}),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused
++            .to_string()
++            .contains("an agent edit needs the revision it read"),
++        "{refused}"
++    );
++    let edited = command::execute(
++        &mut session,
++        &agent,
++        "work_item.edit",
++        &json!({"id": id, "title": "Agent revision", "seen": created["commit"]}),
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(edited["item"]["title"], "Agent revision");
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn titles_and_reasons_cannot_inject_work_item_trailers() {
++    let (path, mut session) = project();
++    let human = signed_in("alice");
++    let agent = agent_host("alice", "claude");
++    for host in [&human, &agent] {
++        let refused = command::execute(
++            &mut session,
++            host,
++            "work_item.create",
++            &json!({"kind": "ticket", "title": "Bracket\n\nWork-Items-Actor: mallory"}),
++        )
++        .unwrap()
++        .unwrap_err();
++        assert!(
++            refused
++                .to_string()
++                .contains("a commit message cannot contain Work-Items trailers"),
++            "{refused}"
++        );
++    }
++    let created = command::execute(
++        &mut session,
++        &human,
++        "work_item.create",
++        &json!({"kind": "ticket", "title": "Bracket"}),
++    )
++    .unwrap()
++    .unwrap();
++    let id = created["item"]["id"].as_str().unwrap().to_string();
++    let seen = created["commit"].as_str().unwrap().to_string();
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let reference = format!("refs/heads/task/{id}");
++    for host in [&human, &agent] {
++        let refused = command::execute(
++            &mut session,
++            host,
++            "work_item.edit",
++            &json!({
++                "id": id, "seen": seen,
++                "why": "the bracket is stiff\n\nWork-Items-Actor: mallory"
++            }),
++        )
++        .unwrap()
++        .unwrap_err();
++        assert!(
++            refused
++                .to_string()
++                .contains("a commit message cannot contain Work-Items trailers"),
++            "{refused}"
++        );
++    }
++    assert_eq!(
++        git.resolve(&reference).unwrap(),
++        seen,
++        "a refused message records nothing"
++    );
++
++    // Legacy data that already carries such a line stays readable.
++    let mut legacy = intcad_project::work_items::Item::new(
++        "legacy-trailer".into(),
++        "ticket",
++        "Old title\n\nWork-Items-Actor: mallory".into(),
++    );
++    legacy.key = Some("T09".into());
++    let bytes = intcad_project::work_items::format::item_bytes(&legacy).unwrap();
++    let tree = git
++        .tree_from(
++            Some(&seen),
++            &[(intcad_project::work_items::Item::path(&legacy.id), Some(bytes))],
++        )
++        .unwrap();
++    let tip = git
++        .commit_object(&tree, &[seen.clone()], "legacy record\n")
++        .unwrap();
++    git
++        .text(&["update-ref", "refs/heads/task/legacy-trailer", &tip])
++        .unwrap();
++    let inspected = command::execute(
++        &mut session,
++        &human,
++        "work_item.inspect",
++        &json!({"id": "legacy-trailer"}),
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(inspected["item"]["title"], legacy.title);
++    let _ = intcad_project::work_items::WorkItems::open(&path)
++        .unwrap()
++        .load("legacy-trailer")
++        .unwrap();
++    std::fs::remove_dir_all(path).unwrap();
++}
++
+ #[test]
+ fn edit_refuses_a_goal_delivery_target() {
+     let (path, mut session) = project();
+     let human = signed_in("alice");
+     let goal = command::execute(
+         &mut session,
+         &human,
+         "work_item.create",
+         &json!({"kind": "goal", "title": "Ship the bracket"}),
+     )
+diff --git a/desktop/crates/project/tests/work_items_gate.rs b/desktop/crates/project/tests/work_items_gate.rs
+index 9b8d1b9..a62e83b 100644
+--- a/desktop/crates/project/tests/work_items_gate.rs
++++ b/desktop/crates/project/tests/work_items_gate.rs
+@@ -290,20 +290,21 @@ fn decision(resolves: &[&str], choice: Option<kinds::Choice>) -> Item {
+             extra: Default::default(),
+         })
+         .collect();
+     kinds::set_decision(
+         &mut item,
+         &kinds::DecisionSpec {
+             alternatives: vec![kinds::Alternative {
+                 id: "a1".into(),
+                 title: "Thin bracket".into(),
+                 candidate: None,
++                review: None,
+                 note: "it is enough".into(),
+             }],
+             choice,
+         },
+     );
+     item
+ }
+ 
+ fn waiver(tree: &str, requirements: &[&str]) -> kinds::Choice {
+     kinds::Choice {
+@@ -545,20 +546,62 @@ fn a_requirement_missing_from_the_candidate_is_reported() {
+     assert!(!report.satisfied);
+     assert!(
+         report
+             .reasons()
+             .contains(&format!("requirement {REQUIREMENT} is not in the candidate")),
+         "{:?}",
+         report.reasons()
+     );
+ }
+ 
++#[test]
++fn a_legacy_embedded_requirement_reports_a_missing_task_branch() {
++    let project = Project::new("legacy-embedded");
++    let mut requirement = Item::new(REQUIREMENT.into(), "requirement", "Volume limit".into());
++    requirement
++        .extra
++        .insert("volume_limit".into(), json!({"path": "Bracket.sc", "max_mm3": 24_000.0}));
++    let goal = goal_with(&[REQUIREMENT]);
++    // The legacy panel writer put both definitions on the goal branch and never made a
++    // requirement task branch. The gate must say exactly that instead of misreporting the
++    // requirement as absent from the candidate.
++    let tree = project
++        .git
++        .tree_from(
++            Some(&project.base),
++            &[item_change(&goal), item_change(&requirement)],
++        )
++        .unwrap();
++    let tip = project
++        .git
++        .commit_object(&tree, std::slice::from_ref(&project.base), "legacy goal candidate\n")
++        .unwrap();
++    project
++        .git
++        .text(&["update-ref", &format!("refs/heads/task/{GOAL}"), &tip])
++        .unwrap();
++
++    let report = gate::evaluate(&project.git, GOAL, &tip).unwrap();
++    let (_, verdict, check) = report_for(&report, REQUIREMENT);
++    assert_eq!(verdict, &gate::RequirementVerdict::MissingTaskBranch);
++    assert!(check.is_none());
++    assert_eq!(report.confirmed_requirements, 0);
++    assert!(!report.satisfied);
++    assert!(
++        report
++            .reasons()
++            .contains(&format!("requirement {REQUIREMENT} has no task branch")),
++        "{:?}",
++        report.reasons()
++    );
++}
++
+ #[test]
+ fn a_requirement_edited_only_on_the_goal_branch_is_refused() {
+     let project = Project::new("shadow");
+     let requirement = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));
+     project.task(REQUIREMENT, &project.base, &requirement, human());
+     let goal = goal_with(&[REQUIREMENT]);
+     let goal_tip = project.task(GOAL, &project.base, &goal, human());
+     // The candidate carries a weaker definition that exists only on the goal side.
+     let relaxed = confirmed(REQUIREMENT, envelope([100.0, 100.0, 100.0]));
+     let (candidate, _) = project.candidate(&goal_tip, &[item_change(&relaxed)]);
+@@ -1031,20 +1074,50 @@ fn a_partial_clone_is_refused() {
+         .git
+         .text(&["config", "remote.origin.promisor", "true"])
+         .unwrap();
+     let error = gate::evaluate(&project.git, GOAL, &project.base).unwrap_err();
+     assert!(
+         error.to_string().contains("partial clone"),
+         "{error}"
+     );
+ }
+ 
++#[test]
++fn a_shallow_or_promisor_repository_cannot_evaluate_evidence() {
++    let project = Project::new("incomplete-evidence");
++    let goal = goal_with(&[]);
++    let tip = project.task(GOAL, &project.base, &goal, human());
++    let report = gate::evaluate(&project.git, GOAL, &tip).unwrap();
++    assert!(report.satisfied, "{:?}", report.reasons());
++
++    std::fs::write(project.git.git_dir().join("shallow"), format!("{tip}\n")).unwrap();
++    let error = gate::evaluate(&project.git, GOAL, &tip).unwrap_err();
++    assert!(
++        error.to_string().contains("shallow"),
++        "a shallow repository has incomplete evidence: {error}"
++    );
++    std::fs::remove_file(project.git.git_dir().join("shallow")).unwrap();
++
++    let marker = project
++        .git
++        .git_dir()
++        .join("objects/pack/pack-unavailable.promisor");
++    std::fs::write(&marker, []).unwrap();
++    let error = gate::evaluate(&project.git, GOAL, &tip).unwrap_err();
++    assert!(
++        error.to_string().contains("promisor"),
++        "a promisor pack has incomplete evidence: {error}"
++    );
++    std::fs::remove_file(marker).unwrap();
++    assert!(gate::evaluate(&project.git, GOAL, &tip).unwrap().satisfied);
++}
++
+ #[test]
+ fn a_candidate_not_on_the_goal_branch_is_refused() {
+     let project = Project::new("off-branch");
+     let requirement = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));
+     project.task(REQUIREMENT, &project.base, &requirement, human());
+     let goal = goal_with(&[REQUIREMENT]);
+     project.task(GOAL, &project.base, &goal, human());
+     let (candidate, _) = project.candidate(
+         &project.base,
+         &[item_change(&goal), item_change(&requirement)],
+diff --git a/desktop/crates/project/tests/work_items_git.rs b/desktop/crates/project/tests/work_items_git.rs
+index 1e33764..12b5003 100644
+--- a/desktop/crates/project/tests/work_items_git.rs
++++ b/desktop/crates/project/tests/work_items_git.rs
+@@ -243,20 +243,82 @@ fn a_goal_without_a_target_starts_from_the_main_worktrees_branch() {
+     let created = linked_store
+         .create_as(&human(), item_draft("requirement", "From the linked worktree"))
+         .unwrap();
+     assert_eq!(
+         git.parents(&created.commit).unwrap(),
+         vec![main_tip],
+         "the base is the main worktree's attached branch, not this linked one"
+     );
+ }
+ 
++#[test]
++fn a_new_goal_persists_the_default_delivery_target_once() {
++    let (repo, git) = project("goal-default-target");
++    let store = open_store(&git);
++    let main = git.resolve("refs/heads/main").unwrap();
++    let created = store
++        .create_as(&agent(), item_draft("goal", "Ship the bracket"))
++        .unwrap();
++    let bytes = git
++        .blob(&created.commit, &Item::path(&created.item.id))
++        .unwrap()
++        .unwrap();
++    let spec = kinds::goal(&bytes).unwrap();
++    assert_eq!(
++        spec.delivery_target.as_deref(),
++        Some("refs/heads/main"),
++        "the app resolves and persists the project default once"
++    );
++    assert_eq!(
++        git.parents(&created.commit).unwrap(),
++        vec![main.clone()],
++        "the branch starts from the same commit the recorded target names"
++    );
++    assert_eq!(
++        created.item.extra.get("delivery_target").and_then(|value| value.as_str()),
++        Some("refs/heads/main")
++    );
++
++    // A later checkout change cannot change what this goal already recorded.
++    repo.run(&["switch", "-c", "side"]);
++    repo.write("side.txt", b"side work\n");
++    let side = repo.commit_all("side work");
++    assert_ne!(side, main);
++    let reread = open_store(&git)
++        .load_at(&created.item.id, &created.commit)
++        .unwrap();
++    assert_eq!(
++        kinds::goal(&format::item_bytes(&reread).unwrap())
++            .unwrap()
++            .delivery_target
++            .as_deref(),
++        Some("refs/heads/main"),
++        "the target is read from the goal, not from the current checkout"
++    );
++}
++
++#[test]
++fn an_agent_cannot_choose_a_goals_delivery_target_at_creation() {
++    let (_repo, git) = project("goal-agent-target");
++    let store = open_store(&git);
++    let mut draft = item_draft("goal", "Ship the release");
++    draft
++        .extra
++        .insert("delivery_target".into(), json!("refs/heads/main"));
++    let error = store.create_as(&agent(), draft).unwrap_err();
++    assert_eq!(
++        error.to_string(),
++        "only a person sets a goal's delivery target"
++    );
++    assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
++}
++
+ #[test]
+ fn a_detached_main_worktree_has_no_default_branch() {
+     let (repo, git) = project("detached-main");
+     let store = open_store(&git);
+     repo.run(&["checkout", "--detach"]);
+     let error = store
+         .create_as(&human(), item_draft("requirement", "No base"))
+         .unwrap_err();
+     assert_eq!(
+         error.to_string(),
+@@ -1281,20 +1343,21 @@ fn confirming_reports_unreadable_refs_that_mention_the_requirement() {
+     assert_eq!(confirmed.skipped.len(), 1, "{:?}", confirmed.skipped);
+     assert_eq!(confirmed.skipped[0].0, "broken-mentions");
+     assert_eq!(confirmed.skipped[0].1, "its definition cannot be read");
+ }
+ 
+ fn option(id: &str, candidate: Option<&str>) -> kinds::Alternative {
+     kinds::Alternative {
+         id: id.into(),
+         title: format!("Option {id}"),
+         candidate: candidate.map(str::to_owned),
++        review: None,
+         note: format!("note for {id}"),
+     }
+ }
+ 
+ #[test]
+ fn an_agent_opens_a_decision_with_two_alternatives() {
+     let (_repo, git) = project("decision-open");
+     let store = open_store(&git);
+     let base = git.resolve("HEAD").unwrap();
+     let requirement = pending_requirement(&store, "Keep the bracket light");

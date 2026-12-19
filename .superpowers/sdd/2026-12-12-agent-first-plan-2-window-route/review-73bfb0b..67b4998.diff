@@ -1,0 +1,1405 @@
+# Review package: 73bfb0b..67b4998
+
+## Commits
+67b4998 test: end after a live change and refuse an old redirect
+f3e47b7 fix: keep a rebound session on its confirmed contribution copy
+246d797 test: hold the stale account and stale binding cases to their refusals
+2384503 test: require a confirmed contribution receipt to rebind
+b516bf0 test: refuse a cached context after a rebind
+2bf4458 refactor: admit against a captured window context
+f450fa0 test: run the window binding cases as an integration target
+4de0d87 refactor: let the native host name the acting agent
+376fdb9 feat: bind an assistant conversation to the active goal and editing copy
+820003c test: read the account view immutably
+d5e0e56 test: bind one assistant session to a window
+
+## Files changed
+ .../src/assistant_web/work_items_record_tests.rs   | 179 ++++++
+ desktop/crates/ui-egui/src/lib.rs                  |   7 +
+ desktop/crates/ui-egui/src/tickets.rs              |  12 +
+ desktop/crates/ui-egui/src/work_items_session.rs   | 618 +++++++++++++++++++++
+ desktop/crates/ui-egui/tests/window_work.rs        | 363 ++++++++++++
+ 5 files changed, 1179 insertions(+)
+
+## Diff
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index 95f27ef..f9bcdce 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -1,19 +1,20 @@
+ //! T3: a save in a Work Items project records one local commit through the adoption path,
+ //! without changing the document, its undo history or its dirty state. Real Git; a headless
+ //! native owner. The Work Items page's record status, saved-changes banner and narrow IPC
+ //! routes are exercised through the same host functions the WebView calls.
+ 
+ use std::path::PathBuf;
+ use std::time::{Duration, Instant};
+ 
+ use intcad_entitlement::Refusal;
++use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
+ use serde_json::{Value, json};
+ use solidcraft_engine::Session;
+ use solidcraft_ui_egui::{self as ui, account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView}};
+ 
+ use super::SolveApp;
+ 
+ struct Account;
+ impl AccountPort for Account {
+     fn view(&self) -> AccountView {
+         AccountView { signed_in: true, account_label: Some("alice".into()), ..AccountView::signed_out() }
+@@ -190,20 +191,95 @@ impl Host {
+     fn commit_paths(&self, commit: &str) -> Vec<String> {
+         self.git_text(&["diff-tree", "--no-commit-id", "-r", "--name-only", commit])
+             .lines().map(str::to_string).collect()
+     }
+ 
+     fn show_bytes(&self, spec: &str) -> Vec<u8> {
+         let output = std::process::Command::new("git").current_dir(&self.root).args(["show", spec]).output().unwrap();
+         assert!(output.status.success(), "git show {spec}: {}", String::from_utf8_lossy(&output.stderr));
+         output.stdout
+     }
++
++    /// Replace the signed-in account the window reads; `None` signs out.
++    fn set_account(&mut self, label: Option<&str>) {
++        let view = match label {
++            Some(label) => AccountView { signed_in: true, account_label: Some(label.into()), ..AccountView::signed_out() },
++            None => AccountView::signed_out(),
++        };
++        self.app.account = ui::account::State::with_port(Box::new(WindowAccount(
++            std::sync::Arc::new(std::sync::Mutex::new(view)),
++        )));
++    }
++
++    /// One real ticket on its task branch: the item id and the branch tip.
++    fn create_ticket(&self) -> (String, String) {
++        let store = WorkItems::open(&self.root).unwrap();
++        let created = store.create_as(
++            &Actor::human("test").unwrap(),
++            CreateDraft { kind: "ticket".into(), title: "Window work history".into(), ..Default::default() },
++        ).unwrap();
++        (created.item.id, created.commit)
++    }
++
++    /// Open a real read-only history preview for the ticket and wait for its receipts.
++    fn open_ticket_history(&mut self, item: &str, tip: &str) -> Value {
++        let context = self.context();
++        self.send(json!({"type": "ticket_work_items_refresh", "context": context})).unwrap();
++        let context = self.context();
++        self.send(json!({"type": "ticket_work_items_open", "context": context, "id": item})).unwrap();
++        self.send(json!({"type": "ticket_work_items_history_targets", "context": context, "item": item})).unwrap();
++        let deadline = Instant::now() + Duration::from_secs(20);
++        loop {
++            ui::tickets::poll_background(&mut self.app, &self.ctx);
++            let state = self.state();
++            let targets = &state["workItems"]["detail"]["historyTargets"];
++            if targets["status"] == "ready" {
++                let target = format!("refs/heads/task/{item}");
++                assert!(targets["branches"].as_array().is_some_and(|branches| branches.iter().any(|branch| {
++                    branch["reference"] == target && branch["tip"] == tip
++                })), "the ticket task branch is a history target: {state}");
++                self.send(json!({
++                    "type": "ticket_work_items_history_read", "context": context, "item": item,
++                    "target": target, "tip": tip,
++                })).unwrap();
++                break;
++            }
++            assert!(Instant::now() < deadline, "the history targets did not finish: {state}");
++            std::thread::sleep(Duration::from_millis(5));
++        }
++        loop {
++            ui::tickets::poll_background(&mut self.app, &self.ctx);
++            let state = self.state();
++            let history = &state["workItems"]["history"];
++            // A real read-only history view: receipts when the branch has deliveries, empty
++            // when the task branch has none. Both are the page's open history state.
++            if !history.is_null() && history["status"] != "pending" {
++                return state;
++            }
++            assert!(Instant::now() < deadline, "the history view did not finish: {state}");
++            std::thread::sleep(Duration::from_millis(5));
++        }
++    }
++}
++
++struct WindowAccount(std::sync::Arc<std::sync::Mutex<AccountView>>);
++
++impl AccountPort for WindowAccount {
++    fn view(&self) -> AccountView { self.0.lock().unwrap().clone() }
++    fn refresh_status(&mut self) -> Result<AccountView, Refusal> { Ok(self.view()) }
++    fn delete_account_guide(&self) -> DeleteAccountGuide { DeleteAccountGuide { help_url: "", steps: &[] } }
++    fn own_model_view(&self) -> Option<OwnModelView> { None }
++    fn begin_device_code(&self) -> Result<DeviceCode, Refusal> { unreachable!() }
++    fn sign_in(&mut self) -> Result<(), Refusal> { unreachable!() }
++    fn sign_out(&mut self) -> Result<(), Refusal> { unreachable!() }
++    fn switch_account(&mut self) -> Result<(), Refusal> { unreachable!() }
++    fn take_lifecycle_event(&mut self) -> Option<ui::account::LifecycleEvent> { None }
+ }
+ 
+ #[test]
+ fn record_ctrl_s_save_commits_the_saved_design_without_touching_the_document() {
+     let mut host = Host::new("ctrl-s");
+     let base = host.count();
+     let undo = host.app.session.undo.len();
+     let features = host.app.session.doc.features.len();
+     host.change_design();
+     let undo_after_change = host.app.session.undo.len();
+@@ -1419,10 +1495,113 @@ fn tickets_identity_child() {
+     // The Assistant's own web actions and the control channel never reach the native form.
+     let error = ui::agent_chat::web::act(&mut host.app, &host.ctx,
+         r#"{"type":"ticket_work_items_identity","context":"1"}"#).unwrap_err();
+     assert!(error.contains("unknown") || error.contains("not"), "{error}");
+     assert!(host.app.new_project_baseline.is_some(), "the refused assistant action did not open the form");
+     assert!(intcad_project::command::find("work_item.identity").is_none());
+     assert!(intcad_project::command::find("project.identity").is_none());
+     assert!(intcad_project::command::find("ticket_work_items_identity").is_none());
+     assert!(intcad_project::command::find("ticket_work_items_record_identity").is_none());
+ }
++
++#[test]
++fn window_work_one_session() {
++    let mut host = Host::new("window-one-session");
++    let binding = ui::work_items_session::bind(&mut host.app, "g01")
++        .expect("a signed-in window with a project and a copy binds");
++    let lease = ui::work_items_session::admit(&mut host.app, &binding)
++        .expect("an unchanged window admits its binding");
++    assert_eq!(lease.actor().account, "alice");
++    assert_eq!(lease.goal(), "g01");
++    assert_eq!(lease.project(), host.root.as_path());
++    assert_eq!(lease.copy(), host.root.as_path());
++    assert_eq!(lease.branch(), Some("main"), "the active copy names its branch");
++
++    let second = ui::work_items_session::bind(&mut host.app, "g02");
++    assert!(second.is_err(), "a second bind in one window is refused: {second:?}");
++    assert!(second.unwrap_err().to_string().contains("already has an assistant session"));
++
++    // A page read and a real read-only history preview change no identity: only an
++    // app-confirmed copy creation rebinds an active conversation.
++    let (item, tip) = host.create_ticket();
++    let history = host.open_ticket_history(&item, &tip);
++    let open = &history["workItems"]["history"];
++    assert!(matches!(open["status"].as_str(), Some("receipts" | "empty")), "a real history view is open: {history}");
++    assert_eq!(open["item"], item);
++    assert_eq!(open["target"], format!("refs/heads/task/{item}"));
++    assert_eq!(open["tip"], tip);
++    let _ = host.state();
++    assert!(ui::work_items_session::admit(&mut host.app, &binding).is_ok(),
++        "an open history preview and a page read do not rebind the conversation");
++    let page = ui::agent_chat::web::act(&mut host.app, &host.ctx,
++        &json!({"type": "window_work_bind", "goal": "g02"}).to_string()).unwrap_err();
++    assert!(page.contains("unknown action"), "the page cannot bind a session: {page}");
++    assert!(intcad_project::command::find("work_item.bind").is_none());
++    assert!(intcad_project::command::find("assistant.bind").is_none());
++
++    // Ending the conversation frees the slot. A lease already issued keeps its own work.
++    ui::work_items_session::end(&mut host.app, &binding).expect("the active session ends");
++    assert!(ui::work_items_session::admit(&mut host.app, &binding).is_err());
++    assert_eq!(lease.actor().account, "alice", "an issued lease keeps its actor");
++    assert_eq!(lease.goal(), "g01", "an issued lease keeps its goal");
++    let next = ui::work_items_session::bind(&mut host.app, "g02").expect("the freed slot binds again");
++    assert_eq!(next.session(), binding.session() + 1);
++    assert!(ui::work_items_session::admit(&mut host.app, &next).is_ok());
++    assert!(ui::work_items_session::admit(&mut host.app, &binding).is_err(),
++        "the ended session's binding is not admitted");
++}
++
++#[test]
++fn window_work_changed_before_approval() {
++    let mut host = Host::new("window-changed-before-approval");
++    let binding = ui::work_items_session::bind(&mut host.app, "g01").unwrap();
++    let lease = ui::work_items_session::admit(&mut host.app, &binding).unwrap();
++
++    host.set_account(None);
++    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
++    assert!(matches!(error, ui::work_items_session::BindError::SignedOut), "{error:?}");
++    assert!(error.to_string().starts_with("sign in"), "{error}");
++    assert_eq!(lease.actor().account, "alice", "a lease already issued keeps its work");
++
++    host.set_account(Some("bob"));
++    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
++    assert!(matches!(error, ui::work_items_session::BindError::AccountChanged), "{error:?}");
++    assert!(error.to_string().contains("account changed"), "{error}");
++
++    host.set_account(Some("alice"));
++    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
++    assert!(matches!(error, ui::work_items_session::BindError::ContextChanged), "{error:?}");
++
++    let other = Host::new("window-other-project");
++    host.app.session.path = Some(other.design.to_string_lossy().into_owned());
++    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
++    assert!(matches!(error, ui::work_items_session::BindError::ProjectChanged), "{error:?}");
++    assert!(error.to_string().contains("open project changed"), "{error}");
++
++    host.app.session.path = Some(host.design.to_string_lossy().into_owned());
++    host.git_text(&["switch", "-q", "-c", "work/window-alternate"]);
++    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
++    assert!(matches!(error, ui::work_items_session::BindError::CopyChanged), "{error:?}");
++    assert!(error.to_string().contains("editing copy changed"), "{error}");
++    host.git_text(&["switch", "-q", "main"]);
++
++    ui::work_items_session::end(&mut host.app, &binding).unwrap();
++    let error = ui::work_items_session::admit(&mut host.app, &binding).unwrap_err();
++    assert!(matches!(error, ui::work_items_session::BindError::GoalEnded), "{error:?}");
++
++    // The goal ended: the same window binds a new goal and the old binding stays refused.
++    let next = ui::work_items_session::bind(&mut host.app, "g02").unwrap();
++    assert!(ui::work_items_session::admit(&mut host.app, &next).is_ok());
++    let old_admission = ui::work_items_session::admit(&mut host.app, &binding);
++    assert!(old_admission.is_err(), "an ended goal does not admit its old binding");
++    assert!(matches!(old_admission.unwrap_err(), ui::work_items_session::BindError::StaleBinding));
++
++    // A second window is independent, and a restart is a different window.
++    let mut second = Host::new("window-second");
++    let second_binding = ui::work_items_session::bind(&mut second.app, "g01")
++        .expect("a second window binds while the first one holds its session");
++    let error = ui::work_items_session::admit(&mut second.app, &next).unwrap_err();
++    assert!(matches!(error, ui::work_items_session::BindError::WrongWindow), "{error:?}");
++    ui::work_items_session::end(&mut second.app, &second_binding).unwrap();
++    assert!(ui::work_items_session::admit(&mut host.app, &next).is_ok(),
++        "ending another window's session leaves this one bound");
++}
+diff --git a/desktop/crates/ui-egui/src/lib.rs b/desktop/crates/ui-egui/src/lib.rs
+index 1a6160e..6281042 100644
+--- a/desktop/crates/ui-egui/src/lib.rs
++++ b/desktop/crates/ui-egui/src/lib.rs
+@@ -309,20 +309,22 @@ pub mod stand_up;
+ mod status_bar;
+ #[cfg(test)]
+ mod sweep_dialog_tests;
+ pub(crate) mod test_boat;
+ pub mod theme;
+ pub mod theme_files;
+ mod theme_options;
+ #[cfg(test)]
+ mod thin_extrude_tests;
+ pub mod tickets;
++#[cfg(not(target_arch = "wasm32"))]
++pub mod work_items_session;
+ pub mod timeline;
+ pub mod timeline_left;
+ pub mod titlebar;
+ pub mod tool_cursor;
+ pub mod tool_modifiers;
+ pub mod toolbar;
+ pub mod toolbar_custom;
+ pub mod tools;
+ pub mod ui_kit;
+ #[cfg(test)]
+@@ -864,20 +866,23 @@ pub struct SolveApp {
+     /// The Work Items baseline preview after a project is made, when open.
+     pub new_project_baseline: Option<new_project_baseline::Baseline>,
+     /// The Project Settings window, when open.
+     pub project_settings: Option<project_settings::ProjectSettings>,
+     /// The Assistant's DFM check card and the finding the viewport marks.
+     pub dfm_chat: dfm_chat::State,
+     /// The Review panel's own check: its report, its running state and the card being dragged.
+     pub dfm_review: dfm_review::State,
+     /// The project's part tickets as last read, and what the tickets view was last told.
+     pub tickets: tickets::State,
++    /// The one assistant conversation this window may bind to a goal and an editing copy.
++    #[cfg(not(target_arch = "wasm32"))]
++    pub(crate) work_items_session: work_items_session::WindowWork,
+     /// The folder the last project was made in, offered as the next one's location.
+     pub(crate) last_project_folder: Option<String>,
+     /// The 3D mouse: which device, its reading, and the calibration window.
+     pub space_mouse: space_mouse::Input,
+     pub file_load: file_load::FileLoad,
+     /// An opened design's bodies still being meshed, off the UI thread.
+     pub(crate) open_meshing: Option<open_meshing::Meshing>,
+     /// A design is being put in the window and will be meshed after it: framing it uses outlines.
+     pub(crate) open_meshing_next: bool,
+     /// How long each frame takes on the window thread, by phase.
+@@ -1061,20 +1066,22 @@ impl SolveApp {
+             commit_scope: None,
+             commit_account: None,
+             commit_clock: None,
+             pending_settlements: Vec::new(),
+             new_project: None,
+             new_project_baseline: None,
+             project_settings: None,
+             dfm_chat: dfm_chat::State::default(),
+             dfm_review: dfm_review::State::default(),
+             tickets: tickets::State::default(),
++            #[cfg(not(target_arch = "wasm32"))]
++            work_items_session: work_items_session::WindowWork::default(),
+             last_project_folder: None,
+             space_mouse: Default::default(),
+             file_load: file_load::FileLoad::default(),
+             open_meshing: None,
+             open_meshing_next: false,
+             frame_watch: Default::default(),
+             docs: documents::Documents::default(),
+             applied_fonts_language: "en".into(),
+             applied_ui_font: String::new(),
+             applied_system_fonts: false,
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index f5c5f75..27d5589 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -417,20 +417,22 @@ pub fn goal_page_reset(app: &mut SolveApp, ready: bool) {
+     goal::reset(&mut app.tickets, ready);
+     contribution::reset(&mut app.tickets, ready);
+ }
+ 
+ /// Explicit account transitions revoke even if the new sign-in has the same label.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn goal_account_changed(app: &mut SolveApp) {
+     goal::account_changed(&mut app.tickets);
+     contribution::account_changed(&mut app.tickets);
+     crate::save_job::clear_record_state(app);
++    // An explicit sign-out or switch moves the bound conversation's generation now.
++    crate::work_items_session::tick(app);
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn goal_visibility(app: &mut SolveApp, visible: bool) {
+     goal::visibility(app, visible);
+     contribution::visibility(app, visible);
+ }
+ 
+ /// Revoke as soon as Quit is asked for, including when an unsaved prompt keeps
+ /// the window open or is canceled before the next frame.
+@@ -1271,20 +1273,27 @@ pub fn pass_host(app: &mut SolveApp) {
+             {
+                 projects.push(open.clone());
+             }
+             app.tickets.projects = projects;
+             app.tickets.recent_seen = Some((app.home.recent.clone(), open));
+         }
+         app.tickets.host.limit.projects.clone_from(&app.tickets.projects);
+     }
+ }
+ 
++/// The agent the host records Work Items as, when an agent rather than the person acts. Set by
++/// native host composition; no page message, control method or tool parameter names it.
++#[cfg(not(target_arch = "wasm32"))]
++pub fn set_host_agent(app: &mut SolveApp, agent: Option<&str>) {
++    app.tickets.host.agent = agent.map(str::to_owned);
++}
++
+ /// The computer user's full name, read once: the account record's full name on macOS (the source
+ /// `NSFullUserName` reads) and Linux (its first field), else the login name; the login name on
+ /// Windows (its full name is not read yet). None in the browser.
+ pub(crate) fn computer_user_name() -> Option<String> {
+     static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+     NAME.get_or_init(|| {
+         #[cfg(unix)]
+         let name = nix::unistd::User::from_uid(nix::unistd::Uid::current()).ok().flatten().map(|user| {
+             let gecos = user.gecos.to_string_lossy();
+             let full = gecos.split(',').next().unwrap_or_default().trim();
+@@ -1528,20 +1537,23 @@ pub fn test_apply_recovery(app: &mut SolveApp, outcomes: Vec<intcad_project::wor
+     app.tickets.work_items_record.recovered = notice;
+     if !paths.is_empty() {
+         app.tickets.reload_paths = Some(paths);
+     }
+ }
+ 
+ /// Each frame: the tickets read again when the store was written, and the pictures of the 3D view
+ /// the agent asked for taken.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn tick(app: &mut SolveApp) {
++    // A change of account, project or checkout moves the window generation while a session
++    // waits, so the next admission sees it.
++    crate::work_items_session::tick(app);
+     if let Some(paths) = app.tickets.reload_paths.take() {
+         reload_after_delivery(app, &paths);
+     }
+     observe_work_items(app);
+     if app.tickets.work_items.snapshot().is_some() {
+         return; // Do not run legacy automation for the read-only Work Items view.
+     }
+     let Some(root) = root(app) else { return };
+     refresh(app);
+     // Moves are looked for only when the store was read again.
+diff --git a/desktop/crates/ui-egui/src/work_items_session.rs b/desktop/crates/ui-egui/src/work_items_session.rs
+new file mode 100644
+index 0000000..f5e71ec
+--- /dev/null
++++ b/desktop/crates/ui-egui/src/work_items_session.rs
+@@ -0,0 +1,618 @@
++//! One assistant conversation bound to one desktop window (`WindowWork`): the window's
++//! identity context, the conversation's goal, session generations, and the lease that lets
++//! admitted work keep the actor and paths it started with. Only native code can rebind the
++//! active copy; a page message or a tool parameter can never name a different window.
++//!
++//! The binding is never persisted: a restart is a fresh [`WindowWork`] on a fresh [`SolveApp`],
++//! and a binding from before it is a different window. One window holds one session at a time.
++//! [`WindowContext`] is private in its fields and is built only by [`context`] from the window;
++//! it has no JSON/page form. Admission compares the exact live context with the binding and
++//! returns a [`WorkLease`] only on equality; a lease already issued stays valid for its own work.
++
++use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicU64, Ordering};
++
++use intcad_project::project::tickets::{Host, Person};
++use intcad_project::work_items::{Actor, ContributionStarted};
++
++use crate::SolveApp;
++
++/// A process-wide counter, never persisted. Each window takes one value for itself and another
++/// every time its identity context changes; a restarted window therefore can never reuse a
++/// binding's generation.
++static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
++
++fn next_generation() -> u64 {
++    NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)
++}
++
++/// The editing copy the window has open: its checkout folder and the branch it names, if any.
++/// The folder is the `.intcad` project root inside that checkout, so a contribution worktree
++/// and its main checkout are two copies of one project.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct ActiveCopy {
++    root: PathBuf,
++    branch: Option<String>,
++}
++
++impl ActiveCopy {
++    /// The checkout folder (the `.intcad` project root inside it).
++    pub fn root(&self) -> &Path {
++        &self.root
++    }
++
++    /// The branch the checkout has checked out, without `refs/heads/`.
++    pub fn branch(&self) -> Option<&str> {
++        self.branch.as_deref()
++    }
++}
++
++/// What the window's identity is right now. No JSON, no page input.
++#[derive(Clone, Debug, PartialEq, Eq)]
++struct Identity {
++    enabled: bool,
++    project: Option<PathBuf>,
++    copy: Option<ActiveCopy>,
++    account: Option<String>,
++    agent: Option<String>,
++}
++
++/// The window's identity context as the app built it. Private fields: only [`context`] reads a
++/// [`SolveApp`].
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct WindowContext {
++    window: u64,
++    generation: u64,
++    identity: Identity,
++}
++
++impl WindowContext {
++    fn new(window: u64, generation: u64, identity: Identity) -> Self {
++        Self { window, generation, identity }
++    }
++
++    /// The window generation: a value that changes whenever the identity context does.
++    pub fn generation(&self) -> u64 {
++        self.generation
++    }
++
++    /// The open project, if the window is in one.
++    pub fn project(&self) -> Option<&Path> {
++        self.identity.project.as_deref()
++    }
++
++    /// The active editing copy, if a design of the project is open.
++    pub fn copy(&self) -> Option<&ActiveCopy> {
++        self.identity.copy.as_ref()
++    }
++
++    /// The signed-in account label, if signed in.
++    pub fn account(&self) -> Option<&str> {
++        self.identity.account.as_deref()
++    }
++
++    /// The originating agent, when an agent rather than the person records the change.
++    pub fn agent(&self) -> Option<&str> {
++        self.identity.agent.as_deref()
++    }
++}
++
++/// A conversation's goal and the window it is bound to. Session generations increment on every
++/// successful [`WindowWork::bind`]; a binding from an ended session is never admitted again.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Binding {
++    window: u64,
++    generation: u64,
++    session: u64,
++    goal: String,
++    identity: Identity,
++}
++
++impl Binding {
++    /// The goal this conversation was bound to.
++    pub fn goal(&self) -> &str {
++        &self.goal
++    }
++
++    /// The session generation, one per successful bind in this window.
++    pub fn session(&self) -> u64 {
++        self.session
++    }
++
++    /// The project the session was bound in.
++    pub fn project(&self) -> Option<&Path> {
++        self.identity.project.as_deref()
++    }
++
++    /// The active editing copy the session was bound to.
++    pub fn copy(&self) -> Option<&ActiveCopy> {
++        self.identity.copy.as_ref()
++    }
++}
++
++/// Admitted work's frozen identity: the actor it records as, and the project and copy paths it
++/// acts on. A lease is not revoked when the window context changes; it keeps its own work.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct WorkLease {
++    actor: Actor,
++    project: PathBuf,
++    copy: PathBuf,
++    branch: Option<String>,
++    goal: String,
++    session: u64,
++    generation: u64,
++}
++
++impl WorkLease {
++    /// The person, or the agent acting for the person, this work records as.
++    pub fn actor(&self) -> &Actor {
++        &self.actor
++    }
++
++    /// The project folder frozen at admission.
++    pub fn project(&self) -> &Path {
++        &self.project
++    }
++
++    /// The checkout folder frozen at admission.
++    pub fn copy(&self) -> &Path {
++        &self.copy
++    }
++
++    /// The branch the frozen copy was on, if any.
++    pub fn branch(&self) -> Option<&str> {
++        self.branch.as_deref()
++    }
++
++    /// The conversation goal frozen at admission.
++    pub fn goal(&self) -> &str {
++        &self.goal
++    }
++
++    /// The session generation that admitted this work.
++    pub fn session(&self) -> u64 {
++        self.session
++    }
++
++    /// The window generation that admitted this work.
++    pub fn generation(&self) -> u64 {
++        self.generation
++    }
++}
++
++/// Why a bind or an admission was refused. Messages are lowercase fragments without a trailing
++/// period. Identity differences name what changed, so a person can bind the conversation again.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum BindError {
++    /// No project is open in the window.
++    NoProject,
++    /// No design from the project is open in the window.
++    NoCopy,
++    /// Part tickets are off in this window.
++    TicketsOff,
++    /// Nobody is signed in, or the signed-in identity cannot record Work Items.
++    NotSignedIn,
++    /// The window already holds an assistant session.
++    SessionActive,
++    /// The goal is not a valid Work Item id.
++    InvalidGoal,
++    /// The project host rule refused the account or agent name.
++    InvalidIdentity(&'static str),
++    /// The binding belongs to a different or restarted window.
++    WrongWindow,
++    /// The signed-in account is gone.
++    SignedOut,
++    /// A different account is signed in.
++    AccountChanged,
++    /// The originating agent changed.
++    AgentChanged,
++    /// The open project changed.
++    ProjectChanged,
++    /// The active editing copy changed.
++    CopyChanged,
++    /// The conversation goal ended in this window.
++    GoalEnded,
++    /// The binding's session is not the active session.
++    UnknownSession,
++    /// A different binding is now the active session (for example after a copy rebind).
++    StaleBinding,
++    /// The identity fields match but the window generation moved: a change and return.
++    ContextChanged,
++    /// The copy offered to rebind is not an open project checkout on a branch.
++    InvalidCopy,
++}
++
++impl std::fmt::Display for BindError {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        let message = match self {
++            Self::NoProject => "open a project before binding an assistant session",
++            Self::NoCopy => "open a design in the project before binding an assistant session",
++            Self::TicketsOff => "turn on part tickets before binding an assistant session",
++            Self::NotSignedIn => "sign in to record Work Items",
++            Self::SessionActive => "this window already has an assistant session",
++            Self::InvalidGoal => "the session goal is not a valid Work Item id",
++            Self::InvalidIdentity(message) => *message,
++            Self::WrongWindow => "the window changed; this assistant session belongs to another window",
++            Self::SignedOut => "sign in again to record Work Items",
++            Self::AccountChanged => "the signed-in account changed; bind the conversation again",
++            Self::AgentChanged => "the originating agent changed; bind the conversation again",
++            Self::ProjectChanged => "the open project changed; bind the conversation again",
++            Self::CopyChanged => "the active editing copy changed; bind the conversation again",
++            Self::GoalEnded => "the conversation goal ended; bind the conversation again",
++            Self::UnknownSession => "this binding belongs to an ended assistant session",
++            Self::StaleBinding => "this binding is no longer the active assistant session",
++            Self::ContextChanged => "the window context changed; bind the conversation again",
++            Self::InvalidCopy => "the new copy is not an open project checkout on a branch",
++        };
++        f.write_str(message)
++    }
++}
++
++impl std::error::Error for BindError {}
++
++/// The binding state a window keeps: its window token, generation, the last observed identity,
++/// the session counter and the one active session.
++pub struct WindowWork {
++    window: u64,
++    generation: u64,
++    observed: Option<Identity>,
++    sessions: u64,
++    active: Option<Binding>,
++}
++
++impl Default for WindowWork {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++impl WindowWork {
++    fn new() -> Self {
++        let window = next_generation();
++        Self { window, generation: window, observed: None, sessions: 0, active: None }
++    }
++
++    /// Whether this window holds a conversation. A second window is a second [`WindowWork`].
++    pub fn session_active(&self) -> bool {
++        self.active.is_some()
++    }
++
++    fn observe(&mut self, identity: Identity) -> u64 {
++        if self.observed.as_ref() != Some(&identity) {
++            // The window token already separates a fresh window; every later identity change
++            // takes a new value, including a change that returns to the same fields.
++            if self.observed.is_some() {
++                self.generation = next_generation();
++            }
++            self.observed = Some(identity);
++        }
++        self.generation
++    }
++
++    /// Bind this window's one conversation to its context and goal. A second bind while a
++    /// session is active is refused; [`Self::end`] frees the slot.
++    pub fn bind(&mut self, context: WindowContext, goal: String) -> Result<Binding, BindError> {
++        if self.active.is_some() {
++            return Err(BindError::SessionActive);
++        }
++        if context.window != self.window {
++            return Err(BindError::WrongWindow);
++        }
++        if context.generation != self.generation {
++            return Err(BindError::ContextChanged);
++        }
++        if !context.identity.enabled {
++            return Err(BindError::TicketsOff);
++        }
++        let Some(account) = context.identity.account.as_deref() else {
++            return Err(BindError::NotSignedIn);
++        };
++        if context.identity.project.is_none() {
++            return Err(BindError::NoProject);
++        }
++        if context.identity.copy.is_none() {
++            return Err(BindError::NoCopy);
++        }
++        intcad_project::work_items::format::safe_id(&goal).map_err(|_| BindError::InvalidGoal)?;
++        actor_of(account, context.identity.agent.as_deref())?;
++        // One bind per conversation; wrapping is unreachable in a real window.
++        self.sessions = self.sessions.wrapping_add(1);
++        let binding = Binding {
++            window: self.window,
++            generation: context.generation,
++            session: self.sessions,
++            goal,
++            identity: context.identity.clone(),
++        };
++        self.observed = Some(context.identity);
++        self.active = Some(binding.clone());
++        Ok(binding)
++    }
++
++    /// Admit work for a binding only while the live window is exactly the bound one. Any change
++    /// is a typed refusal; an already issued [`WorkLease`] is not affected.
++    pub fn admit(&self, binding: &Binding, live: &WindowContext) -> Result<WorkLease, BindError> {
++        if binding.window != live.window {
++            return Err(BindError::WrongWindow);
++        }
++        if let Some(error) = identity_changes(binding, live) {
++            return Err(error);
++        }
++        // The active binding is the whole session, not just its number: a rebind keeps the
++        // session number, so a stale binding (or a cached older context) must not slip through.
++        let Some(active) = &self.active else {
++            return Err(BindError::GoalEnded);
++        };
++        if active != binding {
++            return Err(BindError::StaleBinding);
++        }
++        if self.generation != live.generation || binding.generation != live.generation {
++            return Err(BindError::ContextChanged);
++        }
++        let account = live.identity.account.as_deref().ok_or(BindError::SignedOut)?;
++        let actor = actor_of(account, live.identity.agent.as_deref())?;
++        let project = live.identity.project.clone().ok_or(BindError::ProjectChanged)?;
++        let copy = live.identity.copy.clone().ok_or(BindError::CopyChanged)?;
++        Ok(WorkLease {
++            actor,
++            project,
++            copy: copy.root,
++            branch: copy.branch,
++            goal: active.goal.clone(),
++            session: active.session,
++            generation: live.generation,
++        })
++    }
++
++    /// Free the window's session. Only the active binding can end it; the goal's work is over.
++    pub fn end(&mut self, binding: &Binding) -> Result<(), BindError> {
++        if binding.window != self.window {
++            return Err(BindError::WrongWindow);
++        }
++        match &self.active {
++            Some(active) if active == binding => {
++                self.active = None;
++                Ok(())
++            }
++            _ => Err(BindError::StaleBinding),
++        }
++    }
++
++    /// Move the active conversation to a copy the app itself created. Task 6 calls this only
++    /// after `start_contribution` returns its confirmed [`ContributionStarted`], and while the
++    /// live window is still the unchanged binding; the app then opens the receipt's design in
++    /// this window so admission resumes on the new copy. Only the copy and its generation move:
++    /// the project, person, agent, goal and session stay. Native code only; no page message or
++    /// tool parameter reaches this function.
++    pub fn rebind_to_copy(
++        &mut self,
++        binding: &Binding,
++        live: &WindowContext,
++        started: &ContributionStarted,
++    ) -> Result<Binding, BindError> {
++        if binding.window != self.window || live.window != self.window {
++            return Err(BindError::WrongWindow);
++        }
++        if let Some(error) = identity_changes(binding, live) {
++            return Err(error);
++        }
++        let Some(active) = &self.active else {
++            return Err(BindError::GoalEnded);
++        };
++        if active != binding {
++            return Err(BindError::StaleBinding);
++        }
++        if self.generation != live.generation || binding.generation != live.generation {
++            return Err(BindError::ContextChanged);
++        }
++        let copy = confirmed_contribution_copy(active, started)?;
++        let mut next = active.clone();
++        next.identity.copy = Some(copy);
++        self.generation = next_generation();
++        next.generation = self.generation;
++        self.observed = Some(next.identity.clone());
++        self.active = Some(next.clone());
++        Ok(next)
++    }
++}
++
++/// The copy a confirmed contribution adds to an active binding: a linked worktree of the same
++/// project whose actual `HEAD` is the start branch the result names. No Git process; only the
++/// checkout's own `.git`, `HEAD` and project files are read.
++fn confirmed_contribution_copy(
++    binding: &Binding,
++    started: &ContributionStarted,
++) -> Result<ActiveCopy, BindError> {
++    let project = binding.identity.project.as_deref().ok_or(BindError::ProjectChanged)?;
++    let current = binding.identity.copy.as_ref().ok_or(BindError::CopyChanged)?;
++    let directory = &started.directory;
++    if directory == current.root() || !directory.join(".git").is_file() {
++        return Err(BindError::InvalidCopy);
++    }
++    if intcad_project::project::Project::locate(directory).as_deref() != Some(directory.as_path()) {
++        return Err(BindError::InvalidCopy);
++    }
++    if project_root_for(directory) != project {
++        return Err(BindError::InvalidCopy);
++    }
++    let branch = started.reference.strip_prefix("refs/heads/").ok_or(BindError::InvalidCopy)?;
++    if !branch.starts_with("work/") {
++        return Err(BindError::InvalidCopy);
++    }
++    let git_dir = read_git_dir(directory).ok_or(BindError::InvalidCopy)?;
++    if branch_of(&git_dir).as_deref() != Some(branch) {
++        return Err(BindError::InvalidCopy);
++    }
++    if started.start_commit.is_empty() || !started.design.starts_with(directory) {
++        return Err(BindError::InvalidCopy);
++    }
++    Ok(ActiveCopy { root: directory.clone(), branch: Some(branch.to_owned()) })
++}
++
++/// Why the live window no longer matches the bound conversation's identity.
++fn identity_changes(binding: &Binding, live: &WindowContext) -> Option<BindError> {
++    if binding.identity.account.is_some() && live.identity.account.is_none() {
++        return Some(BindError::SignedOut);
++    }
++    if binding.identity.account != live.identity.account {
++        return Some(BindError::AccountChanged);
++    }
++    if !live.identity.enabled {
++        return Some(BindError::TicketsOff);
++    }
++    if binding.identity.agent != live.identity.agent {
++        return Some(BindError::AgentChanged);
++    }
++    if binding.identity.project != live.identity.project {
++        return Some(BindError::ProjectChanged);
++    }
++    if binding.identity.copy != live.identity.copy {
++        return Some(BindError::CopyChanged);
++    }
++    None
++}
++
++/// The actor Work Items records: the project's own host rule (agent when named, else the person;
++/// neither without an account).
++fn actor_of(account: &str, agent: Option<&str>) -> Result<Actor, BindError> {
++    let host = Host {
++        enabled: true,
++        account: Some(Person { account: account.to_string(), name: String::new() }),
++        agent: agent.map(str::to_owned),
++        limit: Default::default(),
++    };
++    match intcad_project::work_items::actor::actor(&host) {
++        Ok(actor) => Ok(actor),
++        Err(error) if error.starts_with("sign in") => Err(BindError::NotSignedIn),
++        Err(error) => Err(BindError::InvalidIdentity(error)),
++    }
++}
++
++/// The window's identity now, read only from the app: the sign-in the host passed in, the open
++/// project, and the checkout and branch the window has open.
++fn live_identity(app: &mut SolveApp) -> Identity {
++    crate::tickets::pass_host(app);
++    let (enabled, account, agent) = {
++        let host = &app.tickets.host;
++        (
++            host.enabled,
++            host.account.as_ref().map(|person| person.account.trim().to_owned()).filter(|account| !account.is_empty()),
++            host.agent.clone(),
++        )
++    };
++    let root = crate::tickets::root(app);
++    let (project, copy) = match root {
++        Some(root) => {
++            let copy = ActiveCopy {
++                branch: read_git_dir(&root).as_deref().and_then(branch_of),
++                root: root.clone(),
++            };
++            (Some(project_root_for(&root)), Some(copy))
++        }
++        None => (None, None),
++    };
++    Identity { enabled, project, copy, account, agent }
++}
++
++/// The window's current context (identity and generation), observed from the app.
++pub fn context(app: &mut SolveApp) -> WindowContext {
++    let identity = live_identity(app);
++    let work = &mut app.work_items_session;
++    let generation = work.observe(identity.clone());
++    WindowContext::new(work.window, generation, identity)
++}
++
++/// Bind this window's one conversation to a goal, after checking its live context.
++pub fn bind(app: &mut SolveApp, goal: impl Into<String>) -> Result<Binding, BindError> {
++    let context = context(app);
++    app.work_items_session.bind(context, goal.into())
++}
++
++/// Admit work for a binding, checking the live window context immediately.
++pub fn admit(app: &mut SolveApp, binding: &Binding) -> Result<WorkLease, BindError> {
++    let live = context(app);
++    admit_with(app, binding, &live)
++}
++
++/// Admit work against a window context captured by the caller (a delayed approval or
++/// completion). `live` can only come from [`context`]; a context that the window has moved past
++/// is refused, so a cached one can never re-admit an older binding.
++pub fn admit_with(app: &SolveApp, binding: &Binding, live: &WindowContext) -> Result<WorkLease, BindError> {
++    app.work_items_session.admit(binding, live)
++}
++
++/// End a conversation, freeing the one session slot in this window.
++pub fn end(app: &mut SolveApp, binding: &Binding) -> Result<(), BindError> {
++    app.work_items_session.end(binding)
++}
++
++/// Rebind an active conversation to a copy the app created. Native only. Task 6 order:
++/// `start_contribution` returns the confirmed receipt, this rebinds while the window still shows
++/// the original copy, then the app opens `started.design` in the window.
++pub fn rebind_to_copy(
++    app: &mut SolveApp,
++    binding: &Binding,
++    started: &ContributionStarted,
++) -> Result<Binding, BindError> {
++    let live = context(app);
++    app.work_items_session.rebind_to_copy(binding, &live, started)
++}
++
++/// Each frame while a session is active, observe the context so a change moves the generation
++/// before the next frame's waiting request is answered. Before the first bind there is nothing
++/// to invalidate, and bind observes its own live context.
++pub fn tick(app: &mut SolveApp) {
++    if app.work_items_session.session_active() {
++        let _ = context(app);
++    }
++}
++
++/// The checkout's Git directory, read without spawning Git. A linked worktree's `.git` file
++/// names its own directory; a plain checkout's `.git` is that directory.
++fn read_git_dir(checkout: &Path) -> Option<PathBuf> {
++    let dot = checkout.join(".git");
++    if dot.is_dir() {
++        return Some(dot);
++    }
++    let text = std::fs::read_to_string(&dot).ok()?;
++    let line = text.lines().next()?.trim();
++    let path = line.strip_prefix("gitdir:")?.trim();
++    if path.is_empty() {
++        return None;
++    }
++    let path = Path::new(path);
++    Some(if path.is_absolute() { path.to_path_buf() } else { checkout.join(path) })
++}
++
++/// The branch the checkout has checked out, from its `HEAD`, without spawning Git.
++fn branch_of(git_dir: &Path) -> Option<String> {
++    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
++    let head = head.trim_end();
++    head.strip_prefix("ref: refs/heads/").map(str::to_owned)
++}
++
++/// The project a checkout belongs to: for a linked worktree, the main checkout the shared Git
++/// directory lives in; otherwise the checkout itself.
++fn project_root_for(checkout: &Path) -> PathBuf {
++    let Some(git_dir) = read_git_dir(checkout) else {
++        return intcad_project::path::plain_path_or_self(checkout);
++    };
++    let mut common = git_dir.clone();
++    if let Ok(text) = std::fs::read_to_string(git_dir.join("commondir")) {
++        let relative = text.trim();
++        if !relative.is_empty() {
++            let joined = if Path::new(relative).is_absolute() {
++                PathBuf::from(relative)
++            } else {
++                git_dir.join(relative)
++            };
++            common = joined.canonicalize().unwrap_or(joined);
++        }
++    }
++    if common.file_name().and_then(|name| name.to_str()) == Some(".git")
++        && let Some(parent) = common.parent()
++    {
++        return intcad_project::path::plain_path_or_self(parent);
++    }
++    intcad_project::path::plain_path_or_self(checkout)
++}
+diff --git a/desktop/crates/ui-egui/tests/window_work.rs b/desktop/crates/ui-egui/tests/window_work.rs
+new file mode 100644
+index 0000000..0f7d6ed
+--- /dev/null
++++ b/desktop/crates/ui-egui/tests/window_work.rs
+@@ -0,0 +1,363 @@
++#![cfg(not(target_arch = "wasm32"))]
++
++//! The window's assistant session, exercised through the real library: one binding per window,
++//! typed refusals when the account, project or editing copy changes, and a contribution copy
++//! rebind that cannot redirect the session to another project, another branch or a stale
++//! context.
++
++use std::path::{Path, PathBuf};
++use std::sync::{Arc, Mutex};
++
++use intcad_entitlement::Refusal;
++use intcad_project::work_items::contribution::ContributionStarted;
++use serde_json::json;
++use solidcraft_engine::Session;
++use solidcraft_ui_egui::{
++    self as ui,
++    account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView},
++    work_items_session::{self as window_work, BindError},
++};
++
++struct Port(Arc<Mutex<AccountView>>);
++
++impl AccountPort for Port {
++    fn view(&self) -> AccountView {
++        self.0.lock().unwrap().clone()
++    }
++    fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
++        Ok(self.view())
++    }
++    fn delete_account_guide(&self) -> DeleteAccountGuide {
++        DeleteAccountGuide { help_url: "", steps: &[] }
++    }
++    fn own_model_view(&self) -> Option<OwnModelView> {
++        None
++    }
++    fn begin_device_code(&self) -> Result<DeviceCode, Refusal> {
++        unreachable!()
++    }
++    fn sign_in(&mut self) -> Result<(), Refusal> {
++        unreachable!()
++    }
++    fn sign_out(&mut self) -> Result<(), Refusal> {
++        unreachable!()
++    }
++    fn switch_account(&mut self) -> Result<(), Refusal> {
++        unreachable!()
++    }
++    fn take_lifecycle_event(&mut self) -> Option<ui::account::LifecycleEvent> {
++        None
++    }
++}
++
++struct Window {
++    root: PathBuf,
++    design: PathBuf,
++    app: ui::SolveApp,
++}
++
++impl Drop for Window {
++    fn drop(&mut self) {
++        let _ = std::process::Command::new("git")
++            .current_dir(&self.root)
++            .args(["worktree", "prune"])
++            .output();
++        let _ = std::fs::remove_dir_all(&self.root);
++    }
++}
++
++fn git_in(root: &Path, args: &[&str]) -> String {
++    let output = std::process::Command::new("git").current_dir(root).args(args).output().unwrap();
++    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
++    String::from_utf8_lossy(&output.stdout).trim().to_string()
++}
++
++impl Window {
++    fn new(label: &str) -> Self {
++        let root = std::env::temp_dir().join(format!(
++            "intcad-window-work-it-{label}-{}-{}",
++            std::process::id(),
++            intcad_project::work_items::format::new_id()
++        ));
++        std::fs::create_dir_all(&root).unwrap();
++        git_in(&root, &["init", "-qb", "main"]);
++        git_in(&root, &["config", "user.name", "Window Work Integration"]);
++        git_in(&root, &["config", "user.email", "window-work-it@example.invalid"]);
++        git_in(&root, &["config", "gc.auto", "0"]);
++        git_in(&root, &["config", "maintenance.auto", "false"]);
++        let design = root.join("Box.sc");
++        let mut session = Session::default();
++        session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
++        std::fs::write(&design, solidcraft_engine::io::write_design(&session.doc)).unwrap();
++        intcad_project::project::attach(&design).unwrap();
++        git_in(&root, &["add", "-A"]);
++        git_in(&root, &["commit", "-qm", "baseline"]);
++        session.path = Some(design.to_string_lossy().into_owned());
++        session.mark_saved();
++        let mut app = ui::SolveApp::new(session, Default::default());
++        app.account = ui::account::State::with_port(Box::new(Port(Arc::new(Mutex::new(
++            AccountView { signed_in: true, account_label: Some("alice".into()), ..AccountView::signed_out() },
++        )))));
++        app.home.open = false;
++        app.preferences.part_tickets = true;
++        app.preferences.right_rail = true;
++        app.preferences.right_rail_open = "tickets".into();
++        ui::tickets::set_host(&mut app, true);
++        Self { root, design, app }
++    }
++
++    fn sign_in(&mut self, label: Option<&str>) {
++        let view = match label {
++            Some(label) => AccountView { signed_in: true, account_label: Some(label.into()), ..AccountView::signed_out() },
++            None => AccountView::signed_out(),
++        };
++        self.app.account = ui::account::State::with_port(Box::new(Port(Arc::new(Mutex::new(view)))));
++    }
++
++    fn git(&self, args: &[&str]) -> String {
++        git_in(&self.root, args)
++    }
++
++    fn open_copy(&mut self, design: &Path) {
++        self.app.session.path = Some(design.to_string_lossy().into_owned());
++    }
++}
++
++struct Worktree {
++    main: PathBuf,
++    directory: PathBuf,
++    branch: String,
++}
++
++impl Drop for Worktree {
++    fn drop(&mut self) {
++        let _ = std::process::Command::new("git")
++            .current_dir(&self.main)
++            .args(["worktree", "remove", "--force", self.directory.to_str().unwrap()])
++            .output();
++        let _ = std::fs::remove_dir_all(&self.directory);
++    }
++}
++
++
++fn contribution_started(copy: &Worktree) -> ContributionStarted {
++    ContributionStarted {
++        reference: format!("refs/heads/{}", copy.branch),
++        start_commit: git_in(&copy.directory, &["rev-parse", "HEAD"]),
++        directory: copy.directory.clone(),
++        design: copy.directory.join("Box.sc"),
++    }
++}
++
++fn linked_copy(window: &Window, label: &str) -> Worktree {
++    let directory = window.root.parent().unwrap().join(format!(
++        "intcad-window-work-it-copy-{label}-{}-{}",
++        std::process::id(),
++        intcad_project::work_items::format::new_id()
++    ));
++    let branch = format!("work/g01/{}", intcad_project::work_items::format::new_id());
++    git_in(&window.root, &["worktree", "add", "-q", "-b", &branch, directory.to_str().unwrap(), "main"]);
++    Worktree { main: window.root.clone(), directory, branch }
++}
++
++fn bind(window: &mut Window, goal: &str) -> window_work::Binding {
++    window_work::bind(&mut window.app, goal).expect("the signed-in window binds")
++}
++
++#[test]
++fn window_work_one_session_and_its_lease() {
++    let mut window = Window::new("one-session");
++    let binding = bind(&mut window, "g01");
++    let lease = window_work::admit(&mut window.app, &binding).unwrap();
++    assert_eq!(lease.goal(), "g01");
++    assert_eq!(lease.actor().account, "alice");
++    assert_eq!(lease.project(), window.root.as_path());
++    assert_eq!(lease.copy(), window.root.as_path());
++    assert_eq!(lease.branch(), Some("main"));
++    assert_eq!(lease.session(), 1);
++
++    let second = window_work::bind(&mut window.app, "g02");
++    assert!(second.is_err(), "a second session in one window is refused");
++    assert_eq!(second.unwrap_err(), BindError::SessionActive);
++
++    window_work::end(&mut window.app, &binding).unwrap();
++    assert_eq!(window_work::admit(&mut window.app, &binding).unwrap_err(), BindError::GoalEnded);
++    assert_eq!(lease.goal(), "g01", "an issued lease carries its own work");
++    assert_eq!(lease.actor().account, "alice", "an issued lease keeps its actor");
++
++    let next = bind(&mut window, "g02");
++    assert_eq!(next.session(), 2);
++    assert_eq!(window_work::admit(&mut window.app, &binding).unwrap_err(), BindError::StaleBinding);
++    assert!(window_work::admit(&mut window.app, &next).is_ok());
++}
++
++#[test]
++fn window_work_reports_what_changed_before_approval() {
++    let mut window = Window::new("changed");
++    let binding = bind(&mut window, "g01");
++    assert_eq!(window_work::admit(&mut window.app, &binding).unwrap().goal(), "g01");
++
++    window.sign_in(None);
++    assert_eq!(window_work::admit(&mut window.app, &binding).unwrap_err(), BindError::SignedOut);
++    window.sign_in(Some("bob"));
++    assert_eq!(window_work::admit(&mut window.app, &binding).unwrap_err(), BindError::AccountChanged);
++    window.sign_in(Some("alice"));
++    assert_eq!(window_work::admit(&mut window.app, &binding).unwrap_err(), BindError::ContextChanged);
++
++    ui::tickets::set_host_agent(&mut window.app, Some("claude"));
++    assert_eq!(window_work::admit(&mut window.app, &binding).unwrap_err(), BindError::AgentChanged);
++    ui::tickets::set_host_agent(&mut window.app, None);
++
++    window.app.preferences.part_tickets = false;
++    assert_eq!(window_work::admit(&mut window.app, &binding).unwrap_err(), BindError::TicketsOff);
++    window.app.preferences.part_tickets = true;
++
++    let other = Window::new("changed-other");
++    window.open_copy(&other.design);
++    assert_eq!(window_work::admit(&mut window.app, &binding).unwrap_err(), BindError::ProjectChanged);
++    window.open_copy(&window.design.clone());
++
++    window.git(&["switch", "-q", "-c", "work/window-alternate"]);
++    assert_eq!(window_work::admit(&mut window.app, &binding).unwrap_err(), BindError::CopyChanged);
++}
++
++#[test]
++fn window_work_rebinds_a_linked_contribution_copy() {
++    let mut window = Window::new("linked-copy");
++    let binding = bind(&mut window, "g01");
++    let lease = window_work::admit(&mut window.app, &binding).unwrap();
++    let copy = linked_copy(&window, "linked");
++    let rebound = window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&copy)).unwrap();
++    assert_eq!(rebound.goal(), binding.goal());
++    assert_eq!(rebound.session(), binding.session());
++    assert_eq!(rebound.project(), binding.project(), "rebind changes only the copy");
++    assert_eq!(rebound.copy().unwrap().root(), copy.directory.as_path());
++
++    window.open_copy(&copy.directory.join("Box.sc"));
++    assert!(window_work::admit(&mut window.app, &rebound).is_ok());
++    assert_eq!(window_work::admit(&mut window.app, &binding).unwrap_err(), BindError::CopyChanged);
++    assert_eq!(lease.actor().account, "alice", "an already issued lease keeps its work");
++}
++
++#[test]
++fn window_work_rebind_refuses_an_unrelated_project() {
++    let mut window = Window::new("unrelated");
++    let _binding = bind(&mut window, "g01");
++    let other = Window::new("unrelated-other");
++    let copy = linked_copy(&other, "unrelated");
++    assert_eq!(
++        window_work::rebind_to_copy(&mut window.app, &_binding, &contribution_started(&copy)).unwrap_err(),
++        BindError::InvalidCopy,
++        "a checkout from another project may not replace this session's project"
++    );
++}
++
++#[test]
++fn window_work_rebind_refuses_a_branch_mismatch() {
++    let mut window = Window::new("branch-mismatch");
++    let binding = bind(&mut window, "g01");
++    let copy = linked_copy(&window, "branch-mismatch");
++    let mut started = contribution_started(&copy);
++    started.reference = "refs/heads/work/g01/not-the-head".into();
++    assert_eq!(
++        window_work::rebind_to_copy(&mut window.app, &binding, &started).unwrap_err(),
++        BindError::InvalidCopy,
++        "the supplied branch must be the copy's actual HEAD"
++    );
++}
++
++#[test]
++fn window_work_rebind_refuses_an_ordinary_checkout() {
++    let mut window = Window::new("ordinary");
++    let binding = bind(&mut window, "g01");
++    let started = ContributionStarted {
++        reference: "refs/heads/main".into(),
++        start_commit: window.git(&["rev-parse", "HEAD"]),
++        directory: window.root.clone(),
++        design: window.design.clone(),
++    };
++    assert_eq!(
++        window_work::rebind_to_copy(&mut window.app, &binding, &started).unwrap_err(),
++        BindError::InvalidCopy,
++        "an ordinary checkout is not a linked contribution copy"
++    );
++}
++
++#[test]
++fn window_work_rebind_refuses_a_stale_account_change() {
++    let mut window = Window::new("stale-account");
++    let binding = bind(&mut window, "g01");
++    window.sign_in(Some("bob"));
++    let _ = window_work::context(&mut window.app);
++    window.sign_in(Some("alice"));
++    let _ = window_work::context(&mut window.app);
++    let copy = linked_copy(&window, "stale-account");
++    assert_eq!(
++        window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&copy)).unwrap_err(),
++        BindError::ContextChanged,
++        "a change and return is not a live unchanged context"
++    );
++}
++
++#[test]
++fn window_work_old_binding_cannot_end_after_rebind() {
++    let mut window = Window::new("old-end");
++    let binding = bind(&mut window, "g01");
++    let copy = linked_copy(&window, "old-end");
++    let rebound = window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&copy)).unwrap();
++    assert_eq!(
++        window_work::end(&mut window.app, &binding).unwrap_err(),
++        BindError::StaleBinding,
++        "an old binding cannot end the rebound session"
++    );
++    let another = linked_copy(&window, "old-end-another");
++    assert_eq!(
++        window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&another)).unwrap_err(),
++        BindError::StaleBinding,
++        "an old binding cannot redirect the rebound session"
++    );
++    window_work::end(&mut window.app, &rebound).unwrap();
++}
++
++#[test]
++fn window_work_end_remains_available_after_a_live_change() {
++    let mut window = Window::new("end-after-change");
++    let binding = bind(&mut window, "g01");
++    assert!(window_work::admit(&mut window.app, &binding).is_ok());
++    window.sign_in(None);
++    let _ = window_work::context(&mut window.app);
++    assert_eq!(window_work::admit(&mut window.app, &binding).unwrap_err(), BindError::SignedOut);
++    window_work::end(&mut window.app, &binding)
++        .expect("the current binding frees the slot even after a live change");
++    window.sign_in(Some("alice"));
++    assert!(window_work::bind(&mut window.app, "g02").is_ok());
++}
++
++#[test]
++fn window_work_second_window_is_independent() {
++    let mut first = Window::new("second-first");
++    let first_binding = bind(&mut first, "g01");
++    let mut second = Window::new("second-second");
++    let second_binding = bind(&mut second, "g01");
++    assert!(window_work::admit(&mut second.app, &second_binding).is_ok());
++    assert_eq!(
++        window_work::admit(&mut second.app, &first_binding).unwrap_err(),
++        BindError::WrongWindow
++    );
++    window_work::end(&mut second.app, &second_binding).unwrap();
++    assert!(window_work::admit(&mut first.app, &first_binding).is_ok());
++}
++
++#[test]
++fn window_work_cached_context_cannot_admit_an_old_binding() {
++    let mut window = Window::new("cached");
++    let binding = bind(&mut window, "g01");
++    let stale = window_work::context(&mut window.app);
++    let copy = linked_copy(&window, "cached");
++    let _rebound = window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&copy)).unwrap();
++    assert_eq!(
++        window_work::admit_with(&window.app, &binding, &stale).unwrap_err(),
++        BindError::StaleBinding,
++        "a cached old context must not re-admit the old binding after a rebind"
++    );
++}

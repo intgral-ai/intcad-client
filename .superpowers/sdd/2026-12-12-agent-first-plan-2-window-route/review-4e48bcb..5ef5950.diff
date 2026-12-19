@@ -1,0 +1,810 @@
+# Review package: 4e48bcb..HEAD
+
+## Commits
+5ef5950 fix: prove waiver alternatives from complete local history
+eb7a9ea test: record the measured waiver spawn count
+f0ac292 test: bound waiver provenance to complete local history
+
+## Files changed
+ desktop/crates/project/src/command/work_items.rs   |  38 +-
+ desktop/crates/project/src/work_items/store.rs     |  49 +-
+ .../crates/project/tests/work_items_commands.rs    | 505 +++++++++++++++++++++
+ 3 files changed, 559 insertions(+), 33 deletions(-)
+
+## Diff
+diff --git a/desktop/crates/project/src/command/work_items.rs b/desktop/crates/project/src/command/work_items.rs
+index b9283d0..a794428 100644
+--- a/desktop/crates/project/src/command/work_items.rs
++++ b/desktop/crates/project/src/command/work_items.rs
+@@ -350,30 +350,36 @@ fn edit_typed(item: &mut Item, p: &Value, command: &str) -> Result<()> {
+ fn commit_json(commit: &work_items::store::Commit) -> Value {
+     json!({
+         "ref": commit.ref_name,
+         "commit": commit.commit,
+         "tree": commit.tree,
+         "recorded": commit.recorded,
+     })
+ }
+ 
+ /// The actor already recorded on one event path. An action id that replays must keep the
+-/// original event's attribution instead of crediting the caller.
+-fn recorded_event_actor(root: &Path, item: &str, event_id: &str, commit: &str) -> Option<String> {
+-    let git = work_items::Git::open(root).ok()?;
++/// original event's attribution; an unreadable record is an explicit refusal, never a fallback
++/// to the caller.
++fn recorded_event_actor(
++    root: &Path,
++    item: &str,
++    event_id: &str,
++    commit: &str,
++) -> std::result::Result<String, String> {
++    let git = work_items::Git::open(root).map_err(|error| error.to_string())?;
+     let bytes = git
+         .blob(commit, &Item::event_path(item, event_id))
+-        .ok()
+-        .flatten()?;
+-    work_items::format::parse_event(&bytes)
+-        .ok()
+-        .map(|event| event.actor)
++        .map_err(|error| error.to_string())?
++        .ok_or_else(|| "the recorded action event is missing".to_string())?;
++    let event = work_items::format::parse_event(&bytes)
++        .map_err(|error| format!("the recorded action event cannot be read: {error}"))?;
++    Ok(event.actor)
+ }
+ 
+ /// The typed view of one item, or the reason its typed members cannot be read.
+ fn typed_view(item: &Item, bytes: &[u8]) -> (Value, Option<String>) {
+     match item.kind.as_str() {
+         "requirement" => match kinds::requirement(bytes) {
+             Ok(spec) => {
+                 let constraint = match &spec.constraint {
+                     Constraint::VolumeLimit { path, max_mm3 } => {
+                         json!({"volumeLimit": {"path": path, "maxMm3": max_mm3}})
+@@ -631,23 +637,25 @@ fn comment(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     let id = str_(p, "id").ok_or_else(|| bad(ID, "missing `id`"))?;
+     let text = str_(p, "text").ok_or_else(|| bad(ID, "missing `text`"))?;
+     let action = str_(p, "action");
+     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+     let commit = store
+         .comment(id, &actor, text, action)
+         .map_err(|error| bad(ID, error.to_string()))?;
+     let label = if commit.recorded {
+         actor.label()
+     } else {
+-        action
+-            .and_then(|action| recorded_event_actor(&root, id, action, &commit.commit))
+-            .unwrap_or_else(|| actor.label())
++        let action = action.ok_or_else(|| {
++            bad(ID, "the recorded action event has no action id")
++        })?;
++        recorded_event_actor(&root, id, action, &commit.commit)
++            .map_err(|reason| bad(ID, reason))?
+     };
+     reply(
+         json!({"ref": commit.ref_name, "commit": commit.commit, "tree": commit.tree, "recorded": commit.recorded, "actor": label}),
+         ID,
+     )
+ }
+ 
+ fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     const ID: &str = "work_item.edit";
+     let root = root(s, host, p, ID)?;
+@@ -852,23 +860,25 @@ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+             .collect(),
+         result: serde_json::from_value(p.get("result").cloned().unwrap_or(Value::Null))
+             .map_err(|error| bad("work_item.check", error.to_string()))?,
+     };
+     let action = str_(p, "action");
+     let commit = work_items::check::record_report(&root, item, &actor, &check, action)
+         .map_err(|error| bad(ID, error.to_string()))?;
+     let label = if commit.recorded {
+         actor.label()
+     } else {
+-        action
+-            .and_then(|action| recorded_event_actor(&root, item, action, &commit.commit))
+-            .unwrap_or_else(|| actor.label())
++        let action = action.ok_or_else(|| {
++            bad(ID, "the recorded action event has no action id")
++        })?;
++        recorded_event_actor(&root, item, action, &commit.commit)
++            .map_err(|reason| bad(ID, reason))?
+     };
+     reply(
+         json!({"ref": commit.ref_name, "commit": commit.commit, "tree": commit.tree, "recorded": commit.recorded,
+             "actor": label, "status": "reported_unverified", "reportedResult": check.result}),
+         ID,
+     )
+ }
+ 
+ fn confirm_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     const ID: &str = "work_item.confirm_requirement";
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index 0cb4905..1b4a22e 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -12,21 +12,23 @@ use super::action::{self, ActionError};
+ use super::actor::{Actor, actor_of_commit};
+ use super::format::{self, Event, FormatError, Item, KINDS, Link};
+ use super::git::{Git, GitError};
+ use super::kinds;
+ use super::lock;
+ use super::policy::{self, Change, KIND_CHANGE, Refusal};
+ 
+ /// The most alternatives one decision may offer.
+ const MAX_DECISION_ALTERNATIVES: usize = 16;
+ /// The bounded decision history checked before attributing an alternative a person may waive.
+-const MAX_DECISION_PROPOSAL_HISTORY: usize = 128;
++/// Measured with headroom: the worst scan uses one path log, one blob read per version and one
++/// actor log per candidate/review change, well inside the normal-operation spawn budget.
++const MAX_DECISION_PROPOSAL_HISTORY: usize = 64;
+ /// The longest accepted reason in a decision choice, in bytes.
+ const MAX_CHOICE_REASON_BYTES: usize = 2000;
+ /// The most local task and contribution refs checked for one alternative's candidate.
+ const MAX_CANDIDATE_REFS: usize = 1024;
+ 
+ /// Linked local goal ids with the tips they were read at, and goals skipped with a reason.
+ type LinkedGoals = (Vec<(String, String)>, Vec<(String, String)>);
+ 
+ /// Why the store refused an operation.
+ #[derive(Debug)]
+@@ -1586,81 +1588,90 @@ impl WorkItems {
+         }
+         kinds::decision(&after_bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
+         let message = format!("Work Items: choose in decision\n\n{}", actor.trailers());
+         #[cfg(test)]
+         test_hooks::before_checked_commit();
+         self.commit_on_reviewed_tip(&ref_name, &tip, &[(path, Some(after_bytes))], &message)
+     }
+ 
+     /// Whether a waiver on this chosen alternative needs the app's reviewed alternative.
+     ///
+-    /// Attribute the chosen alternative's exact value across a bounded path history. A value
+-    /// introduced or last changed by an agent requires a review; so do missing history, an
+-    /// unreadable blob or definition, a removal, more history than the bound, and an
+-    /// unattributed commit. An unrelated title/description edit leaves the alternative value
+-    /// unchanged, so it does not relabel a human proposal.
++    /// Attribute the chosen alternative's candidate/review identity across a bounded path
++    /// history. A candidate or review introduced or last changed by an agent requires a review;
++    /// so do missing history, an unreadable blob or definition, a removal, more history than the
++    /// bound, and an unattributed commit. Title/note wording is deliberately ignored, so a
++    /// person's copy edit does not relabel an agent-supplied candidate.
+     fn alternative_needs_review_for_waiver(
+         &self,
+         tip: &str,
+         path: &str,
+         chosen: &kinds::Alternative,
+     ) -> Result<bool, StoreError> {
+         if chosen.review.is_some() {
+             return Ok(false);
+         }
+-        let versions =
+-            match super::gate::path_versions(&self.git, tip, path, MAX_DECISION_PROPOSAL_HISTORY)
+-            {
+-                Ok(versions) => versions,
+-                Err(_) => return Ok(true),
+-            };
++        // This scan is evidence: ignore replacement refs and lazy fetches, and refuse a shallow
++        // or incomplete local repository instead of reading a truncated boundary.
++        let git = self.git.clone().exact_local_objects();
++        git.require_complete_local_objects()?;
++        let versions = match super::gate::path_versions(
++            &git,
++            tip,
++            path,
++            MAX_DECISION_PROPOSAL_HISTORY,
++        ) {
++            Ok(versions) => versions,
++            Err(_) => return Ok(true),
++        };
+         if versions.is_empty() || versions.len() > MAX_DECISION_PROPOSAL_HISTORY {
+             return Ok(true);
+         }
+-        let mut previous: Option<kinds::Alternative> = None;
++        let mut previous: Option<(Option<String>, Option<String>)> = None;
+         let mut needs_review = true;
+         for version in versions.iter().rev() {
+             if !matches!(version.mode.as_str(), "100644" | "100755")
+                 || version.blob.bytes().all(|byte| byte == b'0')
+             {
+                 return Ok(true);
+             }
+-            let Ok(bytes) = super::check::read_object(&self.git, &version.blob) else {
++            let Ok(bytes) = super::check::read_object(&git, &version.blob) else {
+                 return Ok(true);
+             };
+             let Ok(item) = format::parse_item(&bytes) else {
+                 return Ok(true);
+             };
+             if item.kind != "decision" {
+                 return Ok(true);
+             }
+             let Ok(spec) = kinds::decision(&bytes) else {
+                 return Ok(true);
+             };
+             let Some(alternative) = spec
+                 .alternatives
+                 .iter()
+                 .find(|alternative| alternative.id == chosen.id)
+             else {
+                 previous = None;
+                 needs_review = true;
+                 continue;
+             };
+-            if previous.as_ref() != Some(alternative) {
+-                let message = self
+-                    .git
+-                    .text(&["log", "-1", "--format=%B", &version.commit])?;
++            let identity = (
++                alternative.candidate.clone(),
++                alternative.review.clone(),
++            );
++            if previous.as_ref() != Some(&identity) {
++                let message = git.text(&["log", "-1", "--format=%B", &version.commit])?;
+                 needs_review = match actor_of_commit(&message) {
+                     Some(actor) => actor.is_agent(),
+                     None => true,
+                 };
+-                previous = Some(alternative.clone());
++                previous = Some(identity);
+             }
+         }
+         Ok(needs_review)
+     }
+ 
+     /// The local task branch's item kind, when its definition parses and names the same id.
+     fn local_item_kind(&self, id: &str) -> Result<Option<String>, StoreError> {
+         let Some(tip) = self.git.ref_target(&task_ref(id))? else {
+             return Ok(None);
+         };
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index f7cd2aa..07a57b9 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -114,20 +114,61 @@ fn agent_host(account: &str, agent: &str) -> Host {
+         }),
+         agent: Some(agent.into()),
+         ..Default::default()
+     }
+ }
+ 
+ fn signed_out() -> Host {
+     Host { enabled: true, ..Default::default() }
+ }
+ 
++/// A human requirement and a human ticket candidate, plus an empty session rooted in the
++/// project. Used by the command-level provenance tests.
++fn window_contract_fixture() -> (PathBuf, Session, Host, Host, String, String, String, String) {
++    let (path, mut session) = project();
++    let human = signed_in("alice");
++    let agent = agent_host("alice", "claude");
++    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
++        command::execute(session, host, name, &params).unwrap().unwrap()
++    };
++    let requirement = call(
++        &mut session,
++        &human,
++        "work_item.create",
++        json!({
++            "kind": "requirement", "title": "Keep it light",
++            "requirement": {"constraint": {"volume_limit": {"path": "Bracket.sc", "max_mm3": 24000.0}}}
++        }),
++    );
++    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
++    let ticket = call(
++        &mut session,
++        &human,
++        "work_item.create",
++        json!({"kind": "ticket", "title": "Human candidate"}),
++    );
++    let ticket_id = ticket["item"]["id"].as_str().unwrap().to_string();
++    let candidate = ticket["commit"].as_str().unwrap().to_string();
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let tree = git.commit_tree(&candidate).unwrap();
++    (
++        path,
++        session,
++        human,
++        agent,
++        requirement_id,
++        candidate,
++        tree,
++        ticket_id,
++    )
++}
++
+ #[test]
+ fn the_command_surface_creates_lists_comments_and_inspects() {
+     let (path, mut session) = project();
+     let host = signed_in("fixture");
+     let created = command::execute(
+         &mut session,
+         &host,
+         "work_item.create",
+         &json!({"kind": "ticket", "title": "Revise the bracket"}),
+     )
+@@ -5796,20 +5837,484 @@ fn window_contract_waiver_tracks_alternative_authorship() {
+         json!({
+             "id": reviewed_id, "seen": reviewed_edit["commit"],
+             "alternative": "a1", "reason": "the app reviewed this candidate",
+             "waive": {"candidate_tree": review_tree, "requirements": [requirement_id]}
+         }),
+     );
+ 
+     std::fs::remove_dir_all(path).unwrap();
+ }
+ 
++#[test]
++fn window_contract_provenance_refuses_replaced_and_shallow_history() {
++    use intcad_project::work_items::{Git, attributed_message};
++
++    let (path, mut session, human, agent, requirement_id, candidate_a, tree_a, _) =
++        window_contract_fixture();
++    let git = Git::open(&path).unwrap();
++    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
++        command::execute(session, host, name, &params).unwrap().unwrap()
++    };
++    let candidate_b = call(
++        &mut session,
++        &human,
++        "work_item.create",
++        json!({"kind": "ticket", "title": "Agent candidate"}),
++    )["commit"]
++        .as_str()
++        .unwrap()
++        .to_string();
++    let tree_b = git.commit_tree(&candidate_b).unwrap();
++
++    let opened = call(
++        &mut session,
++        &human,
++        "work_item.open_decision",
++        json!({
++            "title": "Replacement history",
++            "resolves": [requirement_id],
++            "alternatives": [{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}]
++        }),
++    );
++    let decision_id = opened["item"]["id"].as_str().unwrap().to_string();
++    let decision_tip = opened["commit"].as_str().unwrap().to_string();
++    let edited = call(
++        &mut session,
++        &agent,
++        "work_item.edit",
++        json!({
++            "id": decision_id, "seen": decision_tip,
++            "decision": {"alternatives": [{
++                "id": "a1", "title": "Agent B", "candidate": candidate_b,
++                "note": "agent change"
++            }]}
++        }),
++    );
++    let agent_commit = edited["commit"].as_str().unwrap().to_string();
++    let replacement = git
++        .commit_object(
++            &git.commit_tree(&agent_commit).unwrap(),
++            &git.parents(&agent_commit).unwrap(),
++            &attributed_message("Work Items: replacement", &human_actor("alice")).unwrap(),
++        )
++        .unwrap();
++    let replace_ref = format!("refs/replace/{agent_commit}");
++    git.text(&["update-ref", &replace_ref, &replacement]).unwrap();
++    let refused = command::execute(
++        &mut session,
++        &human,
++        "work_item.choose_decision",
++        &json!({
++            "id": decision_id, "seen": agent_commit,
++            "alternative": "a1", "reason": "accept the agent candidate",
++            "waive": {"candidate_tree": tree_b, "requirements": [requirement_id]}
++        }),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused.to_string().contains("reviewed alternative"),
++        "a replace ref hid the agent edit: {refused}"
++    );
++    git.text(&["update-ref", "-d", &replace_ref]).unwrap();
++
++    let shallow = call(
++        &mut session,
++        &human,
++        "work_item.open_decision",
++        json!({
++            "title": "Shallow history",
++            "resolves": [requirement_id],
++            "alternatives": [{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}]
++        }),
++    );
++    let shallow_id = shallow["item"]["id"].as_str().unwrap().to_string();
++    let shallow_tip = shallow["commit"].as_str().unwrap().to_string();
++    std::fs::write(git.git_dir().join("shallow"), format!("{shallow_tip}\n")).unwrap();
++    let refused = command::execute(
++        &mut session,
++        &human,
++        "work_item.choose_decision",
++        &json!({
++            "id": shallow_id, "seen": shallow_tip,
++            "alternative": "a1", "reason": "accept the human candidate",
++            "waive": {"candidate_tree": tree_a, "requirements": [requirement_id]}
++        }),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused.to_string().contains("shallow") || refused.to_string().contains("complete local Git evidence"),
++        "{refused}"
++    );
++    std::fs::remove_file(git.git_dir().join("shallow")).unwrap();
++
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn window_contract_provenance_refuses_unattributed_alternative_changes() {
++    use intcad_project::work_items::{Git, Item, format as item_format, kinds};
++
++    let (path, mut session, human, _agent, requirement_id, candidate_a, _tree_a, _) =
++        window_contract_fixture();
++    let git = Git::open(&path).unwrap();
++    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
++        command::execute(session, host, name, &params).unwrap().unwrap()
++    };
++    let candidate_b = call(
++        &mut session,
++        &human,
++        "work_item.create",
++        json!({"kind": "ticket", "title": "Unattributed candidate"}),
++    )["commit"]
++        .as_str()
++        .unwrap()
++        .to_string();
++    let tree_b = git.commit_tree(&candidate_b).unwrap();
++    let opened = call(
++        &mut session,
++        &human,
++        "work_item.open_decision",
++        json!({
++            "title": "Unattributed history",
++            "resolves": [requirement_id],
++            "alternatives": [{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}]
++        }),
++    );
++    let decision_id = opened["item"]["id"].as_str().unwrap().to_string();
++    let decision_tip = opened["commit"].as_str().unwrap().to_string();
++    let task = format!("refs/heads/task/{decision_id}");
++    let path_in_repo = Item::path(&decision_id);
++    let bytes = git.blob(&decision_tip, &path_in_repo).unwrap().unwrap();
++    let mut item = item_format::parse_item(&bytes).unwrap();
++    let mut spec = kinds::decision(&bytes).unwrap();
++    spec.alternatives[0].candidate = Some(candidate_b);
++    spec.alternatives[0].note = "unattributed change".into();
++    kinds::set_decision(&mut item, &spec);
++    let tree = git
++        .tree_from(
++            Some(&decision_tip),
++            &[(path_in_repo, Some(item_format::item_bytes(&item).unwrap()))],
++        )
++        .unwrap();
++    let changed = git
++        .commit_object(&tree, &[decision_tip.clone()], "unattributed change\n")
++        .unwrap();
++    git.text(&["update-ref", &task, &changed, &decision_tip])
++        .unwrap();
++    let refused = command::execute(
++        &mut session,
++        &human,
++        "work_item.choose_decision",
++        &json!({
++            "id": decision_id, "seen": changed,
++            "alternative": "a1", "reason": "accept the unattributed change",
++            "waive": {"candidate_tree": tree_b, "requirements": [requirement_id]}
++        }),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused.to_string().contains("reviewed alternative"),
++        "{refused}"
++    );
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn window_contract_provenance_requires_candidate_authorship_not_cosmetic_edits() {
++    let (path, mut session, human, agent, requirement_id, candidate_a, tree_a, _) =
++        window_contract_fixture();
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
++        command::execute(session, host, name, &params).unwrap().unwrap()
++    };
++    let candidate_b = call(
++        &mut session,
++        &human,
++        "work_item.create",
++        json!({"kind": "ticket", "title": "Agent candidate"}),
++    )["commit"]
++        .as_str()
++        .unwrap()
++        .to_string();
++    let tree_b = git.commit_tree(&candidate_b).unwrap();
++    let opened = call(
++        &mut session,
++        &human,
++        "work_item.open_decision",
++        json!({
++            "title": "Cosmetic edits",
++            "resolves": [requirement_id],
++            "alternatives": [{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}]
++        }),
++    );
++    let decision_id = opened["item"]["id"].as_str().unwrap().to_string();
++    let decision_tip = opened["commit"].as_str().unwrap().to_string();
++    let edited = call(
++        &mut session,
++        &agent,
++        "work_item.edit",
++        json!({
++            "id": decision_id, "seen": decision_tip,
++            "decision": {"alternatives": [{
++                "id": "a1", "title": "Agent B", "candidate": candidate_b,
++                "note": "agent change"
++            }]}
++        }),
++    );
++    let agent_commit = edited["commit"].as_str().unwrap().to_string();
++    let cosmetic = call(
++        &mut session,
++        &human,
++        "work_item.edit",
++        json!({
++            "id": decision_id, "seen": agent_commit,
++            "decision": {"alternatives": [{
++                "id": "a1", "title": "Person wording", "candidate": candidate_b,
++                "note": "person wording"
++            }]}
++        }),
++    );
++    let refused = command::execute(
++        &mut session,
++        &human,
++        "work_item.choose_decision",
++        &json!({
++            "id": decision_id, "seen": cosmetic["commit"],
++            "alternative": "a1", "reason": "accept the agent candidate",
++            "waive": {"candidate_tree": tree_b, "requirements": [requirement_id]}
++        }),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused.to_string().contains("reviewed alternative"),
++        "a cosmetic human edit relabeled the agent candidate: {refused}"
++    );
++
++    // A person may reassert a raw candidate; that candidate is then waivable.
++    let restored = call(
++        &mut session,
++        &human,
++        "work_item.edit",
++        json!({
++            "id": decision_id, "seen": cosmetic["commit"],
++            "decision": {"alternatives": [{
++                "id": "a1", "title": "Person A", "candidate": candidate_a,
++                "note": "person restored the human candidate"
++            }]}
++        }),
++    );
++    call(
++        &mut session,
++        &human,
++        "work_item.choose_decision",
++        json!({
++            "id": decision_id, "seen": restored["commit"],
++            "alternative": "a1", "reason": "the person reasserted this candidate",
++            "waive": {"candidate_tree": tree_a, "requirements": [requirement_id]}
++        }),
++    );
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn window_contract_provenance_bounds_history_and_spawns() {
++    use intcad_project::work_items::{Actor, Git, Item, attributed_message, format as item_format, kinds};
++    use intcad_project::work_items::git::{git_spawn_count, reset_git_spawn_count};
++
++    fn append_human_revisions(
++        git: &Git,
++        task: &str,
++        path: &str,
++        candidate_a: &str,
++        candidate_b: &str,
++        edits: usize,
++    ) -> String {
++        let mut tip = git.resolve(task).unwrap();
++        let bytes = git.blob(&tip, path).unwrap().unwrap();
++        let mut item = item_format::parse_item(&bytes).unwrap();
++        let mut spec = kinds::decision(&bytes).unwrap();
++        for index in 0..edits {
++            spec.alternatives[0].candidate = Some(
++                if index % 2 == 0 {
++                    candidate_b.to_string()
++                } else {
++                    candidate_a.to_string()
++                },
++            );
++            spec.alternatives[0].note = format!("human revision {index}");
++            kinds::set_decision(&mut item, &spec);
++            let tree = git
++                .tree_from(
++                    Some(&tip),
++                    &[(path.into(), Some(item_format::item_bytes(&item).unwrap()))],
++                )
++                .unwrap();
++            let message = attributed_message(
++                &format!("Work Items: test provenance {index}"),
++                &Actor::human("alice").unwrap(),
++            )
++            .unwrap();
++            let commit = git.commit_object(&tree, &[tip.clone()], &message).unwrap();
++            git.text(&["update-ref", task, &commit, &tip]).unwrap();
++            tip = commit;
++        }
++        tip
++    }
++
++    let (path, mut session, human, _agent, requirement_id, candidate_a, tree_a, _) =
++        window_contract_fixture();
++    let git = Git::open(&path).unwrap();
++    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
++        command::execute(session, host, name, &params).unwrap().unwrap()
++    };
++    let candidate_b = call(
++        &mut session,
++        &human,
++        "work_item.create",
++        json!({"kind": "ticket", "title": "Alternate candidate"}),
++    )["commit"]
++        .as_str()
++        .unwrap()
++        .to_string();
++    let tree_b = git.commit_tree(&candidate_b).unwrap();
++    let open = |session: &mut Session, title: &str| {
++        command::execute(
++            session,
++            &human,
++            "work_item.open_decision",
++            &json!({
++                "title": title,
++                "resolves": [requirement_id],
++                "alternatives": [{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}]
++            }),
++        )
++        .unwrap()
++        .unwrap()
++    };
++
++    let near = open(&mut session, "Near the bound");
++    let near_id = near["item"]["id"].as_str().unwrap().to_string();
++    let near_task = format!("refs/heads/task/{near_id}");
++    let near_path = Item::path(&near_id);
++    let near_tip = append_human_revisions(
++        &git,
++        &near_task,
++        &near_path,
++        &candidate_a,
++        &candidate_b,
++        63,
++    );
++    reset_git_spawn_count();
++    call(
++        &mut session,
++        &human,
++        "work_item.choose_decision",
++        json!({
++            "id": near_id, "seen": near_tip,
++            "alternative": "a1", "reason": "the human kept changing the candidate",
++            "waive": {"candidate_tree": tree_b, "requirements": [requirement_id]}
++        }),
++    );
++    let spawns = git_spawn_count();
++    eprintln!("window_contract waiver provenance used {spawns} Git spawns near the bound");
++    assert!(
++        spawns < 250,
++        "one waiver used {spawns} Git spawns, over the normal-operation budget"
++    );
++
++    let over = open(&mut session, "Over the bound");
++    let over_id = over["item"]["id"].as_str().unwrap().to_string();
++    let over_task = format!("refs/heads/task/{over_id}");
++    let over_path = Item::path(&over_id);
++    let over_tip = append_human_revisions(
++        &git,
++        &over_task,
++        &over_path,
++        &candidate_a,
++        &candidate_b,
++        64,
++    );
++    let refused = command::execute(
++        &mut session,
++        &human,
++        "work_item.choose_decision",
++        &json!({
++            "id": over_id, "seen": over_tip,
++            "alternative": "a1", "reason": "history is too long to prove",
++            "waive": {"candidate_tree": tree_a, "requirements": [requirement_id]}
++        }),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused.to_string().contains("reviewed alternative"),
++        "{refused}"
++    );
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn window_contract_provenance_replay_refuses_unreadable_events() {
++    let (path, mut session, human, _agent, _requirement_id, _candidate, _tree, ticket_id) =
++        window_contract_fixture();
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let task = format!("refs/heads/task/{ticket_id}");
++    let tip = git.resolve(&task).unwrap();
++    let malformed = b"{\"v\":1,\"type\":".to_vec();
++    let tree = git
++        .tree_from(
++            Some(&tip),
++            &[
++                (
++                    intcad_project::work_items::Item::event_path(&ticket_id, "broken-comment"),
++                    Some(malformed.clone()),
++                ),
++                (
++                    intcad_project::work_items::Item::event_path(&ticket_id, "broken-check"),
++                    Some(malformed),
++                ),
++            ],
++        )
++        .unwrap();
++    let commit = git
++        .commit_object(&tree, &[tip.clone()], "unreadable action events\n")
++        .unwrap();
++    git.text(&["update-ref", &task, &commit, &tip]).unwrap();
++
++    for (name, params) in [
++        (
++            "work_item.comment",
++            json!({"id": ticket_id, "text": "replayed", "action": "broken-comment"}),
++        ),
++        (
++            "work_item.check",
++            json!({
++                "item": ticket_id, "paths": ["Bracket.sc"], "result": "pass",
++                "action": "broken-check"
++            }),
++        ),
++    ] {
++        let refused = command::execute(&mut session, &human, name, &params)
++            .unwrap()
++            .unwrap_err();
++        assert!(
++            refused.to_string().contains("recorded action event"),
++            "{name}: {refused}"
++        );
++    }
++    std::fs::remove_dir_all(path).unwrap();
++}
++
+ #[test]
+ fn inspect_shows_the_typed_members_and_a_malformed_reason() {
+     let (path, mut session) = project();
+     let created = command::execute(
+         &mut session,
+         &agent_host("alice", "claude"),
+         "work_item.create",
+         &json!({
+             "kind": "requirement", "title": "Keep it light",
+             "requirement": {

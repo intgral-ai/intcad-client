@@ -1,0 +1,1513 @@
+# Review package: 3f119d3..HEAD
+
+## Commits
+974c627 Let an agent open a decision and a person choose, with a waiver for one candidate
+68e742c Test opening decisions and choosing with a waiver
+
+## Files changed
+ desktop/crates/project/src/work_items/store.rs | 431 +++++++++++-
+ desktop/crates/project/tests/work_items_git.rs | 878 +++++++++++++++++++++++++
+ 2 files changed, 1300 insertions(+), 9 deletions(-)
+
+## Diff
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index d6e5174..9810e36 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -12,20 +12,27 @@ use super::action::{self, ActionError};
+ use super::actor::{Actor, actor_of_commit};
+ use super::format::{self, Event, FormatError, Item, KINDS, Link};
+ use super::git::{Git, GitError};
+ use super::kinds;
+ use super::lock;
+ use super::policy::{self, Change, KIND_CHANGE, Refusal};
+ 
+ /// The core members an item definition writes, which a draft's extension map must not set.
+ const ITEM_MEMBERS: [&str; 7] = ["v", "id", "kind", "title", "key", "description", "links"];
+ 
++/// The most alternatives one decision may offer.
++const MAX_DECISION_ALTERNATIVES: usize = 16;
++/// The longest accepted reason in a decision choice, in bytes.
++const MAX_CHOICE_REASON_BYTES: usize = 2000;
++/// The most local task and contribution refs checked for one alternative's candidate.
++const MAX_CANDIDATE_REFS: usize = 1024;
++
+ /// Linked local goal ids with the tips they were read at, and goals skipped with a reason.
+ type LinkedGoals = (Vec<(String, String)>, Vec<(String, String)>);
+ 
+ /// Why the store refused an operation.
+ #[derive(Debug)]
+ pub enum StoreError {
+     /// The folder is not a project or has an ambiguous repository root.
+     NotAProject(String),
+     /// Git was unavailable or refused a command.
+     Git(GitError),
+@@ -597,20 +604,32 @@ impl WorkItems {
+             item,
+             branch: ref_name,
+             commit: result.commit,
+             tree: result.tree,
+         })
+     }
+ 
+     /// Create one definition for an actor: authorize it, base it on the right branch, then
+     /// record it with the actor's trailers. The caller cannot choose the base.
+     pub fn create_as(&self, actor: &Actor, draft: CreateDraft) -> Result<Created, StoreError> {
++        self.create_as_subject(actor, draft, None)
++    }
++
++    /// The one creation path, with an optional exact commit subject. [`Self::create_as`] uses the
++    /// generic `Work Items: create ...` subject; an operation whose subject the format fixes uses
++    /// its own. The base is always chosen here, never by the caller.
++    fn create_as_subject(
++        &self,
++        actor: &Actor,
++        draft: CreateDraft,
++        subject: Option<&str>,
++    ) -> Result<Created, StoreError> {
+         if let Some(member) = ITEM_MEMBERS
+             .iter()
+             .find(|member| draft.extra.contains_key(**member))
+         {
+             return Err(StoreError::NotAProject(format!(
+                 "extra cannot set {member}"
+             )));
+         }
+         let (prepared, bytes, ref_name) = self.prepare_create(draft)?;
+         // These bytes are authoritative: parse them before any typed kind reader, so a caller
+@@ -629,43 +648,174 @@ impl WorkItems {
+             },
+         )?;
+         let delivery_target = if item.kind == "goal" {
+             kinds::goal(&bytes)
+                 .map_err(|error| StoreError::Refused(error.to_string()))?
+                 .delivery_target
+         } else {
+             None
+         };
+         let base = self.base_for_target(&item.kind, &item.links, delivery_target.as_deref())?;
+-        let message = format!(
+-            "Work Items: create {} {}: {}\n\n{}",
+-            item.kind,
+-            item.key.as_deref().unwrap_or(&item.id),
+-            item.title,
+-            actor.trailers()
+-        );
++        let message = match subject {
++            Some(subject) => format!("{subject}\n\n{}", actor.trailers()),
++            None => format!(
++                "Work Items: create {} {}: {}\n\n{}",
++                item.kind,
++                item.key.as_deref().unwrap_or(&item.id),
++                item.title,
++                actor.trailers()
++            ),
++        };
+         let result = action::commit_on_ref(
+             &self.git,
+             &ref_name,
+             Some(&base),
+             &[(Item::path(&item.id), Some(bytes))],
+             &message,
+             true,
+         )?;
+         Ok(Created {
+             item,
+             branch: ref_name,
+             commit: result.commit,
+             tree: result.tree,
+         })
+     }
+ 
++    /// Open a decision for a person. An agent may open one; only a person chooses.
++    ///
++    /// Every id in `resolves` must name a local goal, ticket or requirement. The decision offers
++    /// 1 to 16 alternatives with unique, safe ids; a candidate must be a commit reachable from a
++    /// local `task/*` or `work/*` branch. It starts from the default branch and carries no choice.
++    pub fn open_decision(
++        &self,
++        actor: &Actor,
++        title: &str,
++        description: &str,
++        resolves: &[String],
++        alternatives: Vec<kinds::Alternative>,
++    ) -> Result<Created, StoreError> {
++        if resolves.is_empty() {
++            return Err(StoreError::Refused(
++                "a decision must say what it resolves".into(),
++            ));
++        }
++        let mut links = Vec::with_capacity(resolves.len());
++        for id in resolves {
++            if format::safe_id(id).is_err() {
++                return Err(StoreError::Refused(
++                    "a decision can only resolve an existing Work Item".into(),
++                ));
++            }
++            match self.local_item_kind(id)?.as_deref() {
++                Some("goal" | "ticket" | "requirement") => {}
++                Some("decision") => {
++                    return Err(StoreError::Refused(
++                        "a decision cannot resolve another decision".into(),
++                    ));
++                }
++                Some(_) => {
++                    return Err(StoreError::Refused(
++                        "a decision can only resolve a goal, a ticket or a requirement".into(),
++                    ));
++                }
++                None => {
++                    return Err(StoreError::Refused(
++                        "a decision can only resolve an existing Work Item".into(),
++                    ));
++                }
++            }
++            links.push(Link {
++                rel: "resolves".into(),
++                id: id.clone(),
++                extra: Map::new(),
++            });
++        }
++
++        if alternatives.is_empty() {
++            return Err(StoreError::Refused(
++                "a decision needs at least one alternative".into(),
++            ));
++        }
++        if alternatives.len() > MAX_DECISION_ALTERNATIVES {
++            return Err(StoreError::Refused(
++                "a decision offers at most 16 alternatives".into(),
++            ));
++        }
++        let mut alternative_ids = BTreeSet::new();
++        for alternative in &alternatives {
++            if format::safe_id(&alternative.id).is_err() {
++                return Err(StoreError::Refused(
++                    "an alternative id must be a safe name".into(),
++                ));
++            }
++            if !alternative_ids.insert(alternative.id.as_str()) {
++                return Err(StoreError::Refused(
++                    "each alternative needs its own id".into(),
++                ));
++            }
++            if let Some(candidate) = &alternative.candidate
++                && !self.candidate_on_task_or_work(candidate)?
++            {
++                return Err(StoreError::Refused(
++                    "an alternative's candidate must be a commit on a task or contribution branch"
++                        .into(),
++                ));
++            }
++        }
++
++        // The draft carries only the typed members; `create_as_subject` generates the identity,
++        // key and base exactly as it does for every other creation.
++        let mut typed = Item::new(String::new(), "decision", String::new());
++        kinds::set_decision(
++            &mut typed,
++            &kinds::DecisionSpec {
++                alternatives,
++                choice: None,
++            },
++        );
++        let draft = CreateDraft {
++            kind: "decision".into(),
++            title: title.into(),
++            key: None,
++            description: description.into(),
++            links,
++            extra: typed.extra,
++        };
++        self.create_as_subject(actor, draft, Some("Work Items: open decision"))
++    }
++
++    /// Whether a candidate is a commit reachable from a local task or contribution branch.
++    fn candidate_on_task_or_work(&self, candidate: &str) -> Result<bool, StoreError> {
++        let well_formed = matches!(candidate.len(), 40 | 64)
++            && candidate
++                .bytes()
++                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'));
++        if !well_formed || self.git.object_kind(candidate)?.as_deref() != Some("commit") {
++            return Ok(false);
++        }
++        let refs = self
++            .git
++            .refs(&["refs/heads/task", "refs/heads/work"])?;
++        for (_, tip) in refs.iter().take(MAX_CANDIDATE_REFS) {
++            if self
++                .git
++                .output(&["merge-base", "--is-ancestor", candidate, tip])?
++                .status
++                .success()
++            {
++                return Ok(true);
++            }
++        }
++        Ok(false)
++    }
++
+     /// Validate a draft and build its definition bytes without writing anything.
+     fn prepare_create(&self, draft: CreateDraft) -> Result<(Item, Vec<u8>, String), StoreError> {
+         if !KINDS.contains(&draft.kind.as_str()) {
+             return Err(StoreError::NotAProject(format!(
+                 "`{}` is not a Work Item kind; use goal, ticket, requirement or decision",
+                 draft.kind
+             )));
+         }
+         let title = draft.title.trim().to_string();
+         if title.is_empty() {
+@@ -846,20 +996,65 @@ impl WorkItems {
+             .cloned()
+         else {
+             return Err(StoreError::Format(FormatError::Missing(
+                 "item",
+                 discovery.errors().join("; "),
+             )));
+         };
+         Ok(found)
+     }
+ 
++    /// Every local unresolved decision whose `resolves` links name any of `ids`.
++    ///
++    /// Only local task refs are read. A decision whose typed members are malformed cannot be
++    /// known to be open, but it blocks the same work until a person repairs it: it is returned
++    /// with `error` set, as an unreadable definition is.
++    pub fn open_decisions_for(&self, ids: &[String]) -> Result<Vec<Found>, StoreError> {
++        let wanted: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
++        if wanted.is_empty() {
++            return Ok(Vec::new());
++        }
++        let mut open = Vec::new();
++        for discovery in self.discover()? {
++            for found in &discovery.found {
++                if found.source != Source::Local {
++                    continue;
++                }
++                let Some(item) = &found.item else {
++                    continue;
++                };
++                if item.kind != "decision"
++                    || !item
++                        .links
++                        .iter()
++                        .any(|link| link.rel == "resolves" && wanted.contains(link.id.as_str()))
++                {
++                    continue;
++                }
++                let path = Item::path(&discovery.id);
++                let Some(bytes) = self.git.blob(&found.tip, &path)? else {
++                    continue;
++                };
++                match kinds::decision(&bytes) {
++                    Ok(spec) if spec.choice.is_none() => open.push(found.clone()),
++                    Ok(_) => {}
++                    Err(error) => {
++                        let mut blocked = found.clone();
++                        blocked.error = Some(error.to_string());
++                        open.push(blocked);
++                    }
++                }
++            }
++        }
++        Ok(open)
++    }
++
+     /// Read one definition at an explicit ref tip without checking the work tree out.
+     pub fn load_at(&self, id: &str, tip: &str) -> Result<Item, StoreError> {
+         format::safe_id(id)?;
+         let path = Item::path(id);
+         let bytes = self
+             .git
+             .blob(tip, &path)?
+             .ok_or_else(|| StoreError::Missing(format!("{id} at {tip}")))?;
+         let item = format::parse_item(&bytes)?;
+         if item.id != id {
+@@ -1071,21 +1266,169 @@ impl WorkItems {
+                 item.id,
+                 item.title,
+                 actor.trailers()
+             ),
+         };
+         #[cfg(test)]
+         test_hooks::before_checked_commit();
+         self.commit_on_reviewed_tip(&ref_name, &tip, &[(path, Some(bytes))], &message)
+     }
+ 
+-    /// Confirm a pending requirement as a person, then carry its exact confirmed definition to
++    /// Record a person's choice in one open decision, optionally waiving named requirements for
++    /// the chosen candidate's exact tree.
++    ///
++    /// The decision is read at the caller's reviewed tip; a moved ref refuses with
++    /// [`StoreError::Conflict`] and records nothing. The policy already makes a resolved decision
++    /// read-only for everyone, so choosing twice is refused here. An agent may never choose.
++    pub fn choose_decision(
++        &self,
++        actor: &Actor,
++        id: &str,
++        seen: &str,
++        alternative: &str,
++        reason: &str,
++        waive: Option<kinds::Waiver>,
++    ) -> Result<Commit, StoreError> {
++        format::safe_id(id)?;
++        let ref_name = task_ref(id);
++        let Some(tip) = self.git.ref_target(&ref_name)? else {
++            return Err(StoreError::Missing(id.into()));
++        };
++        if seen != tip {
++            return Err(StoreError::Conflict {
++                ref_name,
++                expected: seen.into(),
++                found: tip,
++            });
++        }
++        let path = Item::path(id);
++        let before_bytes = self
++            .git
++            .blob(&tip, &path)?
++            .ok_or_else(|| StoreError::Missing(format!("{id} at {tip}")))?;
++        let mut item = format::parse_item(&before_bytes)?;
++        if item.id != id {
++            return Err(StoreError::Mismatch(
++                "this definition is for another Work Item".into(),
++            ));
++        }
++        if item.kind != "decision" {
++            return Err(StoreError::Refused(
++                "this Work Item is not a decision".into(),
++            ));
++        }
++        let mut spec = kinds::decision(&before_bytes)
++            .map_err(|error| StoreError::Refused(error.to_string()))?;
++        policy::authorize(actor, &Change::ChooseDecision { before: &before_bytes })?;
++
++        let reason = reason.trim();
++        if reason.is_empty()
++            || reason.len() > MAX_CHOICE_REASON_BYTES
++            || reason.lines().any(|line| line.trim().is_empty())
++        {
++            return Err(StoreError::Refused(
++                "a reason is one or more non-empty lines of at most 2000 bytes".into(),
++            ));
++        }
++        let Some(chosen) = spec
++            .alternatives
++            .iter()
++            .find(|candidate| candidate.id == alternative)
++        else {
++            return Err(StoreError::Refused(
++                "that alternative is not in this decision".into(),
++            ));
++        };
++        if let Some(waiver) = &waive {
++            let Some(candidate) = &chosen.candidate else {
++                return Err(StoreError::Refused(
++                    "a waiver needs an alternative with a candidate".into(),
++                ));
++            };
++            let tree = match self.git.object_kind(candidate)?.as_deref() {
++                Some("commit") => self.git.commit_tree(candidate)?,
++                _ => {
++                    return Err(StoreError::Refused(
++                        "the waiver must name the chosen candidate's tree".into(),
++                    ));
++                }
++            };
++            if waiver.candidate_tree != tree {
++                return Err(StoreError::Refused(
++                    "the waiver must name the chosen candidate's tree".into(),
++                ));
++            }
++            if waiver.requirements.is_empty() {
++                return Err(StoreError::Refused(
++                    "a waiver needs at least one requirement".into(),
++                ));
++            }
++            let mut unique = BTreeSet::new();
++            for requirement in &waiver.requirements {
++                if !unique.insert(requirement.as_str()) {
++                    return Err(StoreError::Refused(
++                        "a waiver names each requirement once".into(),
++                    ));
++                }
++                let resolved = item
++                    .links
++                    .iter()
++                    .any(|link| link.rel == "resolves" && link.id == *requirement);
++                if !resolved
++                    || self.local_item_kind(requirement)?.as_deref() != Some("requirement")
++                {
++                    return Err(StoreError::Refused(
++                        "a waiver can only name a requirement this decision resolves".into(),
++                    ));
++                }
++            }
++        }
++
++        spec.choice = Some(kinds::Choice {
++            alternative: alternative.into(),
++            by: actor.account.clone(),
++            reason: reason.into(),
++            waiver: waive,
++        });
++        kinds::set_decision(&mut item, &spec);
++        let after_bytes = format::item_bytes(&item)?;
++        let after = format::parse_item(&after_bytes)?;
++        if after.id != id {
++            return Err(StoreError::Mismatch(
++                "this definition is for another Work Item".into(),
++            ));
++        }
++        if after.kind != "decision" {
++            return Err(StoreError::Refused(
++                "this Work Item is not a decision".into(),
++            ));
++        }
++        kinds::decision(&after_bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
++        let message = format!("Work Items: choose in decision\n\n{}", actor.trailers());
++        #[cfg(test)]
++        test_hooks::before_checked_commit();
++        self.commit_on_reviewed_tip(&ref_name, &tip, &[(path, Some(after_bytes))], &message)
++    }
++
++    /// The local task branch's item kind, when its definition parses and names the same id.
++    fn local_item_kind(&self, id: &str) -> Result<Option<String>, StoreError> {
++        let Some(tip) = self.git.ref_target(&task_ref(id))? else {
++            return Ok(None);
++        };
++        let Some(bytes) = self.git.blob(&tip, &Item::path(id))? else {
++            return Ok(None);
++        };
++        match format::parse_item(&bytes) {
++            Ok(item) if item.id == id => Ok(Some(item.kind)),
++            _ => Ok(None),
++        }
++    }    /// Confirm a pending requirement as a person, then carry its exact confirmed definition to
+     /// every local goal branch whose definition links `requires` to it.
+     ///
+     /// The confirmation is one compare-and-swap commit on the requirement's reviewed tip. Each
+     /// linked goal gets one commit with the same compare-and-swap rule; the definition carried
+     /// is the requirement branch tip, so a person's later edit of a confirmed requirement binds.
+     /// A goal that moved while the confirmation was being written is reported in
+     /// [`Confirmed::skipped`] and can be carried again with [`Self::carry_requirement`].
+     /// Once the confirmation commit exists this always returns `Ok`; every later failure is a
+     /// `skipped` entry instead of hiding the confirmation that was already committed.
+     pub fn confirm_requirement(
+@@ -1687,21 +2030,21 @@ pub(crate) mod test_hooks {
+         if let Some(hook) = hook {
+             hook();
+         }
+     }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+     use crate::work_items::actor::Actor;
+-    use crate::work_items::kinds::RequirementState;
++    use crate::work_items::kinds::{Alternative, RequirementState};
+     use crate::work_items::test_support;
+     use serde_json::json;
+ 
+     fn project_fixture() -> (PathBuf, Git) {
+         let root = test_support::scratch_repo();
+         crate::project::attach(&root.join("README.md")).expect("a project can be attached");
+         let git = Git::open(&root).expect("the repository opens");
+         git.text(&["add", "-A"]).expect("the project files stage");
+         git.text(&["commit", "-qm", "project files"])
+             .expect("the project files commit");
+@@ -1761,20 +2104,90 @@ mod tests {
+         assert_eq!(git.ref_target(&created.branch).unwrap().unwrap(), found);
+         let bytes = git.blob(&found, &path).unwrap().unwrap();
+         assert_eq!(
+             kinds::requirement(&bytes).unwrap().state,
+             RequirementState::Confirmed,
+             "the confirmed requirement is unchanged"
+         );
+         std::fs::remove_dir_all(root).unwrap();
+     }
+ 
++    #[test]
++    fn choose_decision_refuses_a_ref_that_moved_after_it_was_read() {
++        let (root, git) = project_fixture();
++        let store = WorkItems::open(&root).unwrap();
++        let alice = Actor::human("alice").unwrap();
++        let claude = Actor::agent("alice", "claude").unwrap();
++        let requirement = pending_requirement(&store, &claude);
++        let decision = store
++            .open_decision(
++                &claude,
++                "Which bracket",
++                "",
++                &[requirement.item.id.clone()],
++                vec![Alternative {
++                    id: "a1".into(),
++                    title: "Thin bracket".into(),
++                    candidate: None,
++                    note: String::new(),
++                }],
++            )
++            .unwrap();
++        let reviewed_tip = decision.commit.clone();
++
++        let hook_git = git.clone();
++        let hook_ref = decision.branch.clone();
++        test_hooks::set_before_checked_commit(Box::new(move || {
++            action::commit_on_ref(
++                &hook_git,
++                &hook_ref,
++                None,
++                &[("moved.txt".into(), Some(b"moved\n".to_vec()))],
++                "Move the decision branch\n",
++                false,
++            )
++            .unwrap();
++        }));
++
++        let error = store
++            .choose_decision(
++                &alice,
++                &decision.item.id,
++                &reviewed_tip,
++                "a1",
++                "it is enough",
++                None,
++            )
++            .unwrap_err();
++        let StoreError::Conflict {
++            ref_name,
++            expected,
++            found,
++        } = error
++        else {
++            panic!("expected a conflict, got {error}");
++        };
++        assert_eq!(ref_name, decision.branch);
++        assert_eq!(expected, reviewed_tip);
++        assert_ne!(found, reviewed_tip);
++        assert_eq!(git.ref_target(&decision.branch).unwrap().unwrap(), found);
++        let bytes = git
++            .blob(&found, &Item::path(&decision.item.id))
++            .unwrap()
++            .unwrap();
++        assert!(
++            kinds::decision(&bytes).unwrap().choice.is_none(),
++            "a moved ref leaves no choice"
++        );
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
+     fn pending_requirement(store: &WorkItems, agent: &Actor) -> Created {
+         let mut draft = CreateDraft {
+             kind: "requirement".into(),
+             title: "Keep the bracket light".into(),
+             ..Default::default()
+         };
+         draft.extra.insert("state".into(), json!("pending"));
+         store.create_as(agent, draft).unwrap()
+     }
+ 
+diff --git a/desktop/crates/project/tests/work_items_git.rs b/desktop/crates/project/tests/work_items_git.rs
+index dfd34b5..873840f 100644
+--- a/desktop/crates/project/tests/work_items_git.rs
++++ b/desktop/crates/project/tests/work_items_git.rs
+@@ -1269,20 +1269,898 @@ fn confirming_reports_unreadable_refs_that_mention_the_requirement() {
+     let confirmed = store
+         .confirm_requirement(&human(), &requirement.item.id, &requirement.commit)
+         .unwrap();
+ 
+     assert!(confirmed.carried.is_empty());
+     assert_eq!(confirmed.skipped.len(), 1, "{:?}", confirmed.skipped);
+     assert_eq!(confirmed.skipped[0].0, "broken-mentions");
+     assert_eq!(confirmed.skipped[0].1, "its definition cannot be read");
+ }
+ 
++fn option(id: &str, candidate: Option<&str>) -> kinds::Alternative {
++    kinds::Alternative {
++        id: id.into(),
++        title: format!("Option {id}"),
++        candidate: candidate.map(str::to_owned),
++        note: format!("note for {id}"),
++    }
++}
++
++#[test]
++fn an_agent_opens_a_decision_with_two_alternatives() {
++    let (_repo, git) = project("decision-open");
++    let store = open_store(&git);
++    let base = git.resolve("HEAD").unwrap();
++    let requirement = pending_requirement(&store, "Keep the bracket light");
++    let goal = store
++        .create_as(&human(), item_draft("goal", "Ship the bracket"))
++        .unwrap();
++
++    let opened = store
++        .open_decision(
++            &agent(),
++            "Which bracket",
++            "Choose the lighter option or the stiffer one.",
++            &[goal.item.id.clone(), requirement.item.id.clone()],
++            vec![
++                option("a1", Some(&goal.commit)),
++                option("a2", Some(&requirement.commit)),
++            ],
++        )
++        .unwrap();
++
++    assert_eq!(opened.item.kind, "decision");
++    assert_eq!(opened.item.key.as_deref(), Some("D01"));
++    assert_eq!(opened.item.title, "Which bracket");
++    assert_eq!(
++        opened.item.description,
++        "Choose the lighter option or the stiffer one."
++    );
++    assert_eq!(
++        opened.branch,
++        format!("refs/heads/task/{}", opened.item.id)
++    );
++    assert_eq!(
++        git.parents(&opened.commit).unwrap(),
++        vec![base],
++        "a decision starts from the default branch"
++    );
++    assert_eq!(
++        opened
++            .item
++            .links
++            .iter()
++            .map(|link| (link.rel.as_str(), link.id.as_str()))
++            .collect::<Vec<_>>(),
++        vec![
++            ("resolves", goal.item.id.as_str()),
++            ("resolves", requirement.item.id.as_str())
++        ]
++    );
++    let bytes = git
++        .blob(&opened.commit, &Item::path(&opened.item.id))
++        .unwrap()
++        .unwrap();
++    let spec = kinds::decision(&bytes).unwrap();
++    assert!(spec.choice.is_none());
++    assert_eq!(spec.alternatives.len(), 2);
++    assert_eq!(spec.alternatives[0].candidate.as_deref(), Some(goal.commit.as_str()));
++    assert_eq!(
++        spec.alternatives[1].candidate.as_deref(),
++        Some(requirement.commit.as_str())
++    );
++    let text = message(&git, &opened.commit);
++    assert_eq!(
++        text,
++        format!("Work Items: open decision\n\n{}", agent().trailers().trim_end())
++    );
++    assert_eq!(actor_of_commit(&text), Some(agent()));
++}
++
++#[test]
++fn a_person_chooses_and_the_decision_becomes_read_only() {
++    let (_repo, git) = project("decision-choose");
++    let store = open_store(&git);
++    let requirement = pending_requirement(&store, "Keep the bracket light");
++    let goal = store
++        .create_as(&human(), item_draft("goal", "Ship the bracket"))
++        .unwrap();
++    let opened = store
++        .open_decision(
++            &agent(),
++            "Which bracket",
++            "",
++            std::slice::from_ref(&requirement.item.id),
++            vec![option("a1", Some(&goal.commit)), option("a2", None)],
++        )
++        .unwrap();
++
++    let chosen = store
++        .choose_decision(
++            &human(),
++            &opened.item.id,
++            &opened.commit,
++            "a1",
++            "the goal only needs stiffness",
++            None,
++        )
++        .unwrap();
++
++    assert!(chosen.recorded);
++    assert_eq!(chosen.ref_name, opened.branch);
++    assert_eq!(git.parents(&chosen.commit).unwrap(), vec![opened.commit.clone()]);
++    let text = message(&git, &chosen.commit);
++    assert_eq!(
++        text,
++        format!(
++            "Work Items: choose in decision\n\n{}",
++            human().trailers().trim_end()
++        )
++    );
++    assert_eq!(actor_of_commit(&text), Some(human()));
++    let bytes = git
++        .blob(&chosen.commit, &Item::path(&opened.item.id))
++        .unwrap()
++        .unwrap();
++    let spec = kinds::decision(&bytes).unwrap();
++    let choice = spec.choice.expect("the choice is recorded");
++    assert_eq!(choice.alternative, "a1");
++    assert_eq!(choice.by, "alice");
++    assert_eq!(choice.reason, "the goal only needs stiffness");
++    assert_eq!(choice.waiver, None);
++
++    let mut edited = format::parse_item(&bytes).unwrap();
++    edited.title = "A later title".into();
++    for actor in [human(), agent()] {
++        let error = store
++            .edit_as(&actor, &edited, Some(&chosen.commit), None)
++            .unwrap_err();
++        assert_eq!(error.to_string(), "this decision is resolved; open a new one");
++    }
++    let error = store
++        .choose_decision(
++            &human(),
++            &opened.item.id,
++            &chosen.commit,
++            "a2",
++            "choose again",
++            None,
++        )
++        .unwrap_err();
++    assert_eq!(error.to_string(), "this decision is resolved; open a new one");
++    assert_eq!(
++        git.ref_target(&opened.branch).unwrap().unwrap(),
++        chosen.commit,
++        "a resolved decision never moves again"
++    );
++}
++
++#[test]
++fn an_agent_cannot_choose() {
++    let (_repo, git) = project("decision-agent-choose");
++    let store = open_store(&git);
++    let requirement = pending_requirement(&store, "Keep the bracket light");
++    let opened = store
++        .open_decision(
++            &agent(),
++            "Which bracket",
++            "",
++            std::slice::from_ref(&requirement.item.id),
++            vec![option("a1", None)],
++        )
++        .unwrap();
++
++    let error = store
++        .choose_decision(
++            &agent(),
++            &opened.item.id,
++            &opened.commit,
++            "a1",
++            "an agent must not choose",
++            None,
++        )
++        .unwrap_err();
++
++    assert_eq!(error.to_string(), "only a person can do this");
++    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
++    let bytes = git
++        .blob(&opened.commit, &Item::path(&opened.item.id))
++        .unwrap()
++        .unwrap();
++    assert!(kinds::decision(&bytes).unwrap().choice.is_none());
++}
++
++#[test]
++fn a_waiver_is_recorded_for_the_chosen_candidates_tree() {
++    let (_repo, git) = project("decision-waiver");
++    let store = open_store(&git);
++    let requirement = pending_requirement(&store, "Keep the bracket light");
++    let opened = store
++        .open_decision(
++            &agent(),
++            "Accept the heavier bracket",
++            "",
++            std::slice::from_ref(&requirement.item.id),
++            vec![option("a1", Some(&requirement.commit))],
++        )
++        .unwrap();
++    let tree = git.commit_tree(&requirement.commit).unwrap();
++
++    let chosen = store
++        .choose_decision(
++            &human(),
++            &opened.item.id,
++            &opened.commit,
++            "a1",
++            "the extra mass is acceptable",
++            Some(kinds::Waiver {
++                candidate_tree: tree.clone(),
++                requirements: vec![requirement.item.id.clone()],
++            }),
++        )
++        .unwrap();
++
++    let bytes = git
++        .blob(&chosen.commit, &Item::path(&opened.item.id))
++        .unwrap()
++        .unwrap();
++    let choice = kinds::decision(&bytes).unwrap().choice.unwrap();
++    assert_eq!(choice.by, "alice");
++    let waiver = choice.waiver.expect("the waiver is recorded");
++    assert_eq!(waiver.candidate_tree, tree);
++    assert_eq!(waiver.requirements, vec![requirement.item.id]);
++}
++
++#[test]
++fn a_waiver_must_name_the_chosen_candidates_tree() {
++    let (_repo, git) = project("decision-waiver-tree");
++    let store = open_store(&git);
++    let requirement = pending_requirement(&store, "Keep the bracket light");
++    let opened = store
++        .open_decision(
++            &agent(),
++            "Which bracket",
++            "",
++            std::slice::from_ref(&requirement.item.id),
++            vec![option("a1", Some(&requirement.commit)), option("a2", None)],
++        )
++        .unwrap();
++    let right_tree = git.commit_tree(&requirement.commit).unwrap();
++    let wrong_tree = git.commit_tree(&git.resolve("HEAD").unwrap()).unwrap();
++    assert_ne!(right_tree, wrong_tree);
++
++    let error = store
++        .choose_decision(
++            &human(),
++            &opened.item.id,
++            &opened.commit,
++            "a1",
++            "the extra mass is acceptable",
++            Some(kinds::Waiver {
++                candidate_tree: wrong_tree,
++                requirements: vec![requirement.item.id.clone()],
++            }),
++        )
++        .unwrap_err();
++    assert_eq!(
++        error.to_string(),
++        "the waiver must name the chosen candidate's tree"
++    );
++
++    let error = store
++        .choose_decision(
++            &human(),
++            &opened.item.id,
++            &opened.commit,
++            "a2",
++            "no candidate",
++            Some(kinds::Waiver {
++                candidate_tree: right_tree,
++                requirements: vec![requirement.item.id.clone()],
++            }),
++        )
++        .unwrap_err();
++    assert_eq!(
++        error.to_string(),
++        "a waiver needs an alternative with a candidate"
++    );
++    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
++}
++
++#[test]
++fn a_waiver_cannot_name_a_requirement_the_decision_does_not_resolve() {
++    let (_repo, git) = project("decision-waiver-resolves");
++    let store = open_store(&git);
++    let requirement = pending_requirement(&store, "Keep the bracket light");
++    let unresolved = pending_requirement(&store, "Stay under the enclosure");
++    let goal = store
++        .create_as(&human(), item_draft("goal", "Ship the bracket"))
++        .unwrap();
++    let opened = store
++        .open_decision(
++            &agent(),
++            "Which bracket",
++            "",
++            &[requirement.item.id.clone(), goal.item.id.clone()],
++            vec![option("a1", Some(&requirement.commit))],
++        )
++        .unwrap();
++    let tree = git.commit_tree(&requirement.commit).unwrap();
++
++    for waived in [unresolved.item.id.clone(), goal.item.id.clone()] {
++        let error = store
++            .choose_decision(
++                &human(),
++                &opened.item.id,
++                &opened.commit,
++                "a1",
++                "waive it",
++                Some(kinds::Waiver {
++                    candidate_tree: tree.clone(),
++                    requirements: vec![waived.clone()],
++                }),
++            )
++            .unwrap_err();
++        assert_eq!(
++            error.to_string(),
++            "a waiver can only name a requirement this decision resolves",
++            "`{waived}` must be refused"
++        );
++    }
++    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
++}
++
++#[test]
++fn open_decisions_for_lists_only_unresolved() {
++    let (_repo, git) = project("decisions-for");
++    let store = open_store(&git);
++    let goal = store
++        .create_as(&human(), item_draft("goal", "Ship the bracket"))
++        .unwrap();
++    let ticket = store
++        .create_as(&agent(), item_draft("ticket", "Revise the bracket"))
++        .unwrap();
++    let requirement = pending_requirement(&store, "Keep the bracket light");
++
++    let open_goal = store
++        .open_decision(
++            &agent(),
++            "Goal question",
++            "",
++            std::slice::from_ref(&goal.item.id),
++            vec![option("a1", None)],
++        )
++        .unwrap();
++    let open_ticket = store
++        .open_decision(
++            &agent(),
++            "Ticket question",
++            "",
++            std::slice::from_ref(&ticket.item.id),
++            vec![option("a1", None)],
++        )
++        .unwrap();
++    let resolved = store
++        .open_decision(
++            &agent(),
++            "Requirement question",
++            "",
++            std::slice::from_ref(&requirement.item.id),
++            vec![option("a1", None)],
++        )
++        .unwrap();
++    store
++        .choose_decision(
++            &human(),
++            &resolved.item.id,
++            &resolved.commit,
++            "a1",
++            "resolved",
++            None,
++        )
++        .unwrap();
++
++    let malformed_id = "ddd-malformed-decision";
++    let mut malformed = Item::new(malformed_id.into(), "decision", "A malformed decision".into());
++    malformed.links.push(Link {
++        rel: "resolves".into(),
++        id: goal.item.id.clone(),
++        extra: Default::default(),
++    });
++    malformed.extra.insert("choice".into(), json!({}));
++    let base = git.resolve("HEAD").unwrap();
++    action::commit_on_ref(
++        &git,
++        &WorkItems::task_ref_for(malformed_id),
++        Some(&base),
++        &[(
++            Item::path(malformed_id),
++            Some(format::item_bytes(&malformed).unwrap()),
++        )],
++        "A malformed decision\n",
++        true,
++    )
++    .unwrap();
++
++    let remote_id = "ddd-remote-decision";
++    let mut remote = Item::new(remote_id.into(), "decision", "A remote decision".into());
++    remote.links.push(Link {
++        rel: "resolves".into(),
++        id: goal.item.id.clone(),
++        extra: Default::default(),
++    });
++    action::commit_on_ref(
++        &git,
++        &format!("refs/remotes/origin/task/{remote_id}"),
++        Some(&base),
++        &[(
++            Item::path(remote_id),
++            Some(format::item_bytes(&remote).unwrap()),
++        )],
++        "A remote decision\n",
++        true,
++    )
++    .unwrap();
++
++    let listed = store
++        .open_decisions_for(std::slice::from_ref(&goal.item.id))
++        .unwrap();
++    let ids: BTreeSet<String> = listed
++        .iter()
++        .map(|found| found.item.as_ref().unwrap().id.clone())
++        .collect();
++    assert_eq!(
++        ids,
++        BTreeSet::from([open_goal.item.id.clone(), malformed_id.to_string()])
++    );
++    let malformed_found = listed
++        .iter()
++        .find(|found| found.item.as_ref().unwrap().id == malformed_id)
++        .unwrap();
++    assert!(
++        malformed_found
++            .error
++            .as_deref()
++            .is_some_and(|error| error.contains("`choice`")),
++        "{:?}",
++        malformed_found.error
++    );
++    assert!(
++        listed
++            .iter()
++            .all(|found| found.item.as_ref().unwrap().id != remote_id),
++        "only local task refs are read"
++    );
++
++    let ticket_ids: Vec<String> = store
++        .open_decisions_for(std::slice::from_ref(&ticket.item.id))
++        .unwrap()
++        .iter()
++        .map(|found| found.item.as_ref().unwrap().id.clone())
++        .collect();
++    assert_eq!(ticket_ids, vec![open_ticket.item.id.clone()]);
++    assert!(
++        store
++            .open_decisions_for(std::slice::from_ref(&requirement.item.id))
++            .unwrap()
++            .is_empty(),
++        "a resolved decision is not open"
++    );
++    assert!(store.open_decisions_for(&[]).unwrap().is_empty());
++}
++
++#[test]
++fn opening_a_decision_refuses_resolves_it_cannot_use() {
++    let (_repo, git) = project("decision-resolves");
++    let store = open_store(&git);
++    let tasks = git.refs(&["refs/heads/task"]).unwrap();
++    let goal = store
++        .create_as(&human(), item_draft("goal", "Ship the bracket"))
++        .unwrap();
++    let alternatives = vec![option("a1", None)];
++
++    let error = store
++        .open_decision(&agent(), "Which bracket", "", &[], alternatives.clone())
++        .unwrap_err();
++    assert_eq!(error.to_string(), "a decision must say what it resolves");
++
++    let error = store
++        .open_decision(
++            &agent(),
++            "Which bracket",
++            "",
++            &["missing-work-item".into()],
++            alternatives.clone(),
++        )
++        .unwrap_err();
++    assert_eq!(
++        error.to_string(),
++        "a decision can only resolve an existing Work Item"
++    );
++
++    let first = store
++        .open_decision(
++            &agent(),
++            "First decision",
++            "",
++            std::slice::from_ref(&goal.item.id),
++            alternatives.clone(),
++        )
++        .unwrap();
++    let error = store
++        .open_decision(
++            &agent(),
++            "Second decision",
++            "",
++            std::slice::from_ref(&first.item.id),
++            alternatives.clone(),
++        )
++        .unwrap_err();
++    assert_eq!(
++        error.to_string(),
++        "a decision cannot resolve another decision"
++    );
++
++    let unknown_id = "epic-work-item";
++    let unknown = Item::new(unknown_id.into(), "epic", "An unknown kind".into());
++    action::commit_on_ref(
++        &git,
++        &WorkItems::task_ref_for(unknown_id),
++        Some(&git.resolve("HEAD").unwrap()),
++        &[(
++            Item::path(unknown_id),
++            Some(format::item_bytes(&unknown).unwrap()),
++        )],
++        "An unknown kind\n",
++        true,
++    )
++    .unwrap();
++    let error = store
++        .open_decision(
++            &agent(),
++            "Third decision",
++            "",
++            &[unknown_id.into()],
++            alternatives.clone(),
++        )
++        .unwrap_err();
++    assert_eq!(
++        error.to_string(),
++        "a decision can only resolve a goal, a ticket or a requirement"
++    );
++
++    let error = store
++        .open_decision(
++            &agent(),
++            "Fourth decision",
++            "",
++            &["not a safe id!".into()],
++            alternatives,
++        )
++        .unwrap_err();
++    assert_eq!(
++        error.to_string(),
++        "a decision can only resolve an existing Work Item"
++    );
++
++    let after = git.refs(&["refs/heads/task"]).unwrap();
++    assert!(
++        after
++            .iter()
++            .all(|(name, _)| name.ends_with(&goal.item.id) || name.ends_with(&first.item.id) || name.ends_with(unknown_id))
++            && after.len() == tasks.len() + 3,
++        "a refused open creates no decision branch"
++    );
++}
++
++#[test]
++fn opening_a_decision_needs_one_to_sixteen_unique_alternatives() {
++    let (_repo, git) = project("decision-alternatives");
++    let store = open_store(&git);
++    let goal = store
++        .create_as(&human(), item_draft("goal", "Ship the bracket"))
++        .unwrap();
++    let resolves = [goal.item.id.clone()];
++
++    let error = store
++        .open_decision(&agent(), "Which bracket", "", &resolves, vec![])
++        .unwrap_err();
++    assert_eq!(
++        error.to_string(),
++        "a decision needs at least one alternative"
++    );
++
++    let many: Vec<_> = (0..17)
++        .map(|index| option(&format!("a{index}"), None))
++        .collect();
++    let error = store
++        .open_decision(&agent(), "Which bracket", "", &resolves, many)
++        .unwrap_err();
++    assert_eq!(
++        error.to_string(),
++        "a decision offers at most 16 alternatives"
++    );
++
++    let error = store
++        .open_decision(
++            &agent(),
++            "Which bracket",
++            "",
++            &resolves,
++            vec![option("a1", None), option("a1", Some(&goal.commit))],
++        )
++        .unwrap_err();
++    assert_eq!(error.to_string(), "each alternative needs its own id");
++
++    let error = store
++        .open_decision(
++            &agent(),
++            "Which bracket",
++            "",
++            &resolves,
++            vec![option("not a safe id!", None)],
++        )
++        .unwrap_err();
++    assert_eq!(error.to_string(), "an alternative id must be a safe name");
++}
++
++#[test]
++fn a_candidate_must_be_a_commit_on_a_task_or_contribution_branch() {
++    let (repo, git) = project("decision-candidate");
++    let store = open_store(&git);
++    let requirement = pending_requirement(&store, "Keep the bracket light");
++    let resolves = [requirement.item.id.clone()];
++
++    let error = store
++        .open_decision(
++            &agent(),
++            "Which bracket",
++            "",
++            &resolves,
++            vec![option("a1", Some(&"f".repeat(40)))],
++        )
++        .unwrap_err();
++    assert_eq!(
++        error.to_string(),
++        "an alternative's candidate must be a commit on a task or contribution branch"
++    );
++
++    repo.write("later.txt", b"later work\n");
++    let unrelated = repo.commit_all("later work");
++    let error = store
++        .open_decision(
++            &agent(),
++            "Which bracket",
++            "",
++            &resolves,
++            vec![option("a1", Some(&unrelated))],
++        )
++        .unwrap_err();
++    assert_eq!(
++        error.to_string(),
++        "an alternative's candidate must be a commit on a task or contribution branch"
++    );
++
++    repo.run(&[
++        "branch",
++        "work/t01/11111111-1111-4111-8111-111111111111",
++        &unrelated,
++    ]);
++    let opened = store
++        .open_decision(
++            &agent(),
++            "Which bracket",
++            "",
++            &resolves,
++            vec![option("a1", Some(&unrelated))],
++        )
++        .unwrap();
++    let bytes = git
++        .blob(&opened.commit, &Item::path(&opened.item.id))
++        .unwrap()
++        .unwrap();
++    assert_eq!(
++        kinds::decision(&bytes).unwrap().alternatives[0]
++            .candidate
++            .as_deref(),
++        Some(unrelated.as_str())
++    );
++}
++
++#[test]
++fn choosing_refuses_an_unknown_alternative() {
++    let (_repo, git) = project("decision-unknown-alternative");
++    let store = open_store(&git);
++    let requirement = pending_requirement(&store, "Keep the bracket light");
++    let opened = store
++        .open_decision(
++            &agent(),
++            "Which bracket",
++            "",
++            std::slice::from_ref(&requirement.item.id),
++            vec![option("a1", None)],
++        )
++        .unwrap();
++
++    let error = store
++        .choose_decision(
++            &human(),
++            &opened.item.id,
++            &opened.commit,
++            "a2",
++            "another option",
++            None,
++        )
++        .unwrap_err();
++
++    assert_eq!(error.to_string(), "that alternative is not in this decision");
++    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
++}
++
++#[test]
++fn a_choice_reason_is_bounded_non_empty_lines() {
++    let (_repo, git) = project("decision-reason");
++    let store = open_store(&git);
++    let requirement = pending_requirement(&store, "Keep the bracket light");
++    let opened = store
++        .open_decision(
++            &agent(),
++            "Which bracket",
++            "",
++            std::slice::from_ref(&requirement.item.id),
++            vec![option("a1", None)],
++        )
++        .unwrap();
++    let refusal = "a reason is one or more non-empty lines of at most 2000 bytes";
++
++    for reason in ["", "   ", "one\n\ntwo", "  \n ", &"a".repeat(2001)] {
++        let error = store
++            .choose_decision(
++                &human(),
++                &opened.item.id,
++                &opened.commit,
++                "a1",
++                reason,
++                None,
++            )
++            .unwrap_err();
++        assert_eq!(error.to_string(), refusal, "{reason:?} must be refused");
++    }
++    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
++
++    let chosen = store
++        .choose_decision(
++            &human(),
++            &opened.item.id,
++            &opened.commit,
++            "a1",
++            "first line\nsecond line",
++            None,
++        )
++        .unwrap();
++    let bytes = git
++        .blob(&chosen.commit, &Item::path(&opened.item.id))
++        .unwrap()
++        .unwrap();
++    assert_eq!(
++        kinds::decision(&bytes).unwrap().choice.unwrap().reason,
++        "first line\nsecond line"
++    );
++}
++
++#[test]
++fn a_waiver_needs_requirements_it_resolves_once() {
++    let (_repo, git) = project("decision-waiver-list");
++    let store = open_store(&git);
++    let requirement = pending_requirement(&store, "Keep the bracket light");
++    let opened = store
++        .open_decision(
++            &agent(),
++            "Which bracket",
++            "",
++            std::slice::from_ref(&requirement.item.id),
++            vec![option("a1", Some(&requirement.commit))],
++        )
++        .unwrap();
++    let tree = git.commit_tree(&requirement.commit).unwrap();
++    let waiver = |requirements: Vec<String>| kinds::Waiver {
++        candidate_tree: tree.clone(),
++        requirements,
++    };
++
++    let error = store
++        .choose_decision(
++            &human(),
++            &opened.item.id,
++            &opened.commit,
++            "a1",
++            "waive",
++            Some(waiver(vec![])),
++        )
++        .unwrap_err();
++    assert_eq!(error.to_string(), "a waiver needs at least one requirement");
++
++    let error = store
++        .choose_decision(
++            &human(),
++            &opened.item.id,
++            &opened.commit,
++            "a1",
++            "waive",
++            Some(waiver(vec![
++                requirement.item.id.clone(),
++                requirement.item.id.clone(),
++            ])),
++        )
++        .unwrap_err();
++    assert_eq!(error.to_string(), "a waiver names each requirement once");
++    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
++}
++
++#[test]
++fn choosing_outside_a_decision_is_refused() {
++    let (_repo, git) = project("decision-not-a-decision");
++    let store = open_store(&git);
++    let requirement = pending_requirement(&store, "Keep the bracket light");
++
++    let error = store
++        .choose_decision(
++            &human(),
++            &requirement.item.id,
++            &requirement.commit,
++            "a1",
++            "not a decision",
++            None,
++        )
++        .unwrap_err();
++
++    assert_eq!(error.to_string(), "this Work Item is not a decision");
++    assert_eq!(
++        git.ref_target(&requirement.branch).unwrap().unwrap(),
++        requirement.commit
++    );
++}
++
++#[test]
++fn a_stale_choice_is_refused() {
++    let (_repo, git) = project("decision-stale");
++    let store = open_store(&git);
++    let requirement = pending_requirement(&store, "Keep the bracket light");
++    let opened = store
++        .open_decision(
++            &agent(),
++            "Which bracket",
++            "",
++            std::slice::from_ref(&requirement.item.id),
++            vec![option("a1", None)],
++        )
++        .unwrap();
++    let seen = "0".repeat(40);
++
++    let error = store
++        .choose_decision(&human(), &opened.item.id, &seen, "a1", "stale", None)
++        .unwrap_err();
++
++    let store::StoreError::Conflict {
++        ref_name,
++        expected,
++        found,
++    } = error
++    else {
++        panic!("expected a conflict, got {error}");
++    };
++    assert_eq!(ref_name, opened.branch);
++    assert_eq!(expected, seen);
++    assert_eq!(found, opened.commit);
++    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
++}
++
+ #[test]
+ fn legacy_import_preserves_uid_links_written_in_schema_three() {
+     let (repo, _) = project("import-uid-links");
+     let child = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+     let parent = "bb9994ea-90ae-44e2-ba69-2189ecab382d";
+     let goal = "cc9994ea-90ae-44e2-ba69-2189ecab382d";
+     for (uid, record) in [
+         (child, json!({"schemaVersion":3,"uid":child,"id":"T-2","title":"Child","parent":parent,"goal":goal,"waits":[parent]})),
+         (parent, json!({"schemaVersion":3,"uid":parent,"id":"T-1","title":"Parent"})),
+         (goal, json!({"schemaVersion":3,"uid":goal,"id":"G-1","title":"Goal","request":"Review"})),

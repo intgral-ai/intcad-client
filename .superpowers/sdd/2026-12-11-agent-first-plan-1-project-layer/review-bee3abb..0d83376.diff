@@ -1,0 +1,1212 @@
+# Review package: bee3abb..HEAD
+
+## Commits
+0d83376 Attribute the native panel writes and share their policy
+f2c0448 Test native panel policy and trailer attribution
+
+## Files changed
+ desktop/crates/project/src/command/work_items.rs   |   4 +-
+ desktop/crates/project/src/work_items/deliver.rs   |   7 +-
+ desktop/crates/project/src/work_items/integrate.rs |  33 +++-
+ desktop/crates/project/src/work_items/panel.rs     |  62 +++++--
+ .../crates/project/src/work_items/panel_compare.rs |  16 +-
+ .../project/src/work_items/panel_definition.rs     |  18 +-
+ .../project/src/work_items/panel_history_change.rs |  14 +-
+ desktop/crates/project/src/work_items/policy.rs    |  25 +++
+ desktop/crates/project/src/work_items/store.rs     |   1 +
+ .../crates/project/tests/work_items_commands.rs    | 187 ++++++++++++++++++++-
+ desktop/crates/project/tests/work_items_goal.rs    |  27 +++
+ 11 files changed, 358 insertions(+), 36 deletions(-)
+
+## Diff
+diff --git a/desktop/crates/project/src/command/work_items.rs b/desktop/crates/project/src/command/work_items.rs
+index 0a44f4b..3f0fca0 100644
+--- a/desktop/crates/project/src/command/work_items.rs
++++ b/desktop/crates/project/src/command/work_items.rs
+@@ -1162,24 +1162,24 @@ fn integrate_cancel(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     let id = str_(p, "integrationId").ok_or_else(|| bad(ID, "missing `integrationId`"))?;
+     work_items::integrate::Integration::resume(&root, id)
+         .and_then(|mut integration| integration.cancel()).map_err(|error| bad(ID, error.to_string()))?;
+     reply(json!({"integrationId": id, "cancelled": true}), ID)
+ }
+ 
+ fn integrate_publish(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     const ID: &str = "work_item.integrate_publish";
+     let root = root(s, host, p, ID)?;
+     only(p, ID, &["item", "review", "expectedTarget", "path"])?;
+-    let _actor = actor_for(host, ID)?;
++    let actor = actor_for(host, ID)?;
+     let required = |name| str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")));
+     let result = work_items::integrate::publish_task(
+-        &root, required("item")?, required("review")?, required("expectedTarget")?,
++        &root, &actor, required("item")?, required("review")?, required("expectedTarget")?,
+     ).map_err(|error| bad(ID, error.to_string()))?;
+     reply(json!({
+         "ref": result.reference, "previous": result.previous, "commit": result.commit, "tree": result.tree, "recorded": true
+     }), ID)
+ }
+ 
+ fn deliver(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     const ID: &str = "work_item.deliver";
+     let root = root(s, host, p, ID)?;
+     only(
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index d1b8e30..3abc738 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -157,23 +157,24 @@ pub fn deliver(
+         .map_err(|refusal| DeliveryError::Invalid(refusal.to_string()))?;
+     if decision != "approved" {
+         return Err(DeliveryError::Invalid(
+             "delivery records only an approved decision; an agent delivers a goal with evidence"
+                 .into(),
+         ));
+     }
+     deliver_with_review(root, confirm, actor, decision, None, None)
+ }
+ 
+-pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview, actor: &str) -> Result<Delivery, DeliveryError> {
+-    let actor = Actor::human(actor).map_err(|reason| DeliveryError::Invalid(reason.into()))?;
+-    deliver_with_review(root, confirm, &actor, "approved", Some(shown), None)
++pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview, actor: &Actor) -> Result<Delivery, DeliveryError> {
++    policy::authorize(actor, &Change::LegacyDeliver)
++        .map_err(|refusal| DeliveryError::Invalid(refusal.to_string()))?;
++    deliver_with_review(root, confirm, actor, "approved", Some(shown), None)
+ }
+ 
+ /// The shared delivery machinery. `source_tip` is only set by a gated goal delivery whose goal
+ /// branch advanced by exactly one event-only closure commit after the review froze; every other
+ /// caller leaves the frozen source pin in force.
+ fn deliver_with_review(
+     root: &Path,
+     confirm: &Confirm,
+     actor: &Actor,
+     decision: &str,
+diff --git a/desktop/crates/project/src/work_items/integrate.rs b/desktop/crates/project/src/work_items/integrate.rs
+index 3d820a4..059c78a 100644
+--- a/desktop/crates/project/src/work_items/integrate.rs
++++ b/desktop/crates/project/src/work_items/integrate.rs
+@@ -154,31 +154,52 @@ pub(super) struct FrozenReview {
+ /// A frozen contribution published locally to its owning task.
+ #[derive(Debug)]
+ pub struct TaskPublication {
+     pub reference: String,
+     pub previous: String,
+     pub commit: String,
+     pub tree: String,
+ }
+ 
+ /// Apply a frozen integration without recording a formal delivery or pushing a remote.
+-pub fn publish_task(root: &Path, item: &str, review_id: &str, expected_target: &str) -> Result<TaskPublication, IntegrationError> {
+-    publish_task_with_review(root, item, review_id, expected_target, None)
++pub fn publish_task(
++    root: &Path,
++    actor: &Actor,
++    item: &str,
++    review_id: &str,
++    expected_target: &str,
++) -> Result<TaskPublication, IntegrationError> {
++    publish_task_with_review(root, actor, item, review_id, expected_target, None)
+ }
+ 
+ /// Apply the desktop comparison only if all of its trusted pins match the
+ /// on-disk review while holding the writer lock.
+-pub(super) fn publish_panel_task(root: &Path, item: &str, review_id: &str, shown: &FrozenReview) -> Result<TaskPublication, IntegrationError> {
+-    publish_task_with_review(root, item, review_id, &shown.target, Some(shown))
++pub(super) fn publish_panel_task(
++    root: &Path,
++    actor: &Actor,
++    item: &str,
++    review_id: &str,
++    shown: &FrozenReview,
++) -> Result<TaskPublication, IntegrationError> {
++    publish_task_with_review(root, actor, item, review_id, &shown.target, Some(shown))
+ }
+ 
+-fn publish_task_with_review(root: &Path, item: &str, review_id: &str, expected_target: &str, shown: Option<&FrozenReview>) -> Result<TaskPublication, IntegrationError> {
++fn publish_task_with_review(
++    root: &Path,
++    actor: &Actor,
++    item: &str,
++    review_id: &str,
++    expected_target: &str,
++    shown: Option<&FrozenReview>,
++) -> Result<TaskPublication, IntegrationError> {
++    super::policy::authorize(actor, &super::policy::Change::PublishTask)
++        .map_err(|refusal| IntegrationError::Invalid(refusal.to_string()))?;
+     format::safe_id(item).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+     format::safe_id(review_id).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+     let git = Git::open(root)?.exact_local_objects();
+     if git.is_partial_clone()? {
+         return Err(IntegrationError::Invalid("publication needs a complete local repository".into()));
+     }
+     let _lock = Lock::acquire(&git)?;
+     let candidate_ref = format!("refs/intcad/candidates/{review_id}");
+     let path = git.git_dir().join("intcad-work-items/reviews").join(format!("{review_id}.json"));
+     let review: FrozenReview = serde_json::from_slice(&read_regular(&path)?)
+@@ -628,20 +649,22 @@ impl Integration {
+         Ok(())
+     }
+ 
+     /// Freeze the resolved tree and record a two-parent candidate commit under a private ref.
+     pub fn finish(&mut self, actor: &Actor, message: &str) -> Result<Candidate, IntegrationError> {
+         self.finish_review(None, actor, message)
+     }
+ 
+     /// Freeze a delivery review for one particular item. A generic candidate cannot be delivered.
+     pub fn finish_review(&mut self, item: Option<&str>, actor: &Actor, message: &str) -> Result<Candidate, IntegrationError> {
++        super::policy::authorize(actor, &super::policy::Change::Integrate)
++            .map_err(|refusal| IntegrationError::Invalid(refusal.to_string()))?;
+         self.bind_review_item(item)?;
+         let admin = self.verify_before_edit()?;
+         let item = self.item.as_deref();
+         if let Some(item) = item {
+             format::safe_id(item).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+         }
+         let conflicts = self.conflicts()?;
+         if !conflicts.is_empty() {
+             return Err(IntegrationError::Unresolved(
+                 conflicts
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index 100b4ec..88d8dd7 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -598,32 +598,41 @@ impl Panel {
+     }
+ 
+     /// A signed-in read-only review of an exact receipt in the displayed history.
+     /// Target, tip and item are taken from that history, never from a free-form revision.
+     pub fn begin_delivery_change_preview(
+         &mut self, host: &Host, context: &str, generation: &str, commit: &str, receipt_path: &str,
+         operation: DeliveryChange,
+     ) -> Result<DeliveryChangePreviewJob, DeliveryChangeOutcome> {
+         use delivery_change::refused;
+         let actor = panel_definition::actor(host).map_err(|_| refused("sign in to review or confirm a delivery change"))?;
++        let work_actor = crate::work_items::actor::actor(host)
++            .map_err(|_| refused("sign in to review or confirm a delivery change"))?;
++        let change = match &operation {
++            DeliveryChange::Undo => super::policy::Change::UndoDelivery,
++            DeliveryChange::Restore { .. } => super::policy::Change::RestoreFile,
++        };
++        super::policy::authorize(&work_actor, &change)
++            .map_err(|refusal| refused(refusal.to_string()))?;
+         let history = self.delivery_history(context, generation).ok_or(DeliveryChangeOutcome::Stale)?;
+         let receipt = history_receipt(history, commit, receipt_path)
+             .ok_or_else(|| refused("choose a verified receipt in the displayed local history"))?;
+         let git = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?.git().clone();
+         if self.uncertain_delivery_targets.contains(&(git.root().to_owned(), history.request.target.clone())) {
+             return Err(refused("a delivery change may have been recorded; inspect the local branch before trying again in a new session"));
+         }
+         if self.delivery_change_flight.upgrade().is_some() {
+             return Err(refused("a delivery change preview or confirmation is already running"));
+         }
+         let request = delivery_change::Request {
+             id: format::new_id(), context: context.into(), generation: generation.into(), actor: actor.into(),
++            trailers: work_actor.trailers(),
+             item: history.request.item.clone(), target: history.request.target.clone(), tip: history.request.tip.clone(),
+             commit: receipt.commit.clone(), receipt_path: receipt.path.clone(),
+             receipt_parent: receipt.target.clone(), receipt_undone: receipt.undone, operation,
+         };
+         let flight = Arc::new(());
+         self.delivery_change_flight = Arc::downgrade(&flight);
+         self.delivery_change_review = None;
+         self.pending_delivery_preview = Some(request.clone());
+         Ok(DeliveryChangePreviewJob { git, request, flight })
+     }
+@@ -746,20 +755,28 @@ impl Panel {
+         let view = self.snapshot.as_ref().filter(|view| view.context == context && view.comparison.is_none())?;
+         let history = view.history.as_ref().filter(|history| history.request.generation == generation)?;
+         view.detail.as_ref().filter(|detail| detail.id == history.request.item)?;
+         Some(history)
+     }
+ 
+     fn delivery_change_live(&self, host: &Host, request: &delivery_change::Request) -> Result<(), DeliveryChangeOutcome> {
+         if !panel_definition::actor(host).is_ok_and(|actor| actor == request.actor) {
+             return Err(delivery_change::refused("the signed-in account changed; start a new delivery review"));
+         }
++        let actor = crate::work_items::actor::actor(host)
++            .map_err(|_| delivery_change::refused("sign in to review or confirm a delivery change"))?;
++        let change = match &request.operation {
++            DeliveryChange::Undo => super::policy::Change::UndoDelivery,
++            DeliveryChange::Restore { .. } => super::policy::Change::RestoreFile,
++        };
++        super::policy::authorize(&actor, &change)
++            .map_err(|refusal| delivery_change::refused(refusal.to_string()))?;
+         if !self.delivery_history(&request.context, &request.generation).is_some_and(|history| {
+             history.request.item == request.item && history.request.target == request.target && history.request.tip == request.tip
+                 && history_receipt(history, &request.commit, &request.receipt_path).is_some_and(|receipt| {
+                     receipt.target == request.receipt_parent && receipt.undone == request.receipt_undone
+                 })
+         }) {
+             return Err(DeliveryChangeOutcome::Stale);
+         }
+         Ok(())
+     }
+@@ -826,20 +843,26 @@ impl Panel {
+         if review.view.tip != tip || review.view.tree != tree {
+             return Err(GoalPublication::Stale);
+         }
+         let actor = match goal_actor(host) {
+             Ok(actor) if actor.label() == review.view.actor => actor,
+             _ => return Err(refused("the signed-in account changed; start a new goal review")),
+         };
+         if !review.view.can_confirm {
+             return Err(refused("the reviewed goal does not have a supported passing check"));
+         }
++        let gate = super::policy::GateSummary {
++            satisfied: review.view.can_confirm,
++            confirmed_requirements: usize::from(review.view.check.is_some()),
++        };
++        super::policy::authorize(&actor, &super::policy::Change::CloseGoal { gate: &gate })
++            .map_err(|refusal| refused(refusal.to_string()))?;
+         let store = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?;
+         let request = panel_goal::Request {
+             id: review.view.id.clone(), context: context.into(), item: item.into(),
+             tip: tip.into(), actor: actor.label(),
+             trailers: actor.trailers(),
+         };
+         let job = GoalConfirmJob::new(store.git(), request.clone(), review);
+         self.pending_goal_confirmation = Some(request);
+         Ok(job)
+     }
+@@ -908,20 +931,24 @@ impl Panel {
+     pub fn begin_contribution_plan(
+         &mut self,
+         host: &Host,
+         context: &str,
+         item: &str,
+         label: &str,
+         directory: Option<&str>,
+         request: &str,
+     ) -> Result<ContributionPlanJob, String> {
+         contribution_actor(host)?;
++        let actor = crate::work_items::actor::actor(host)
++            .map_err(|_| "sign in to start a contribution".to_string())?;
++        super::policy::authorize(&actor, &super::policy::Change::StartContribution)
++            .map_err(|refusal| refusal.to_string())?;
+         contribution_request_id(request)?;
+         format::safe_id(item).map_err(|error| error.to_string())?;
+         let detail = self.contribution_detail(context, item)?;
+         let reference = WorkItems::task_ref_for(item);
+         if !detail.locations.iter().any(|location| {
+             location.reference == reference && location.error.is_none()
+         }) {
+             return Err("choose an item with a readable local task branch".into());
+         }
+         if self.pending_contribution_plan.is_some() || self.pending_contribution_start.is_some() {
+@@ -1313,48 +1340,54 @@ impl Panel {
+         comparison_authorized(host)?;
+         self.active_comparison(context, id)?.choose(path, choice).map_err(|error| error.to_string())
+     }
+ 
+     pub fn prepare_comparison(&mut self, host: &Host, context: &str, id: &str) -> Result<(), String> {
+         self.prepare_comparison_failure(host, context, id).map_err(|failure| failure.error)
+     }
+ 
+     /// The typed form the native page uses: a missing identity is marked, never parsed from text.
+     pub fn prepare_comparison_failure(&mut self, host: &Host, context: &str, id: &str) -> Result<(), ComparisonFailure> {
+-        let actor = comparison_account(host).map_err(ComparisonFailure::message)?;
++        let actor = comparison_actor(host).map_err(ComparisonFailure::message)?;
++        super::policy::authorize(&actor, &super::policy::Change::Integrate)
++            .map_err(|refusal| ComparisonFailure::message(refusal.to_string()))?;
+         let root = self.root.clone().ok_or_else(|| ComparisonFailure::message("the project closed"))?;
+         self.active_comparison(context, id).map_err(ComparisonFailure::from_string)?
+-            .prepare(&root, actor).map_err(ComparisonFailure::from_integration)
++            .prepare(&root, &actor).map_err(ComparisonFailure::from_integration)
+     }
+ 
+     /// Explicit approval from the signed-in native Tickets surface.
+     pub fn confirm_delivery(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<(), String> {
+         self.confirm_delivery_failure(host, context, id, target_tip, tree).map_err(|failure| failure.error)
+     }
+ 
+     pub fn confirm_delivery_failure(&mut self, host: &Host, context: &str, id: &str, target_tip: &str, tree: &str) -> Result<(), ComparisonFailure> {
+-        let actor = comparison_account(host).map_err(ComparisonFailure::message)?;
++        let actor = comparison_actor(host).map_err(ComparisonFailure::message)?;
++        super::policy::authorize(&actor, &super::policy::Change::LegacyDeliver)
++            .map_err(|refusal| ComparisonFailure::message(refusal.to_string()))?;
+         let root = self.root.clone().ok_or_else(|| ComparisonFailure::message("the project closed"))?;
+         self.active_comparison(context, id).map_err(ComparisonFailure::from_string)?
+-            .confirm_delivery(&root, target_tip, tree, actor)
++            .confirm_delivery(&root, target_tip, tree, &actor)
+     }
+ 
+     /// Explicit native Tickets action: advance only the unchecked-out local task.
+     pub fn publish_comparison(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<(), String> {
+         self.publish_comparison_failure(host, context, id, shown_commit).map_err(|failure| failure.error)
+     }
+ 
+     pub fn publish_comparison_failure(&mut self, host: &Host, context: &str, id: &str, shown_commit: &str) -> Result<(), ComparisonFailure> {
+-        comparison_authorized(host).map_err(ComparisonFailure::message)?;
++        let actor = comparison_actor(host).map_err(ComparisonFailure::message)?;
++        super::policy::authorize(&actor, &super::policy::Change::PublishTask)
++            .map_err(|refusal| ComparisonFailure::message(refusal.to_string()))?;
+         let root = self.root.clone().ok_or_else(|| ComparisonFailure::message("the project closed"))?;
+         self.active_comparison(context, id).map_err(ComparisonFailure::from_string)?
+-            .publish(&root, shown_commit).map_err(ComparisonFailure::from_integration)
++            .publish(&root, shown_commit, &actor).map_err(ComparisonFailure::from_integration)
+     }
+ 
+     pub fn cancel_comparison(&mut self, context: &str, id: &str) -> Result<(), String> {
+         let root = self.root.clone().ok_or("the project closed")?;
+         let comparison = self.active_comparison(context, id)?;
+         if comparison.has_third_editor() {
+             return Err("close or cancel the third-result editor before closing the comparison".into());
+         }
+         let refresh = comparison.was_published();
+         let result = comparison.cancel(&root).map_err(|error| error.to_string());
+@@ -1845,21 +1878,30 @@ fn contribution_request_id(request: &str) -> Result<(), String> {
+ 
+ fn goal_actor(host: &Host) -> Result<crate::work_items::Actor, String> {
+     crate::work_items::actor::actor(host).map_err(|_| "sign in to review or confirm a goal".into())
+ }
+ 
+ fn comparison_account(host: &Host) -> Result<&str, String> {
+     host.account.as_ref().filter(|person| host.enabled && !person.account.trim().is_empty())
+         .map(|person| person.account.as_str()).ok_or_else(|| "sign in to prepare a local comparison".into())
+ }
+ 
++fn comparison_actor(host: &Host) -> Result<crate::work_items::Actor, String> {
++    comparison_account(host)?;
++    crate::work_items::actor::actor(host)
++        .map_err(|_| "sign in to prepare a local comparison".to_string())
++}
++
+ fn record_comment(store: &WorkItems, id: &str, reference: &str, seen: &str, actor: &crate::work_items::Actor, text: &str) -> CommentResult {
++    if let Err(refusal) = super::policy::authorize(actor, &super::policy::Change::Comment) {
++        return CommentResult::Refused { error: refusal.to_string(), identity: false };
++    }
+     let git = store.git();
+     let write = || -> Result<CommentResult, super::ActionError> {
+         let text = text.trim();
+         if text.is_empty() || text.chars().count() > MAX_COMMENT || text.contains('\0') {
+             return Err(super::ActionError::Verification(format!("a comment must contain 1–{MAX_COMMENT} characters")));
+         }
+         if git.is_partial_clone()? {
+             return Err(super::ActionError::Verification("comments require a complete local repository".into()));
+         }
+         let _lock = Lock::acquire(git)?;
+@@ -2240,39 +2282,39 @@ mod tests {
+         let commit = git.commit_object(&tree, &[head], "task item").unwrap();
+         git.text(&["update-ref", "refs/heads/task/t01", &commit]).unwrap();
+         let mut panel = Panel::default();
+         panel.observe(Some(&root));
+         let context = panel.context();
+         assert!(panel.open(&context, "t01"));
+         let request = delivery_change::Request {
+             id: "id".into(), context: context.clone(), generation: "1".into(), item: "t01".into(),
+             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
+             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
+-            actor: "actor".into(), operation: DeliveryChange::Undo,
++            actor: "actor".into(), trailers: String::new(), operation: DeliveryChange::Undo,
+         };
+         panel.record_delivery_outcome(&request, &DeliveryChangeOutcome::Recorded {
+             target: "refs/heads/main".into(), commit: "c".into(), paths: vec![],
+         });
+         assert_eq!(panel.delivery_results.len(), 1);
+         assert!(panel.open(&context, "t01"));
+         assert!(panel.delivery_results.is_empty(), "a successful same-item open must drop retained pins");
+         std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn panel_delivery_result_only_accepts_a_recorded_outcome() {
+         let mut panel = Panel::default();
+         let request = delivery_change::Request {
+             id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
+             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
+             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
+-            actor: "actor".into(), operation: DeliveryChange::Undo,
++            actor: "actor".into(), trailers: String::new(), operation: DeliveryChange::Undo,
+         };
+         for outcome in [
+             DeliveryChangeOutcome::NoChange,
+             DeliveryChangeOutcome::Stale,
+             DeliveryChangeOutcome::Limited,
+             DeliveryChangeOutcome::Conflict { paths: vec!["a".into()] },
+             DeliveryChangeOutcome::Refused { error: "no".into(), identity: false },
+             DeliveryChangeOutcome::Uncertain {
+                 target: "refs/heads/main".into(), commit: "c".into(), error: "lost ack".into(),
+             },
+@@ -2287,21 +2329,21 @@ mod tests {
+         assert_eq!(panel.delivery_results[0].commit, "c");
+     }
+ 
+     #[test]
+     fn panel_delivery_result_fix_clears_pins_on_read_and_close() {
+         let mut panel = Panel::default();
+         let request = delivery_change::Request {
+             id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
+             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
+             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
+-            actor: "actor".into(), operation: DeliveryChange::Undo,
++            actor: "actor".into(), trailers: String::new(), operation: DeliveryChange::Undo,
+         };
+         let recorded = DeliveryChangeOutcome::Recorded {
+             target: "refs/heads/main".into(), commit: "c".into(), paths: vec![],
+         };
+         panel.record_delivery_outcome(&request, &recorded);
+         assert_eq!(panel.delivery_results.len(), 1);
+         panel.read(None);
+         assert!(panel.delivery_results.is_empty(), "read/refresh must drop retained pins");
+         panel.record_delivery_outcome(&request, &recorded);
+         panel.snapshot = Some(Snapshot {
+@@ -2319,21 +2361,21 @@ mod tests {
+         assert!(panel.delivery_results.is_empty(), "refresh must drop retained pins");
+     }
+ 
+     #[test]
+     fn panel_delivery_result_retention_is_bounded_and_keeps_the_last_per_key() {
+         let mut panel = Panel::default();
+         let request = |generation: &str| delivery_change::Request {
+             id: "id".into(), context: "1".into(), generation: generation.into(), item: "item".into(),
+             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
+             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
+-            actor: "actor".into(), operation: DeliveryChange::Undo,
++            actor: "actor".into(), trailers: String::new(), operation: DeliveryChange::Undo,
+         };
+         for index in 0..MAX_DELIVERY_RESULTS + 4 {
+             panel.retain_delivery_result(
+                 &request(&index.to_string()), "refs/heads/main", &format!("{index:040x}"),
+             );
+         }
+         assert_eq!(panel.delivery_results.len(), MAX_DELIVERY_RESULTS);
+         let last = MAX_DELIVERY_RESULTS + 3;
+         assert_eq!(panel.delivery_results.back().unwrap().generation, last.to_string());
+         let replacement = request("last");
+diff --git a/desktop/crates/project/src/work_items/panel_compare.rs b/desktop/crates/project/src/work_items/panel_compare.rs
+index 2c80001..28a41ae 100644
+--- a/desktop/crates/project/src/work_items/panel_compare.rs
++++ b/desktop/crates/project/src/work_items/panel_compare.rs
+@@ -428,56 +428,54 @@ impl Comparison {
+             "incoming" => Side::Incoming,
+             _ => return Err(IntegrationError::Invalid("choose the current or incoming file".into())),
+         };
+         let path = self.conflicts.iter_mut().find(|entry| entry.path == path)
+             .ok_or_else(|| IntegrationError::Invalid("the path is not on this comparison".into()))?;
+         path.choice = Some(side);
+         path.third = None;
+         Ok(())
+     }
+ 
+-    pub(super) fn prepare(&mut self, root: &Path, actor: &str) -> Result<(), IntegrationError> {
++    pub(super) fn prepare(&mut self, root: &Path, actor: &super::Actor) -> Result<(), IntegrationError> {
+         if self.has_third_editor() {
+             return Err(IntegrationError::Invalid("finish or cancel the third-result editor before preparing".into()));
+         }
+         let unresolved: Vec<_> = self.conflicts.iter().filter(|path| path.choice.is_none())
+             .map(|path| path.path.clone()).collect();
+         if !unresolved.is_empty() {
+             return Err(IntegrationError::Unresolved(unresolved));
+         }
+-        let work_actor = super::Actor::human(actor)
+-            .map_err(|reason| IntegrationError::Invalid(reason.into()))?;
+         let checkpoint = self.checkpoint.as_deref().ok_or_else(|| IntegrationError::Invalid("the result is already frozen".into()))?;
+         let mut integration = Integration::resume(root, checkpoint)?;
+         self.choices_locked = true;
+         let result = (|| {
+             for conflict in integration.conflicts()? {
+                 let path = self.conflicts.iter().find(|path| path.path == conflict.path)
+                     .ok_or_else(|| IntegrationError::Unresolved(vec![conflict.path.clone()]))?;
+                 match path.choice {
+                     Some(Side::Current) => { integration.resolve(&conflict.path, Choice::Current)?; }
+                     Some(Side::Incoming) => { integration.resolve(&conflict.path, Choice::Incoming)?; }
+                     Some(Side::Third) => {
+                         let (mode, bytes) = path.third.as_ref()
+                             .ok_or_else(|| IntegrationError::Unresolved(vec![conflict.path.clone()]))?;
+                         integration.stage_validated_model(&conflict.path, mode, bytes)?;
+                     }
+                     None => return Err(IntegrationError::Unresolved(vec![conflict.path])),
+                 }
+             }
+-            integration.finish_review(Some(&self.item), &work_actor, "Work Items: prepare a comparison result\n")
++            integration.finish_review(Some(&self.item), actor, "Work Items: prepare a comparison result\n")
+         })();
+         match result {
+             Ok(result) => {
+                 self.checkpoint = None;
+                 let mut candidate = Frozen { commit: result.commit, tree: result.tree, review: result.review,
+-                    parents: result.parents, reviewer: actor.into(), files: None, models: None };
++                    parents: result.parents, reviewer: actor.label(), files: None, models: None };
+                 if self.formal_delivery {
+                     let validation = (|| {
+                         let git = Git::open(root)?.exact_local_objects();
+                         candidate.files = Some(panel_delivery::changes(&git, &self.target_tip, &candidate.tree)?);
+                         candidate.models = Some(panel_delivery::validated_models(&git, &candidate.commit)?);
+                         Ok(())
+                     })();
+                     self.candidate = Some(candidate);
+                     return validation;
+                 }
+@@ -485,50 +483,50 @@ impl Comparison {
+                 Ok(())
+             }
+             Err(error) => {
+                 // Keep the actual index if some choices already applied.
+                 let _ = integration.checkpoint();
+                 Err(error)
+             }
+         }
+     }
+ 
+-    pub(super) fn publish(&mut self, root: &Path, seen: &str) -> Result<(), IntegrationError> {
++    pub(super) fn publish(&mut self, root: &Path, seen: &str, actor: &super::Actor) -> Result<(), IntegrationError> {
+         if self.formal_delivery {
+             return Err(IntegrationError::Invalid("use the formal delivery confirmation for this comparison".into()));
+         }
+         let candidate = self.candidate.as_ref().filter(|candidate| candidate.commit == seen)
+             .ok_or_else(|| IntegrationError::Invalid("publish only the candidate shown in this comparison".into()))?;
+         if self.published {
+             // Duplicate delivery of this UI action is only a replay of its receipt.
+             return Ok(());
+         }
+         let shown = self.review(candidate);
+-        publish_panel_task(root, &self.item, &candidate.review, &shown)?;
++        publish_panel_task(root, actor, &self.item, &candidate.review, &shown)?;
+         self.published = true;
+         Ok(())
+     }
+ 
+     fn review(&self, candidate: &Frozen) -> FrozenReview {
+         FrozenReview {
+             item: Some(self.item.clone()), source_ref: self.source_ref.clone(), source: self.source_tip.clone(),
+             target_ref: self.target_ref.clone(), target: self.target_tip.clone(),
+             commit: candidate.commit.clone(), tree: candidate.tree.clone(),
+             parents: candidate.parents.clone(),
+         }
+     }
+ 
+-    pub(super) fn confirm_delivery(&mut self, root: &Path, expected: &str, tree: &str, actor: &str) -> Result<(), super::panel::ComparisonFailure> {
++    pub(super) fn confirm_delivery(&mut self, root: &Path, expected: &str, tree: &str, actor: &super::Actor) -> Result<(), super::panel::ComparisonFailure> {
+         let candidate = self.candidate.as_ref().filter(|candidate| self.formal_delivery
+             && candidate.models.is_some() && candidate.tree == tree && self.target_tip == expected)
+             .ok_or_else(|| super::panel::ComparisonFailure::message("confirm only a validated frozen delivery and the target version shown in this comparison"))?;
+-        if candidate.reviewer != actor {
++        if candidate.reviewer != actor.label() {
+             return Err(super::panel::ComparisonFailure::message("sign in with the account that prepared this delivery review"));
+         }
+         if self.delivery.is_some() {
+             return Ok(()); // A replay must not write another receipt.
+         }
+         if self.delivery_blocked {
+             return Err(super::panel::ComparisonFailure::message("this delivery review is no longer eligible; close it and review again"));
+         }
+         let shown = self.review(candidate);
+         let confirm = Confirm { review: candidate.review.clone(), item: self.item.clone(),
+diff --git a/desktop/crates/project/src/work_items/panel_definition.rs b/desktop/crates/project/src/work_items/panel_definition.rs
+index e61418b..16047a5 100644
+--- a/desktop/crates/project/src/work_items/panel_definition.rs
++++ b/desktop/crates/project/src/work_items/panel_definition.rs
+@@ -701,20 +701,25 @@ pub(super) fn record_requirement(
+     }
+     let requirement = format::new_id();
+     let requirement_path = Item::path(&requirement);
+     if git.tree_entry(parent, &requirement_path)?.is_some() {
+         return Err(refused("the new Work Item ID already exists"));
+     }
+     let goal_bytes = add_requires_bytes(&goal_original, &draft.item, &requirement)?;
+     let mut rule = Item::new(requirement.clone(), "requirement", draft.title.trim().into());
+     rule.extra.insert("volume_limit".into(), json!({"path": draft.path, "max_mm3": draft.max_mm3}));
+     let requirement_bytes = format::item_bytes(&rule)?;
++    super::policy::authorize(
++        actor,
++        &super::policy::Change::Create { kind: "requirement", after: &requirement_bytes },
++    )
++    .map_err(|refusal| refused(refusal.to_string()))?;
+     let tree = git.record_tree(parent, &[(&goal_path, &goal_bytes), (&requirement_path, &requirement_bytes)])?;
+     let message = format!("Work Items: add volume requirement\n\n{}", actor.trailers());
+     let commit = git.definition_commit(&tree, parent, &message)?;
+     verify_requirement_candidate(git, &commit, parent, &goal_path, &goal_bytes, &requirement_path, &requirement_bytes)?;
+     let evidence = RequirementEvidence {
+         item: draft.item.clone(),
+         requirement,
+         reference: reference.clone(),
+         commit: commit.clone(),
+         parent: parent.into(),
+@@ -751,39 +756,50 @@ pub(super) fn record(store: &WorkItems, actor: &Actor, request: &Request) -> Res
+             let discovered = store.discover()?;
+             if discovered.iter().any(|entry| entry.id == id) || git.tree_entry(parent, &Item::path(&id))?.is_some() {
+                 return Err(refused("the new Work Item ID already exists"));
+             }
+             let keys = discovered.iter().flat_map(|entry| &entry.found)
+                 .filter_map(|found| found.item.as_ref()?.key.clone()).collect::<Vec<_>>();
+             let kind = draft.kind.as_str();
+             let mut item = Item::new(id.clone(), kind, title.into());
+             item.key = Some(format::next_key(kind, &keys));
+             item.description = description.into();
+-            (id, format::item_bytes(&item)?, true, "create")
++            let bytes = format::item_bytes(&item)?;
++            super::policy::authorize(actor, &super::policy::Change::Create { kind, after: &bytes })
++                .map_err(|refusal| refused(refusal.to_string()))?;
++            (id, bytes, true, "create")
+         }
+         Request::Edit(draft) => {
+             let canonical = WorkItems::task_ref_for(&draft.item);
+             if canonical != pin.reference || symbolic_target(git, &canonical)?.is_some() {
+                 return Err(refused("only the canonical local task branch can be edited"));
+             }
+             match git.ref_target(&canonical)?.as_deref() {
+                 Some(tip) if tip == parent => {},
+                 Some(_) => return Ok(DefinitionResult::Stale),
+                 None => return Err(refused("the local task branch does not exist")),
+             }
+             let discoveries = store.discover()?;
+             let target = discoveries.iter().find(|item| item.id == draft.item)
+                 .map(|discovery| edit_target(git, discovery)).transpose()?.flatten();
+             if target.as_ref() != Some(pin) {
+                 return Err(refused("select an unchecked-out local Work Item without conflicting versions or aliases"));
+             }
++            let before = git
++                .blob(parent, &Item::path(&draft.item))?
++                .ok_or_else(|| refused("the definition could not be read"))?;
+             let bytes = edit_bytes(git, &draft.item, parent, &Item::path(&draft.item), title, description)?;
++            super::policy::authorize(
++                actor,
++                &super::policy::Change::Edit { before: &before, after: &bytes },
++            )
++            .map_err(|refusal| refused(refusal.to_string()))?;
+             (draft.item.clone(), bytes, false, "edit")
+         }
+     };
+     let path = Item::path(&id);
+     let reference = WorkItems::task_ref_for(&id);
+     let tree = git.definition_tree(parent, &path, &bytes)?;
+     let message = format!("Work Items: {message} definition\n\n{}", actor.trailers());
+     let commit = git.definition_commit(&tree, parent, &message)?;
+     verify_candidate(git, &commit, parent, &path, &bytes)?;
+     let blob = git.hash_blob(&bytes)?;
+diff --git a/desktop/crates/project/src/work_items/panel_history_change.rs b/desktop/crates/project/src/work_items/panel_history_change.rs
+index 310f16b..df5aa10 100644
+--- a/desktop/crates/project/src/work_items/panel_history_change.rs
++++ b/desktop/crates/project/src/work_items/panel_history_change.rs
+@@ -44,20 +44,22 @@ pub(super) struct Request {
+     pub item: String,
+     pub target: String,
+     pub tip: String,
+     pub commit: String,
+     pub receipt_path: String,
+     #[serde(skip)]
+     pub receipt_parent: String,
+     #[serde(skip)]
+     pub receipt_undone: bool,
+     pub actor: String,
++    #[serde(skip)]
++    pub trailers: String,
+     #[serde(flatten)]
+     pub operation: DeliveryChange,
+ }
+ 
+ #[derive(Clone, Debug, Serialize)]
+ pub struct DeliveryParent {
+     pub number: u32,
+     pub commit: String,
+ }
+ 
+@@ -525,45 +527,48 @@ fn prepare(
+             let mut args = vec!["revert", "--no-commit", "--strategy=ort", "-Xno-renames"];
+             if mainline.is_some() {
+                 args.extend(["--mainline", "1"]);
+             }
+             args.push(&request.commit);
+             let output = scratch.run(args, true)?;
+             if !output.status.success() {
+                 return Err(scratch.revert_error(&output)?);
+             }
+             format!(
+-                "Work Items: undo delivery {}\n\nWork-Items-Reverts: {}\n",
+-                request.commit, request.commit
++                "Work Items: undo delivery {}\n\nWork-Items-Reverts: {}\n{}",
++                request.commit,
++                request.commit,
++                request.trailers
+             )
+         }
+         DeliveryChange::Restore { .. } => {
+             let change = &view.paths[0];
+             let file = change
+                 .after
+                 .as_ref()
+                 .expect("review pins a regular source file");
+             let base_tree = read.commit_tree(&request.tip)?;
+             scratch.checked(
+                 ["read-tree", &base_tree],
+                 "read the target tree into the private index",
+             )?;
+             let entry = format!("{},{},{}", file.mode, file.object, change.path);
+             scratch.checked(
+                 ["update-index", "--add", "--cacheinfo", &entry],
+                 "copy the pinned file entry into the private index",
+             )?;
+             format!(
+-                "Work Items: restore one file from {}\n",
++                "Work Items: restore one file from {}\n\n{}",
+                 view.source_commit
+                     .as_deref()
+-                    .expect("restore pins a source")
++                    .expect("restore pins a source"),
++                request.trailers
+             )
+         }
+     };
+     let tree = scratch.checked(["write-tree"], "write the prepared tree")?;
+     if read.commit_tree(&request.tip)? == tree {
+         return Ok(Prepared {
+             review,
+             commit: None,
+         });
+     }
+@@ -897,20 +902,21 @@ mod tests {
+             context: "1".into(),
+             generation: "1".into(),
+             item: "item".into(),
+             target: target.into(),
+             tip: head,
+             commit: checkout_tip.clone(),
+             receipt_path: "test".into(),
+             receipt_parent: String::new(),
+             receipt_undone: false,
+             actor: "reviewer".into(),
++            trailers: crate::work_items::Actor::human("reviewer").unwrap().trailers(),
+             operation: DeliveryChange::Undo,
+         };
+         let view = DeliveryChangePreview {
+             id: request.id.clone(),
+             request,
+             parents: vec![],
+             paths: vec![],
+             source_commit: None,
+             checkout_ref,
+             checkout_tip,
+diff --git a/desktop/crates/project/src/work_items/policy.rs b/desktop/crates/project/src/work_items/policy.rs
+index da8865e..34e2cc8 100644
+--- a/desktop/crates/project/src/work_items/policy.rs
++++ b/desktop/crates/project/src/work_items/policy.rs
+@@ -63,20 +63,28 @@ pub enum Change<'a> {
+     /// Undo a delivery.
+     UndoDelivery,
+     /// Import the legacy ticket store.
+     Migrate,
+     /// Push named branches to a remote.
+     Publish,
+     /// Deliver through the legacy confirmation tuple instead of `deliver_goal`.
+     LegacyDeliver,
+     /// Record a caller's project commit with these paths.
+     Commit { paths: &'a [String] },
++    /// Start a contribution copy.
++    StartContribution,
++    /// Integrate a contribution into a candidate.
++    Integrate,
++    /// Publish a frozen contribution onto its task.
++    PublishTask,
++    /// Comment on an item.
++    Comment,
+     /// Restore a file from the recovery area.
+     RestoreFile,
+     /// Resolve an interrupted recovery.
+     ResolveRecovery,
+ }
+ 
+ /// What the evidence gate found, in the terms the policy needs.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct GateSummary {
+     /// Whether every requirement passed or was waived for the exact candidate.
+@@ -118,20 +126,23 @@ pub fn authorize(actor: &Actor, change: &Change<'_>) -> Result<(), Refusal> {
+         }
+         Change::Migrate | Change::Publish => require_person(actor),
+         Change::LegacyDeliver => {
+             if actor.is_agent() {
+                 Err(refusal(AGENT_DELIVERS_THROUGH_GOAL))
+             } else {
+                 Ok(())
+             }
+         }
+         Change::Commit { paths } => authorize_commit(actor, paths),
++        Change::StartContribution | Change::Integrate | Change::PublishTask | Change::Comment => {
++            Ok(())
++        }
+         Change::UndoDelivery | Change::RestoreFile | Change::ResolveRecovery => {
+             require_person(actor)
+         }
+         Change::CloseGoal { gate } | Change::Deliver { gate } => authorize_gate(actor, gate),
+     }
+ }
+ 
+ /// An agent may record project files outside `.intcad/`; project settings and Work Items records
+ /// change only through the app. A person keeps the behavior it had before this rule.
+ fn authorize_commit(actor: &Actor, paths: &[String]) -> Result<(), Refusal> {
+@@ -860,20 +871,34 @@ mod tests {
+             assert_eq!(
+                 refused(authorize(&agent(), &Change::Commit { paths })),
+                 text
+             );
+             allowed(authorize(&human(), &Change::Commit { paths }));
+         }
+         allowed(authorize(&agent(), &Change::Commit { paths: &model }));
+         allowed(authorize(&human(), &Change::Commit { paths: &model }));
+     }
+ 
++    #[test]
++    fn the_native_shared_routes_allow_both_actors() {
++        for actor in [human(), agent()] {
++            for change in [
++                Change::StartContribution,
++                Change::Integrate,
++                Change::PublishTask,
++                Change::Comment,
++            ] {
++                allowed(authorize(&actor, &change));
++            }
++        }
++    }
++
+     #[test]
+     fn an_agent_cannot_close_or_deliver_without_evidence() {
+         let text = "the evidence gate is not satisfied; open a decision";
+         let unsatisfied = GateSummary {
+             satisfied: false,
+             confirmed_requirements: 1,
+         };
+         let unconfirmed = GateSummary {
+             satisfied: true,
+             confirmed_requirements: 0,
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index 4c87ce8..eafe261 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -1122,20 +1122,21 @@ impl WorkItems {
+ 
+     /// Append one event to the item's task branch. When `action` is supplied, the event's file
+     /// name is that action id, so a duplicate callback cannot add a second completion.
+     pub fn comment(
+         &self,
+         id: &str,
+         actor: &Actor,
+         text: &str,
+         action: Option<&str>,
+     ) -> Result<Commit, StoreError> {
++        super::policy::authorize(actor, &super::policy::Change::Comment)?;
+         format::safe_id(id)?;
+         let ref_name = task_ref(id);
+         let Some(tip) = self.git.ref_target(&ref_name)? else {
+             return Err(StoreError::Missing(id.into()));
+         };
+         let event_id = match action {
+             Some(action) => {
+                 format::safe_id(action)?;
+                 action.to_string()
+             }
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 0eaab46..f94fc20 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -948,29 +948,48 @@ mod panel_definitions {
+         goal.title = "Ship the bracket".into();
+         goal.description = String::new();
+         panel.submit_create(&agent, &context, "agent-goal", goal);
+         let receipt = view(&panel)["definitionReceipt"].clone();
+         assert_eq!(receipt["status"], "recorded", "{receipt}");
+         let goal_id = receipt["item"].as_str().unwrap().to_string();
+         assert!(panel.open(&context, &goal_id));
+         assert!(panel.refresh(&context));
+         let target: DefinitionPin = serde_json::from_value(view(&panel)["detail"]["editTarget"].clone()).unwrap();
+         panel.submit_requirement(&agent, &context, "agent-volume", AddVolumeRequirement {
++            item: goal_id.clone(),
++            target: target.clone(),
++            title: "Whole-design volume".into(),
++            path: "Bracket.sc".into(),
++            max_mm3: 24000.0,
++        });
++        let receipt = view(&panel)["requirementReceipt"].clone();
++        assert_eq!(receipt["status"], "refused", "{receipt}");
++        assert!(
++            receipt["error"]
++                .as_str()
++                .unwrap()
++                .contains("an agent can only propose a requirement"),
++            "{receipt}"
++        );
++        panel.submit_requirement(&host(), &context, "person-volume", AddVolumeRequirement {
+             item: goal_id,
+             target,
+             title: "Whole-design volume".into(),
+             path: "Bracket.sc".into(),
+             max_mm3: 24000.0,
+         });
+         let receipt = view(&panel)["requirementReceipt"].clone();
+         assert_eq!(receipt["status"], "recorded", "{receipt}");
+-        assert_eq!(recorded_actor(receipt["commit"].as_str().unwrap()), Some(expected));
++        assert_eq!(
++            recorded_actor(receipt["commit"].as_str().unwrap()),
++            Some(Actor::human("native-account").unwrap())
++        );
+         std::fs::remove_dir_all(root).unwrap();
+     }
+ }
+ 
+ #[test]
+ fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writing() {
+     use intcad_project::{project::tickets, work_items::{Git, WorkItems, panel::Panel}};
+     let (root, mut session) = project();
+     let git = Git::open(&root).unwrap();
+     let host = Host {
+@@ -3539,20 +3558,26 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
+     let models = frozen["comparison"]["candidate"]["models"].as_array().unwrap();
+     assert_eq!(models.iter().filter_map(|entry| entry["path"].as_str()).collect::<Vec<_>>(),
+         ["Bracket.sc", "Secondary.json"]);
+     assert!(frozen["comparison"]["candidate"]["files"].as_array().unwrap().iter()
+         .any(|file| file["path"] == format!(".intcad/work-items/{item}/item.json")));
+     let geometry = panel.comparison_geometry(&context, cmp, "Bracket.sc", 4).unwrap();
+     assert_eq!(geometry.revision, frozen["comparison"]["candidate"]["commit"]);
+     assert_eq!(geometry.object, git.resolve(&format!("{c}:Bracket.sc")).unwrap());
+     assert!(!geometry.scene.meshes.is_empty());
+     assert_eq!(git.resolve(target).unwrap(), old);
++    let agent = Host { agent: Some("claude".into()), ..host.clone() };
++    let error = panel.confirm_delivery(&agent, &context, cmp, &old, c).unwrap_err();
++    assert!(
++        error.contains("an agent delivers a goal through deliver_goal"),
++        "{error}"
++    );
+     let other = Host { enabled: true, account: Some(intcad_project::project::tickets::Person {
+         account: "another-account".into(), name: "Pat".into(),
+     }), ..Default::default() };
+     assert!(panel.publish_comparison(&host, &context, cmp, frozen["comparison"]["candidate"]["commit"].as_str().unwrap()).is_err());
+     assert!(panel.confirm_delivery(&other, &context, cmp, &old, c).is_err());
+     assert!(panel.confirm_delivery(&host, "former-checkout", cmp, &old, c).is_err());
+     assert!(panel.confirm_delivery(&host, &context, cmp, &old, &source).is_err());
+     let moved_tree = git.tree_from(Some(&old), &[("target.txt".into(), Some(b"new target\n".to_vec()))]).unwrap();
+     let moved = git.commit_object(&moved_tree, &[old.clone()], "target advanced\n").unwrap();
+     git.text(&["update-ref", target, &moved, &old]).unwrap();
+@@ -3744,21 +3769,24 @@ fn panel_publication_moves_only_the_exact_unchecked_out_task() {
+     git.text(&["checkout", "-q", &format!("task/{item}")]).unwrap();
+     assert!(publish(&mut panel).is_err());
+     assert_eq!(git.resolve("HEAD").unwrap(), target);
+     git.text(&["checkout", "-q", "main"]).unwrap();
+     let linked = git.private("test-publish").unwrap().join("task-checkout");
+     git.text(&["worktree", "add", "--quiet", linked.to_str().unwrap(), &format!("task/{item}")]).unwrap();
+     assert!(publish(&mut panel).is_err());
+     assert_eq!(Git::open(&linked).unwrap().resolve("HEAD").unwrap(), target);
+     git.worktree_remove(&linked).unwrap();
+     assert_eq!(git.text(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"]).unwrap(), shared_refs);
+-    publish(&mut panel).unwrap();
++    let agent = Host { agent: Some("claude".into()), ..host.clone() };
++    panel
++        .publish_comparison(&agent, &context, comparison, candidate)
++        .unwrap();
+     publish(&mut panel).unwrap();
+     assert_eq!(git.resolve(&task).unwrap(), candidate);
+     assert_eq!(git.text(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"]).unwrap(),
+         shared_refs.replace(&format!("{task} {target}"), &format!("{task} {candidate}")));
+     assert_eq!(git.resolve("HEAD").unwrap(), old_head);
+     assert_eq!(git.status().unwrap(), old_status);
+     assert_eq!(git.commit_tree(candidate).unwrap(), reviewed_tree, "no delivery receipt or extra files");
+     assert_eq!(serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comparison"]["published"], true);
+     panel.cancel_comparison(&context, comparison).unwrap();
+     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+@@ -5030,10 +5058,165 @@ fn edit_refuses_a_goal_delivery_target() {
+     .unwrap()
+     .unwrap_err();
+     assert!(
+         refused
+             .to_string()
+             .contains("`goal` is not a work_item.edit parameter"),
+         "{refused}"
+     );
+     std::fs::remove_dir_all(path).unwrap();
+ }
++
++#[test]
++fn panel_undo_and_one_file_restore_name_the_person_and_refuse_an_agent() {
++    use intcad_project::work_items::{
++        deliver,
++        panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion},
++    };
++    let mut undo = DeliveryChangeFixture::new(&[]);
++    let view = undo.preview(DeliveryChange::Undo).unwrap();
++    let completion = undo.confirm(&view.id, Some(1), true).unwrap().run();
++    let Outcome::Recorded { commit, .. } =
++        undo.panel.complete_delivery_change_confirmation(&undo.host, completion)
++    else {
++        panic!("expected a recorded undo")
++    };
++    let message = undo
++        .git
++        .text(&["show", "-s", "--format=%B", &commit])
++        .unwrap();
++    assert!(message.contains("Work-Items-Reverts: "), "{message}");
++    assert_eq!(
++        intcad_project::work_items::actor_of_commit(&message),
++        Some(human_actor("reviewer"))
++    );
++    let history = deliver::history(&undo.root, &undo.item, CHANGE_TARGET, &commit).unwrap();
++    assert!(
++        history.receipts.iter().any(|receipt| receipt.undone),
++        "{history:?}"
++    );
++
++    let mut agent_undo = DeliveryChangeFixture::new(&[]);
++    agent_undo.host.agent = Some("claude".into());
++    let refused = agent_undo.preview(DeliveryChange::Undo).unwrap_err();
++    let Outcome::Refused { error, .. } = refused else {
++        panic!("an agent must not undo a delivery")
++    };
++    assert!(error.contains("only a person can do this"), "{error}");
++
++    let operation = DeliveryChange::Restore {
++        version: DeliveryVersion::TargetParent,
++        path: CHANGE_FILE.into(),
++    };
++    let mut restore = DeliveryChangeFixture::new(&[]);
++    let view = restore.preview(operation.clone()).unwrap();
++    let completion = restore.confirm(&view.id, None, true).unwrap().run();
++    let Outcome::Recorded { commit, .. } =
++        restore.panel.complete_delivery_change_confirmation(&restore.host, completion)
++    else {
++        panic!("expected a recorded restore")
++    };
++    let message = restore
++        .git
++        .text(&["show", "-s", "--format=%B", &commit])
++        .unwrap();
++    assert!(
++        message.starts_with("Work Items: restore one file from "),
++        "{message}"
++    );
++    assert_eq!(
++        intcad_project::work_items::actor_of_commit(&message),
++        Some(human_actor("reviewer"))
++    );
++
++    let mut agent_restore = DeliveryChangeFixture::new(&[]);
++    agent_restore.host.agent = Some("claude".into());
++    let refused = agent_restore.preview(operation).unwrap_err();
++    let Outcome::Refused { error, .. } = refused else {
++        panic!("an agent must not restore a file")
++    };
++    assert!(error.contains("only a person can do this"), "{error}");
++}
++
++#[test]
++fn an_agent_panel_comment_is_allowed_and_attributed() {
++    use intcad_project::work_items::{Git, WorkItems};
++    let (root, _git, mut panel, item) = history_panel();
++    let git = Git::open(&root).unwrap();
++    let git_actor = agent_host("fixture", "claude");
++    let task = format!("refs/heads/task/{item}");
++    let tip = git.resolve(&task).unwrap();
++    panel.submit_comment(&git_actor, &panel.context(), &item, &tip, "agent-comment", "Agent note");
++    let reply = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comment"].clone();
++    assert_eq!(reply["status"], "recorded", "{reply}");
++    let message = git
++        .text(&["show", "-s", "--format=%B", reply["commit"].as_str().unwrap()])
++        .unwrap();
++    assert_eq!(
++        intcad_project::work_items::actor_of_commit(&message),
++        Some(agent_actor("fixture", "claude"))
++    );
++    let event = WorkItems::open(&root)
++        .unwrap()
++        .events(&item)
++        .unwrap()
++        .into_iter()
++        .find(|event| event.text.as_deref() == Some("Agent note"))
++        .unwrap();
++    assert_eq!(event.actor, "agent claude for fixture");
++
++    let person = signed_in("fixture");
++    let tip = git.resolve(&task).unwrap();
++    panel.submit_comment(&person, &panel.context(), &item, &tip, "person-comment", "Person note");
++    let reply = serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comment"].clone();
++    assert_eq!(reply["status"], "recorded", "{reply}");
++    let message = git
++        .text(&["show", "-s", "--format=%B", reply["commit"].as_str().unwrap()])
++        .unwrap();
++    assert_eq!(
++        intcad_project::work_items::actor_of_commit(&message),
++        Some(human_actor("fixture"))
++    );
++    std::fs::remove_dir_all(root).unwrap();
++}
++
++#[test]
++fn an_agent_may_start_a_contribution_like_a_person() {
++    let (root, git, mut panel, item) = history_panel();
++    let task = format!("refs/heads/task/{item}");
++    let tip = git.resolve(&task).unwrap();
++    let folder = root.parent().unwrap().join(format!("agent-contrib-{}", format::new_id()));
++    let context = panel.context();
++    let agent = agent_host("fixture", "claude");
++    assert!(
++        panel
++            .begin_contribution_start(
++                &agent,
++                &context,
++                &item,
++                "agent work",
++                folder.to_str().unwrap(),
++                &tip,
++                "agent-start",
++            )
++            .is_ok(),
++        "the policy allows an agent to start a contribution"
++    );
++    assert!(panel.cancel_contribution(&context));
++    let person = signed_in("fixture");
++    assert!(
++        panel
++            .begin_contribution_start(
++                &person,
++                &context,
++                &item,
++                "person work",
++                folder.to_str().unwrap(),
++                &tip,
++                "person-start",
++            )
++            .is_ok(),
++        "a person may still start a contribution"
++    );
++    assert!(panel.cancel_contribution(&context));
++    std::fs::remove_dir_all(root).unwrap();
++}
+diff --git a/desktop/crates/project/tests/work_items_goal.rs b/desktop/crates/project/tests/work_items_goal.rs
+index daf0e84..3111628 100644
+--- a/desktop/crates/project/tests/work_items_goal.rs
++++ b/desktop/crates/project/tests/work_items_goal.rs
+@@ -836,10 +836,37 @@ fn a_legacy_volume_goal_still_closes_through_the_panel_path() {
+     assert!(history[0].check.result == CheckResult::Pass);
+     let message = repo
+         .git
+         .text(&["show", "-s", "--format=%B", &receipt.commit])
+         .unwrap();
+     assert_eq!(
+         actor_of_commit(&message),
+         Some(Actor::human("alice").unwrap())
+     );
+ }
++
++#[test]
++fn an_agent_closes_a_satisfied_legacy_goal_and_is_attributed() {
++    let repo = Project::new(24.0);
++    let mut panel = repo.panel();
++    let agent = Host {
++        enabled: true,
++        agent: Some("claude".into()),
++        ..host("alice")
++    };
++    let job = panel
++        .begin_goal_review(&agent, &panel.context(), GOAL, &repo.tip)
++        .unwrap();
++    let review = panel.complete_goal_review(&agent, job.run()).unwrap();
++    assert!(review.can_confirm);
++    let GoalPublication::Recorded { receipt } = confirm(&mut panel, &agent, &review) else {
++        panic!("an agent may close a satisfied legacy goal")
++    };
++    let message = repo
++        .git
++        .text(&["show", "-s", "--format=%B", &receipt.commit])
++        .unwrap();
++    assert_eq!(
++        actor_of_commit(&message),
++        Some(Actor::agent("alice", "claude").unwrap())
++    );
++}

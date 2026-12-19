@@ -1,0 +1,284 @@
+# Review package: 5ef5950..HEAD
+
+## Commits
+4bd24c3 fix: choose decisions from the exact local tip
+105712e test: refuse a replace-affected decision tip
+
+## Files changed
+ desktop/crates/project/src/work_items/store.rs     | 50 +++++++++--
+ .../crates/project/tests/work_items_commands.rs    | 97 ++++++++++++++++++++++
+ 2 files changed, 139 insertions(+), 8 deletions(-)
+
+## Diff
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index 1b4a22e..c7a70b3 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -1435,22 +1435,22 @@ impl WorkItems {
+             return Err(StoreError::Missing(id.into()));
+         };
+         if seen != tip {
+             return Err(StoreError::Conflict {
+                 ref_name,
+                 expected: seen.into(),
+                 found: tip,
+             });
+         }
+         let path = Item::path(id);
+-        let before_bytes = self
+-            .git
++        let exact_git = self.git.clone().exact_local_objects();
++        let before_bytes = exact_git
+             .blob(&tip, &path)?
+             .ok_or_else(|| StoreError::Missing(format!("{id} at {tip}")))?;
+         let mut item = format::parse_item(&before_bytes)?;
+         if item.id != id {
+             return Err(StoreError::Mismatch(
+                 "this definition is for another Work Item".into(),
+             ));
+         }
+         if item.kind != "decision" {
+             return Err(StoreError::Refused(
+@@ -1474,26 +1474,60 @@ impl WorkItems {
+         }
+         let Some(chosen) = spec
+             .alternatives
+             .iter()
+             .find(|candidate| candidate.id == alternative)
+         else {
+             return Err(StoreError::Refused(
+                 "that alternative is not in this decision".into(),
+             ));
+         };
++        // The caller displays the replace-affected view. The exact object view above decides
++        // what is recorded; a different candidate/review identity means the person did not see
++        // the alternative that would be written, so fail closed and record nothing.
++        let displayed_bytes = self
++            .git
++            .blob(&tip, &path)?
++            .ok_or_else(|| {
++                StoreError::Refused(
++                    "the decision cannot be read consistently; reload it before recording".into(),
++                )
++            })?;
++        if displayed_bytes != before_bytes {
++            let displayed = kinds::decision(&displayed_bytes).map_err(|_| {
++                StoreError::Refused(
++                    "the decision cannot be read consistently; reload it before recording".into(),
++                )
++            })?;
++            let Some(displayed) = displayed
++                .alternatives
++                .iter()
++                .find(|candidate| candidate.id == alternative)
++            else {
++                return Err(StoreError::Refused(
++                    "the decision's alternative changed; reload it before recording".into(),
++                ));
++            };
++            if (displayed.candidate.clone(), displayed.review.clone())
++                != (chosen.candidate.clone(), chosen.review.clone())
++            {
++                return Err(StoreError::Refused(
++                    "the decision's alternative changed; reload it before recording".into(),
++                ));
++            }
++        }
+         if let Some(review_id) = &chosen.review {
+             format::safe_id(review_id)?;
+-            let review = super::deliver::read_review_record(&self.git, review_id)
++            let review = super::deliver::read_review_record(&exact_git, review_id)
+                 .map_err(|error| StoreError::Refused(error.to_string()))?;
+             if chosen.candidate.as_deref() != Some(review.commit.as_str())
+-                || review.tree != self.git.commit_tree(&review.commit)?
++                || review.tree != exact_git.commit_tree(&review.commit)?
+             {
+                 return Err(StoreError::Refused(
+                     "the frozen review alternative no longer matches its candidate".into(),
+                 ));
+             }
+             let Some(review_item) = review.item.as_deref() else {
+                 return Err(StoreError::Refused(
+                     "a frozen review alternative must belong to one of the decision's work items"
+                         .into(),
+                 ));
+@@ -1511,31 +1545,31 @@ impl WorkItems {
+         }
+         if waive.is_some()
+             && self.alternative_needs_review_for_waiver(&tip, &path, chosen)?
+         {
+             return Err(StoreError::Refused(
+                 "a waiver needs the app-reviewed alternative when an agent supplied or changed the chosen alternative".into(),
+             ));
+         }
+         if let Some(waiver) = &waive {
+             let tree = if let Some(review_id) = &chosen.review {
+-                super::deliver::read_review_record(&self.git, review_id)
++                super::deliver::read_review_record(&exact_git, review_id)
+                     .map_err(|error| StoreError::Refused(error.to_string()))?
+                     .tree
+             } else {
+                 let Some(candidate) = &chosen.candidate else {
+                     return Err(StoreError::Refused(
+                         "a waiver needs an alternative with a candidate".into(),
+                     ));
+                 };
+-                match self.git.object_kind(candidate)?.as_deref() {
+-                    Some("commit") => self.git.commit_tree(candidate)?,
++                match exact_git.object_kind(candidate)?.as_deref() {
++                    Some("commit") => exact_git.commit_tree(candidate)?,
+                     _ => {
+                         return Err(StoreError::Refused(
+                             "the waiver must name the chosen candidate's tree".into(),
+                         ));
+                     }
+                 }
+             };
+             if waiver.candidate_tree != tree {
+                 return Err(StoreError::Refused(
+                     "the waiver must name the chosen candidate's tree".into(),
+@@ -1583,21 +1617,21 @@ impl WorkItems {
+         }
+         if after.kind != "decision" {
+             return Err(StoreError::Refused(
+                 "this Work Item is not a decision".into(),
+             ));
+         }
+         kinds::decision(&after_bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
+         let message = format!("Work Items: choose in decision\n\n{}", actor.trailers());
+         #[cfg(test)]
+         test_hooks::before_checked_commit();
+-        self.commit_on_reviewed_tip(&ref_name, &tip, &[(path, Some(after_bytes))], &message)
++        commit_reviewed(&exact_git, &ref_name, &tip, &[(path, Some(after_bytes))], &message)
+     }
+ 
+     /// Whether a waiver on this chosen alternative needs the app's reviewed alternative.
+     ///
+     /// Attribute the chosen alternative's candidate/review identity across a bounded path
+     /// history. A candidate or review introduced or last changed by an agent requires a review;
+     /// so do missing history, an unreadable blob or definition, a removal, more history than the
+     /// bound, and an unattributed commit. Title/note wording is deliberately ignored, so a
+     /// person's copy edit does not relabel an agent-supplied candidate.
+     fn alternative_needs_review_for_waiver(
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 07a57b9..b72b787 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -5944,20 +5944,117 @@ fn window_contract_provenance_refuses_replaced_and_shallow_history() {
+     .unwrap_err();
+     assert!(
+         refused.to_string().contains("shallow") || refused.to_string().contains("complete local Git evidence"),
+         "{refused}"
+     );
+     std::fs::remove_file(git.git_dir().join("shallow")).unwrap();
+ 
+     std::fs::remove_dir_all(path).unwrap();
+ }
+ 
++#[test]
++fn window_contract_provenance_refuses_a_replaced_decision_tip() {
++    use intcad_project::work_items::{
++        Git, Item, attributed_message, format as item_format, kinds,
++    };
++
++    let (path, mut session, human, agent, requirement_id, candidate_a, tree_a, _) =
++        window_contract_fixture();
++    let git = Git::open(&path).unwrap();
++    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
++        command::execute(session, host, name, &params).unwrap().unwrap()
++    };
++    let candidate_b = call(
++        &mut session,
++        &human,
++        "work_item.create",
++        json!({"kind": "ticket", "title": "Agent candidate"}),
++    )["commit"]
++        .as_str()
++        .unwrap()
++        .to_string();
++    let opened = call(
++        &mut session,
++        &human,
++        "work_item.open_decision",
++        json!({
++            "title": "Replaced decision tip",
++            "resolves": [requirement_id],
++            "alternatives": [{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}]
++        }),
++    );
++    let decision_id = opened["item"]["id"].as_str().unwrap().to_string();
++    let decision_tip = opened["commit"].as_str().unwrap().to_string();
++    let edited = call(
++        &mut session,
++        &agent,
++        "work_item.edit",
++        json!({
++            "id": decision_id, "seen": decision_tip,
++            "decision": {"alternatives": [{
++                "id": "a1", "title": "Agent B", "candidate": candidate_b,
++                "note": "agent change"
++            }]}
++        }),
++    );
++    let agent_commit = edited["commit"].as_str().unwrap().to_string();
++    let path_in_repo = Item::path(&decision_id);
++    let bytes = git.blob(&agent_commit, &path_in_repo).unwrap().unwrap();
++    let mut item = item_format::parse_item(&bytes).unwrap();
++    let mut spec = kinds::decision(&bytes).unwrap();
++    spec.alternatives[0].candidate = Some(candidate_a.clone());
++    spec.alternatives[0].title = "Human replacement view".into();
++    spec.alternatives[0].note = "human".into();
++    kinds::set_decision(&mut item, &spec);
++    let replacement_tree = git
++        .tree_from(
++            Some(&agent_commit),
++            &[(
++                path_in_repo,
++                Some(item_format::item_bytes(&item).unwrap()),
++            )],
++        )
++        .unwrap();
++    let replacement = git
++        .commit_object(
++            &replacement_tree,
++            &git.parents(&agent_commit).unwrap(),
++            &attributed_message("Work Items: replacement", &human_actor("alice")).unwrap(),
++        )
++        .unwrap();
++    let replace_ref = format!("refs/replace/{agent_commit}");
++    git.text(&["update-ref", &replace_ref, &replacement]).unwrap();
++    let refused = command::execute(
++        &mut session,
++        &human,
++        "work_item.choose_decision",
++        &json!({
++            "id": decision_id, "seen": agent_commit,
++            "alternative": "a1", "reason": "accept the displayed candidate",
++            "waive": {"candidate_tree": tree_a, "requirements": [requirement_id]}
++        }),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused.to_string().contains("reload"),
++        "a replace ref made the displayed decision differ from the exact tip: {refused}"
++    );
++    assert_eq!(
++        git.resolve(&format!("refs/heads/task/{decision_id}")).unwrap(),
++        agent_commit,
++        "a mismatched choice records nothing"
++    );
++    git.text(&["update-ref", "-d", &replace_ref]).unwrap();
++    std::fs::remove_dir_all(path).unwrap();
++}
++
+ #[test]
+ fn window_contract_provenance_refuses_unattributed_alternative_changes() {
+     use intcad_project::work_items::{Git, Item, format as item_format, kinds};
+ 
+     let (path, mut session, human, _agent, requirement_id, candidate_a, _tree_a, _) =
+         window_contract_fixture();
+     let git = Git::open(&path).unwrap();
+     let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
+         command::execute(session, host, name, &params).unwrap().unwrap()
+     };

@@ -1,0 +1,2630 @@
+# Review package: 623f1e6..HEAD
+
+## Commits
+42652c1 Refuse an unattributed Work Items record
+d1c950e Expose the agent-first Work Items commands
+aac129c Test the agent-first Work Items commands
+
+## Files changed
+ desktop/apps/solidcraft-cli/src/main.rs            |   2 +-
+ desktop/crates/mcp/src/document_guard.rs           |   8 +
+ desktop/crates/mcp/tests/ticket_write_hold.rs      |  57 ++
+ desktop/crates/project/src/command/work_items.rs   | 867 +++++++++++++++++++--
+ desktop/crates/project/src/project/tickets.rs      |   2 +
+ desktop/crates/project/src/work_items/deliver.rs   |  19 +
+ desktop/crates/project/src/work_items/gate.rs      |  19 +
+ desktop/crates/project/src/work_items/policy.rs    |  20 +-
+ desktop/crates/project/src/work_items/store.rs     |   6 +-
+ desktop/crates/project/tests/ticket_store.rs       |   3 +
+ desktop/crates/project/tests/work_items_closure.rs |  76 +-
+ .../crates/project/tests/work_items_commands.rs    | 503 +++++++++++-
+ desktop/crates/project/tests/work_items_git.rs     |  19 +-
+ 13 files changed, 1496 insertions(+), 105 deletions(-)
+
+## Diff
+diff --git a/desktop/apps/solidcraft-cli/src/main.rs b/desktop/apps/solidcraft-cli/src/main.rs
+index 607816b..04c6f91 100644
+--- a/desktop/apps/solidcraft-cli/src/main.rs
++++ b/desktop/apps/solidcraft-cli/src/main.rs
+@@ -86,21 +86,21 @@ const USAGE_SCRIPT: &str =
+ const USAGE_BENCH_OPEN: &str = "  intcad-cli bench-open <design.sc | part.step> [--parse-only] [--save OUT.sc] [--display LEVEL [--edit NAME EXPR]] [--ops script.json] [--profile] [--profile-out trace.json]\n      (--profile and --profile-out as for run)\n      (--ops: after opening, run each command of the script and undo it, timing the command, the\n       evaluations it caused and the view it leaves: placing and meshing what changed)\n";
+ /// `bench-agent`'s lines in the usage.
+ const USAGE_BENCH_AGENT: &str = "  intcad-cli bench-agent [--scale F] [--save design.sc] [--script-out script.json]\n";
+ /// `bench-assistant`'s lines in the usage.
+ const USAGE_BENCH_ASSISTANT: &str = "  intcad-cli bench-assistant --connect 127.0.0.1:PORT [--token T] --base-url URL --model NAME [--tasks 1,2,5] [--repeat N] [--timeout-s 300] [--json out.json] [--markdown out.md]\n";
+ /// `snapshot`'s lines in the usage.
+ const USAGE_SNAPSHOT: &str = "  intcad-cli snapshot <script|design> [--in design.sc|part.step] --out shot.png [--width W] [--height H] [--view NAME | --camera JSON] [--no-grid] [--no-axes]\n      [--body NAME:opacity=0.3,color=#rrggbb]... [--tool NAME]... [--section z=27] [--quality coarse|normal|fine|ultra]\n  intcad-cli snapshot --in <design.sc|part.step> --out shot.png ...\n      (as with run, --in starts from a design and the script runs on top of it; an option snapshot doesn't take is an error;\n       --view: iso, front, back, top, bottom, left, right, or the name of a view saved in the design with view.save;\n       --camera: {target: [x,y,z], yaw, pitch, distance, fov?} in mm and radians, as the MCP screenshot takes it (docs/mcp.md);\n       --no-grid and --no-axes leave the ground grid (on Z 0) and the origin's axes out of the picture;\n       --body: how one body is drawn, as appearance.assign takes it: opacity 0-1 (below 1 is see-through, so what is inside\n         it shows) and color #rrggbb, either or both, once per body;\n       --tool: draw this body solid in the tool colour and every other body see-through, so a cut's or a join's tool body\n         is visible inside the material it meets; a later --body overrides it;\n       --section: cut the model as inspect.section does, so the inside shows: z=27 (the plane through that world\n         coordinate, keeping the smaller side), add ,flip to keep the other side, or XY, XZ, YZ, or its own JSON;\n       --quality: the display quality the bodies are meshed at, as the app's setting (default normal))\n";
+ /// `render`'s lines in the usage.
+ const USAGE_RENDER: &str = "  intcad-cli render <script|design> --out image.png [--setup NAME] [--width W] [--height H] [--transparent] [--overwrite] [--timeout SECONDS]\n      [--progressive] [--samples N] [--max-depth N] [--seed N] [--exposure EV] [--lighting FILE.json] [--environment FILE.json] [--tone-map reinhard|aces_fitted]\n";
+ /// `exec`'s lines in the usage.
+-const USAGE_EXEC: &str = "  intcad-cli exec <command> [json-params] [--in design.sc]\n      (--in sets the project for work_item.* commands; other commands still run on an empty design)\n";
++const USAGE_EXEC: &str = "  intcad-cli exec <command> [json-params] [--in design.sc]\n      (--in sets the project for work_item.* commands; other commands still run on an empty design)\n      (work_item.* reads work; item writes refuse because this CLI has no signed-in account)\n";
+ /// `commands`'s lines in the usage.
+ const USAGE_COMMANDS: &str = "  intcad-cli commands\n";
+ /// `recipe`'s lines in the usage.
+ const USAGE_RECIPE: &str = "  intcad-cli recipe <recipe.json>\n";
+ /// `oracle`'s lines in the usage.
+ const USAGE_ORACLE: &str = "  intcad-cli oracle <case-dir>... [--json]\n";
+ /// `kernel-cases`'s lines in the usage.
+ const USAGE_KERNEL_CASES: &str = "  intcad-cli kernel-cases <case-dir>... [--json] [--dumps=DIR] [--export=DIR] [--validation=each_step|each_feature|off]\n      (the kernel regression rig, tests/kernel-cases, on SMLib; --dumps: each case's\n       failing SMLib calls leave their inputs for replay in DIR/<area>-<case>; --export: each case's\n       kernel operations, input records and expected values for solidcore's rig, in DIR/<area>/<case>.json; --validation: when SMLib's\n       full check runs (diagnostics.validation), default each_feature)\n";
+ /// `fuzz`'s lines in the usage.
+ const USAGE_FUZZ: &str = "  intcad-cli fuzz [--from N] [--count N] [--jobs J] [--timeout S] [--steps N] [--minimise] [--out DIR] [--report FILE]\n";
+diff --git a/desktop/crates/mcp/src/document_guard.rs b/desktop/crates/mcp/src/document_guard.rs
+index 9ef9ce6..27ba021 100644
+--- a/desktop/crates/mcp/src/document_guard.rs
++++ b/desktop/crates/mcp/src/document_guard.rs
+@@ -119,20 +119,28 @@ pub(crate) fn held_ticket_write(method: &str, params: &Value) -> Option<&'static
+                     | "work_item.init"
+                     | "work_item.migrate"
+                     | "work_item.integrate"
+                     | "work_item.integrate_cancel"
+                     | "work_item.integrate_publish"
+                     | "work_item.deliver"
+                     | "work_item.publish"
+                     | "work_item.revert"
+                     | "work_item.restore"
+                     | "work_item.recover"
++                    | "work_item.confirm_requirement"
++                    | "work_item.link_requirement"
++                    | "work_item.carry_requirement"
++                    | "work_item.open_decision"
++                    | "work_item.choose_decision"
++                    | "work_item.set_delivery_target"
++                    | "work_item.close_goal"
++                    | "work_item.deliver_goal"
+             )
+         })
+     }
+     fn scan(method: &str, value: &Value, depth: u8) -> Option<&'static str> {
+         if depth > 32 {
+             return Some("command nesting");
+         }
+         if let Some(id) = write_id(method) {
+             return Some(id);
+         }
+diff --git a/desktop/crates/mcp/tests/ticket_write_hold.rs b/desktop/crates/mcp/tests/ticket_write_hold.rs
+index e42cf40..63d43ec 100644
+--- a/desktop/crates/mcp/tests/ticket_write_hold.rs
++++ b/desktop/crates/mcp/tests/ticket_write_hold.rs
+@@ -27,20 +27,28 @@ fn remote_refuses_nested_ticket_writes_instead_of_replaying_a_batch() {
+         "work_item.init",
+         "work_item.migrate",
+         "work_item.integrate",
+         "work_item.integrate_cancel",
+         "work_item.integrate_publish",
+         "work_item.deliver",
+         "work_item.publish",
+         "work_item.revert",
+         "work_item.restore",
+         "work_item.recover",
++        "work_item.confirm_requirement",
++        "work_item.link_requirement",
++        "work_item.carry_requirement",
++        "work_item.open_decision",
++        "work_item.choose_decision",
++        "work_item.set_delivery_target",
++        "work_item.close_goal",
++        "work_item.deliver_goal",
+     ] {
+         let wrapped = format!(" {} ", id.to_ascii_uppercase());
+         for (method, params) in [
+             ("command", json!({"id":wrapped})),
+             ("engine.batch", json!({"commands":[{"command":"execute","params":{"id":wrapped}}]})),
+             ("engine.script", json!([{"id":wrapped}])),
+         ] {
+             let reply = backend.call(method, params).unwrap_err();
+             assert!(reply.contains("ticket writes are not available") && reply.contains(id), "{reply}");
+             assert!(!reply.contains("engine.batch unavailable"), "{reply}");
+@@ -62,10 +70,59 @@ fn guarded_remote_refuses_ticket_writes_without_a_peer() {
+ }
+ 
+ #[test]
+ fn engine_execute_work_item_commit_is_still_refused() {
+     let mut backend = Remote::new("127.0.0.1:0", None);
+     let reply = backend
+         .call("engine.execute", json!({"command":"work_item.commit","params":{}}))
+         .unwrap_err();
+     assert!(reply.contains("ticket writes are not available") && reply.contains("work_item.commit"), "{reply}");
+ }
++
++#[test]
++fn the_new_work_item_writes_are_held_through_execute_and_batch() {
++    let mut backend = Remote::new("127.0.0.1:0", None);
++    for id in [
++        "work_item.confirm_requirement",
++        "work_item.link_requirement",
++        "work_item.carry_requirement",
++        "work_item.open_decision",
++        "work_item.choose_decision",
++        "work_item.set_delivery_target",
++        "work_item.close_goal",
++        "work_item.deliver_goal",
++    ] {
++        let wrapped = format!(" {} ", id.to_ascii_uppercase());
++        for (method, params) in [
++            ("engine.execute", json!({"command": wrapped})),
++            ("engine.execute", json!({"id": wrapped})),
++            (
++                "engine.batch",
++                json!({"commands":[{"command": wrapped}]}),
++            ),
++            (
++                "engine.batch",
++                json!({"commands":[{"command":"execute","params":{"command": wrapped}}]}),
++            ),
++        ] {
++            let reply = backend.call(method, params).unwrap_err();
++            assert!(
++                reply.contains("ticket writes are not available") && reply.contains(id),
++                "{method} {id}: {reply}"
++            );
++        }
++    }
++}
++
++#[test]
++fn the_work_item_reads_are_not_held() {
++    let mut backend = Remote::new("127.0.0.1:0", None);
++    for id in ["work_item.gate", "work_item.open_decisions"] {
++        let reply = backend
++            .call("engine.execute", json!({"command": id}))
++            .unwrap_err();
++        assert!(
++            !reply.contains("ticket writes are not available"),
++            "{id} must not be held: {reply}"
++        );
++    }
++}
+diff --git a/desktop/crates/project/src/command/work_items.rs b/desktop/crates/project/src/command/work_items.rs
+index ee0800d..8dbfa1c 100644
+--- a/desktop/crates/project/src/command/work_items.rs
++++ b/desktop/crates/project/src/command/work_items.rs
+@@ -1,42 +1,77 @@
+ //! Work Items commands: project folders, task branches, events, integration, delivery and undo.
+ 
+ use std::path::{Path, PathBuf};
+ 
+-use serde_json::{Value, json};
++use serde::Deserialize;
++use serde::de::DeserializeOwned;
++use serde_json::{Map, Value, json};
+ 
+ use super::CommandSpec;
+ use crate::project::Project;
+ use crate::project::tickets::Host;
+-use crate::work_items::{self, CreateDraft, Link, WorkItems};
++use crate::work_items::kinds::{
++    self, Constraint, DecisionSpec, GoalSpec, RequirementSpec, RequirementState,
++};
++use crate::work_items::{self, Actor, CreateDraft, Item, Link, WorkItems};
+ use solidcraft_engine::params::{bad, str_};
+ use solidcraft_engine::{Result, Session};
+ 
+ pub static COMMANDS: &[CommandSpec] = &[
+     CommandSpec::new("work_item.list", "Work Items", |s, host, p| list(s, host, p))
+         .doc_only()
+         .params("path?: a design or folder inside the project → items {id, kind, key, title, tips, divergent, errors}; no write"),
+     CommandSpec::new("work_item.inspect", "Inspect a Work Item", |s, host, p| inspect(s, host, p))
+         .doc_only()
+-        .params("id: the item's id; path?: a design or folder → item, events and every tip that claims the id; no write"),
++        .params("id: the item's id; path?: a design or folder → item, typed members (or the malformed reason), events and every tip that claims the id; no write"),
+     CommandSpec::new("work_item.create", "Create a Work Item", |s, host, p| create(s, host, p))
+         .doc_only()
+-        .params("kind: goal | ticket | requirement | decision; title; key?; description?; links? [{rel,id}]; path? → item, branch, commit"),
++        .params("kind: goal | ticket | requirement | decision; title; key?; description?; links? [{rel,id}]; requirement? {constraint?, source?}; decision? {alternatives[]}; goal? {deliveryTarget}; path? → item, branch, commit. Typed members come only from these named parameters."),
+     CommandSpec::new("work_item.comment", "Comment on a Work Item", |s, host, p| comment(s, host, p))
+         .doc_only()
+-        .params("id; actor; text; action?: a stable callback id; path? → commit, recorded"),
++        .params("id; actor?: accepted but ignored, the signed-in account or agent is recorded; text; action?: a stable callback id; path? → commit, recorded, actor"),
+     CommandSpec::new("work_item.edit", "Edit a Work Item", |s, host, p| edit(s, host, p))
+         .doc_only()
+-        .params("id; title; description?; seen?: the tip the reviewer saw; why?; path? → commit, recorded"),
++        .params("id; title?; description?; links?; requirement? {constraint?, source?}; decision? {alternatives[]}; goal? {deliveryTarget}; seen?: the tip the reviewer saw; why?; path? → item, ref, commit, recorded, skipped"),
+     CommandSpec::new("work_item.check", "Record a Check Report", |s, host, p| check(s, host, p))
+         .doc_only()
+-        .params("item; actor; inputs, or paths with revision? and requirements?; result: pass | miss | not_checked | manual; measured?; uncovered?; action?; path? → commit, recorded, status: reported_unverified, reportedResult"),
++        .params("item; actor?: accepted but ignored, the signed-in account or agent is recorded; inputs, or paths with revision? and requirements?; result: pass | miss | not_checked | manual; measured?; uncovered?; action?; path? → commit, recorded, actor, status: reported_unverified, reportedResult"),
++    CommandSpec::new("work_item.confirm_requirement", "Confirm a Requirement", |s, host, p| confirm_requirement(s, host, p))
++        .doc_only()
++        .params("id; seen: the requirement tip the person reviewed; path? → requirement, carried, skipped. Only a person confirms."),
++    CommandSpec::new("work_item.link_requirement", "Link a Requirement to a Goal", |s, host, p| link_requirement(s, host, p))
++        .doc_only()
++        .params("goal; requirement; seen: the goal tip the reviewer saw; path? → commit, recorded. A confirmed requirement's definition is carried at once."),
++    CommandSpec::new("work_item.carry_requirement", "Carry a Confirmed Requirement", |s, host, p| carry_requirement(s, host, p))
++        .doc_only()
++        .params("goal; requirement; seen: the goal tip the reviewer saw; path? → commit, recorded"),
++    CommandSpec::new("work_item.open_decision", "Open a Decision", |s, host, p| open_decision(s, host, p))
++        .doc_only()
++        .params("title; description?; resolves[]: goal, ticket or requirement ids; alternatives[] [{id,title,candidate?,note}]; path? → item, branch, commit"),
++    CommandSpec::new("work_item.choose_decision", "Choose in a Decision", |s, host, p| choose_decision(s, host, p))
++        .doc_only()
++        .params("id; seen: the decision tip the person reviewed; alternative; reason; waive? {candidate_tree, requirements[]}; path? → commit. Only a person chooses."),
++    CommandSpec::new("work_item.set_delivery_target", "Set a Goal's Delivery Target", |s, host, p| set_delivery_target(s, host, p))
++        .doc_only()
++        .params("goal; seen: the goal tip the person reviewed; target: a local refs/heads branch outside task/ and work/; path? → commit. Only a person sets it."),
++    CommandSpec::new("work_item.gate", "Evaluate the Evidence Gate", |s, host, p| gate(s, host, p))
++        .doc_only()
++        .params("goal; review?: a frozen review; candidate?: an exact commit; with neither, the goal's task tip; path? → candidate, requirements, unintegrated_tickets, open_decisions, unreadable_items, satisfied, reasons; no write"),
++    CommandSpec::new("work_item.open_decisions", "List Open Decisions", |s, host, p| open_decisions(s, host, p))
++        .doc_only()
++        .params("ids[]: goal, ticket or requirement ids; path? → decisions [{id, ref, tip, item, error}]; no write"),
++    CommandSpec::new("work_item.close_goal", "Close a Goal on Evidence", |s, host, p| close_goal(s, host, p))
++        .doc_only()
++        .params("goal; review: the frozen delivery review; path? → commit, report, reasons. An agent needs a satisfied gate and a confirmed requirement."),
++    CommandSpec::new("work_item.deliver_goal", "Deliver a Goal on Evidence", |s, host, p| deliver_goal(s, host, p))
++        .doc_only()
++        .params("goal; review: the frozen delivery review; expectedTarget: the target tip the reviewer saw; path? → commit, tree, receipt, candidate, actor, decision"),
+     CommandSpec::new("work_item.measure_volume", "Recompute a Candidate Volume Limit", |s, host, p| measure_volume(s, host, p))
+         .doc_only()
+         .params("item; candidate: exact commit id; requirement; path? → check, evidenceCommit, eventPath, provenance. Locally recomputes one self-contained box."),
+     CommandSpec::new("work_item.verify_volume", "Recheck Stored Volume Evidence", |s, host, p| verify_volume(s, host, p))
+         .doc_only()
+         .params("item; current and evidence: exact commit IDs; event; requirement; path? → status, check or reasons. Read-only."),
+     CommandSpec::new("work_item.init_preview", "Preview Work Items Initialization", |s, host, p| init_preview(s, host, p))
+         .doc_only()
+         .params("path?; additionalPaths? → createRepository, createBaseline, baselineFiles, pending, exclusions, confirmation; writes nothing"),
+     CommandSpec::new("work_item.init", "Initialize Work Items", |s, host, p| init(s, host, p))
+@@ -52,39 +87,39 @@ pub static COMMANDS: &[CommandSpec] = &[
+         .doc_only()
+         .params("source + target, or integrationId; item? (set at start for task publication or delivery); resolutions?: [{path, choice: current | incoming | third, text?}]; path? → candidate, review and expectedTarget, or conflicts and integrationId"),
+     CommandSpec::new("work_item.integrate_cancel", "Cancel a Pending Integration", |s, host, p| integrate_cancel(s, host, p))
+         .doc_only()
+         .params("integrationId; path? → cancelled"),
+     CommandSpec::new("work_item.integrate_publish", "Record a Contribution on Its Task", |s, host, p| integrate_publish(s, host, p))
+         .doc_only()
+         .params("item; review; expectedTarget; path? → ref, previous, commit, tree, recorded"),
+     CommandSpec::new("work_item.deliver", "Deliver a Candidate", |s, host, p| deliver(s, host, p))
+         .doc_only()
+-        .params("review; item; source; target; expectedTarget; candidate; actor; decision: approved; path? → commit, receipt, candidate"),
++        .params("review; item; source; target; expectedTarget; candidate; actor?: accepted but ignored, the signed-in account is recorded; decision: approved; path? → commit, receipt, candidate, actor"),
+     CommandSpec::new("work_item.history", "Delivery History", |s, host, p| history(s, host, p))
+         .doc_only()
+         .params("item; ref? (default: the current branch); path? → receipts"),
+     CommandSpec::new("work_item.revert", "Undo a Delivery or Merge", |s, host, p| revert(s, host, p))
+         .doc_only()
+         .params("ref; commit; mainline?: the parent to keep for a merge; path? → commit"),
+     CommandSpec::new("work_item.restore", "Restore Selected Paths", |s, host, p| restore(s, host, p))
+         .doc_only()
+         .params("ref; revision; paths; message; path? → commit, recorded"),
+     CommandSpec::new("work_item.fetch", "Fetch Named Branches", |s, host, p| fetch(s, host, p))
+         .doc_only()
+         .params("remote; path? → lines from git fetch of task/* and work/*"),
+     CommandSpec::new("work_item.publish", "Publish Named Branches", |s, host, p| publish(s, host, p))
+         .doc_only()
+         .params("remote; refspecs: explicit source:destination pairs; dryRun?: preview only; path? → pushed, rejected, messages"),
+     CommandSpec::new("work_item.commit", "Record a Project Action", |s, host, p| commit(s, host, p))
+         .doc_only()
+-        .params("message; changes: [{path, text?} | {path, delete:true}]; path? → commit, tree, paths, recorded. One writer, one verified commit; an unchanged tree records nothing"),
++        .params("message; changes: [{path, text?} | {path, delete:true}]; path? → commit, tree, paths, recorded. One writer, one verified commit; an unchanged tree records nothing. An agent cannot write paths under .intcad/work-items/."),
+     CommandSpec::new("work_item.recover", "Recover an Unfinished Action", |s, host, p| recover(s, host, p))
+         .doc_only()
+         .params("path? → recovered [{action, outcome, directory?, paths?}]; saved_not_recorded lists paths, a manual recovery names its preserved directory, and ambiguous files are never overwritten"),
+ ];
+ 
+ fn root(s: &Session, host: &Host, p: &Value, command: &str) -> Result<PathBuf> {
+     if !host.enabled {
+         return Err(bad(command, "Work Items are switched off in this app (the part_tickets preference; for intcad-cli, set SOLIDCRAFT_PART_TICKETS=1)"));
+     }
+     let start = str_(p, "path")
+@@ -97,20 +132,325 @@ fn root(s: &Session, host: &Host, p: &Value, command: &str) -> Result<PathBuf> {
+         )
+     })?;
+     Project::locate(Path::new(&start))
+         .ok_or_else(|| bad(command, format!("`{start}` is not inside a project")))
+ }
+ 
+ fn reply(value: Value, _command: &str) -> Result<Value> {
+     Ok(value)
+ }
+ 
++/// The actor this host records: an agent when `host.agent` names one, else the signed-in person.
++/// Neither exists without an account, so a write with nobody signed in refuses.
++fn actor(host: &Host) -> std::result::Result<Actor, &'static str> {
++    let account = host
++        .account
++        .as_ref()
++        .map(|person| person.account.as_str())
++        .unwrap_or_default();
++    match host.agent.as_deref() {
++        Some(agent) => Actor::agent(account, agent),
++        None => Actor::human(account),
++    }
++}
++
++fn actor_for(host: &Host, command: &str) -> Result<Actor> {
++    actor(host).map_err(|reason| bad(command, reason))
++}
++
++/// Refuse any parameter this command does not define, the same way `measure_volume` does.
++fn only(p: &Value, command: &str, allowed: &[&str]) -> Result<()> {
++    let values = p
++        .as_object()
++        .ok_or_else(|| bad(command, "expected an object"))?;
++    if let Some(key) = values
++        .keys()
++        .find(|key| !allowed.contains(&key.as_str()))
++    {
++        return Err(bad(command, format!("`{key}` is not a {command} parameter")));
++    }
++    Ok(())
++}
++
++/// The named typed members `create` and `edit` accept for a requirement.
++#[derive(Default, Deserialize)]
++#[serde(deny_unknown_fields)]
++struct RequirementInput {
++    #[serde(default)]
++    constraint: Option<ConstraintInput>,
++    #[serde(default)]
++    source: Option<kinds::Source>,
++}
++
++#[derive(Default, Deserialize)]
++#[serde(deny_unknown_fields)]
++struct ConstraintInput {
++    #[serde(default)]
++    volume_limit: Option<VolumeLimitInput>,
++    #[serde(default)]
++    envelope: Option<EnvelopeInput>,
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct VolumeLimitInput {
++    path: String,
++    max_mm3: f64,
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct EnvelopeInput {
++    path: String,
++    max_mm: [f64; 3],
++}
++
++impl ConstraintInput {
++    fn read(self, command: &str) -> Result<Constraint> {
++        match (self.volume_limit, self.envelope) {
++            (Some(limit), None) => Ok(Constraint::VolumeLimit {
++                path: limit.path,
++                max_mm3: limit.max_mm3,
++            }),
++            (None, Some(envelope)) => Ok(Constraint::Envelope {
++                path: envelope.path,
++                max_mm: envelope.max_mm,
++            }),
++            (None, None) => Ok(Constraint::Manual),
++            (Some(_), Some(_)) => Err(bad(
++                command,
++                "`constraint` names both `volume_limit` and `envelope`; use one",
++            )),
++        }
++    }
++}
++
++/// The named typed members `create` and `edit` accept for a decision.
++#[derive(Default, Deserialize)]
++#[serde(deny_unknown_fields)]
++struct DecisionInput {
++    #[serde(default)]
++    alternatives: Vec<kinds::Alternative>,
++}
++
++/// The named typed members `create` and `edit` accept for a goal.
++#[derive(Default, Deserialize)]
++#[serde(deny_unknown_fields, rename_all = "camelCase")]
++struct GoalInput {
++    #[serde(default)]
++    delivery_target: Option<String>,
++}
++
++fn optional<T: DeserializeOwned + Default>(p: &Value, name: &str, command: &str) -> Result<T> {
++    match p.get(name) {
++        None | Some(Value::Null) => Ok(T::default()),
++        Some(value) => serde_json::from_value(value.clone())
++            .map_err(|error| bad(command, format!("`{name}`: {error}"))),
++    }
++}
++
++/// Build one kind's typed members, then read them back so an invalid value is refused before
++/// the store sees it.
++fn typed_extra(
++    kind: &str,
++    command: &str,
++    build: impl FnOnce(&mut Item),
++) -> Result<Map<String, Value>> {
++    let mut item = Item::new(String::new(), kind, String::new());
++    build(&mut item);
++    validate_typed(&item, command)?;
++    Ok(item.extra)
++}
++
++fn validate_typed(item: &Item, command: &str) -> Result<()> {
++    let bytes = work_items::format::item_bytes(item)
++        .map_err(|error| bad(command, error.to_string()))?;
++    let checked = match item.kind.as_str() {
++        "requirement" => kinds::requirement(&bytes).map(|_| ()),
++        "decision" => kinds::decision(&bytes).map(|_| ()),
++        "goal" => kinds::goal(&bytes).map(|_| ()),
++        _ => return Ok(()),
++    };
++    checked.map_err(|error| bad(command, error.to_string()))?;
++    Ok(())
++}
++
++/// The typed members a new item carries; only the item's own named parameter is read.
++fn create_typed(p: &Value, kind: &str, actor: &Actor, command: &str) -> Result<Map<String, Value>> {
++    for name in ["requirement", "decision", "goal"] {
++        if kind != name && p.get(name).is_some() {
++            return Err(bad(command, format!("`{name}` only applies to a `{name}` item")));
++        }
++    }
++    match kind {
++        "requirement" => {
++            let input: RequirementInput = optional(p, "requirement", command)?;
++            let spec = RequirementSpec {
++                state: if actor.is_agent() {
++                    RequirementState::Pending
++                } else {
++                    RequirementState::Confirmed
++                },
++                constraint: input
++                    .constraint
++                    .map(|constraint| constraint.read(command))
++                    .transpose()?
++                    .unwrap_or(Constraint::Manual),
++                source: input.source,
++                proposed_by: Some(actor.account.clone()),
++                confirmed_by: (!actor.is_agent()).then(|| actor.account.clone()),
++            };
++            typed_extra("requirement", command, |item| {
++                kinds::set_requirement(item, &spec)
++            })
++        }
++        "decision" => {
++            let input: DecisionInput = optional(p, "decision", command)?;
++            if input.alternatives.is_empty() {
++                return Err(bad(command, "a decision needs at least one alternative"));
++            }
++            let spec = DecisionSpec {
++                alternatives: input.alternatives,
++                choice: None,
++            };
++            typed_extra("decision", command, |item| kinds::set_decision(item, &spec))
++        }
++        "goal" => {
++            let input: GoalInput = optional(p, "goal", command)?;
++            let spec = GoalSpec {
++                delivery_target: input.delivery_target,
++            };
++            typed_extra("goal", command, |item| kinds::set_goal(item, &spec))
++        }
++        _ => Ok(Map::new()),
++    }
++}
++
++/// Replace an existing item's typed members from the same named parameters `create` accepts.
++fn edit_typed(item: &mut Item, p: &Value, command: &str) -> Result<()> {
++    match item.kind.as_str() {
++        "requirement" if p.get("requirement").is_some() => {
++            let input: RequirementInput = optional(p, "requirement", command)?;
++            let bytes = work_items::format::item_bytes(item)
++                .map_err(|error| bad(command, error.to_string()))?;
++            let mut spec = kinds::requirement(&bytes)
++                .map_err(|error| bad(command, error.to_string()))?;
++            spec.constraint = input
++                .constraint
++                .map(|constraint| constraint.read(command))
++                .transpose()?
++                .unwrap_or(Constraint::Manual);
++            spec.source = input.source;
++            kinds::set_requirement(item, &spec);
++        }
++        "decision" if p.get("decision").is_some() => {
++            let input: DecisionInput = optional(p, "decision", command)?;
++            if input.alternatives.is_empty() {
++                return Err(bad(command, "a decision needs at least one alternative"));
++            }
++            let bytes = work_items::format::item_bytes(item)
++                .map_err(|error| bad(command, error.to_string()))?;
++            let mut spec =
++                kinds::decision(&bytes).map_err(|error| bad(command, error.to_string()))?;
++            spec.alternatives = input.alternatives;
++            kinds::set_decision(item, &spec);
++        }
++        "goal" if p.get("goal").is_some() => {
++            let input: GoalInput = optional(p, "goal", command)?;
++            let bytes = work_items::format::item_bytes(item)
++                .map_err(|error| bad(command, error.to_string()))?;
++            let mut spec = kinds::goal(&bytes).map_err(|error| bad(command, error.to_string()))?;
++            spec.delivery_target = input.delivery_target;
++            kinds::set_goal(item, &spec);
++        }
++        _ => {}
++    }
++    validate_typed(item, command)
++}
++
++fn commit_json(commit: &work_items::store::Commit) -> Value {
++    json!({
++        "ref": commit.ref_name,
++        "commit": commit.commit,
++        "tree": commit.tree,
++        "recorded": commit.recorded,
++    })
++}
++
++/// The typed view of one item, or the reason its typed members cannot be read.
++fn typed_view(item: &Item, bytes: &[u8]) -> (Value, Option<String>) {
++    match item.kind.as_str() {
++        "requirement" => match kinds::requirement(bytes) {
++            Ok(spec) => {
++                let constraint = match &spec.constraint {
++                    Constraint::VolumeLimit { path, max_mm3 } => {
++                        json!({"volumeLimit": {"path": path, "maxMm3": max_mm3}})
++                    }
++                    Constraint::Envelope { path, max_mm } => {
++                        json!({"envelope": {"path": path, "maxMm": max_mm}})
++                    }
++                    Constraint::Manual => json!("manual"),
++                };
++                (
++                    json!({
++                        "kind": "requirement",
++                        "state": spec.state,
++                        "constraint": constraint,
++                        "source": spec.source,
++                        "proposedBy": spec.proposed_by,
++                        "confirmedBy": spec.confirmed_by,
++                    }),
++                    None,
++                )
++            }
++            Err(error) => (Value::Null, Some(error.to_string())),
++        },
++        "decision" => match kinds::decision(bytes) {
++            Ok(spec) => (
++                json!({
++                    "kind": "decision",
++                    "alternatives": spec.alternatives,
++                    "choice": spec.choice.as_ref().map(choice_view),
++                }),
++                None,
++            ),
++            Err(error) => (Value::Null, Some(error.to_string())),
++        },
++        "goal" => match kinds::goal(bytes) {
++            Ok(spec) => (
++                json!({"kind": "goal", "deliveryTarget": spec.delivery_target}),
++                None,
++            ),
++            Err(error) => (Value::Null, Some(error.to_string())),
++        },
++        _ => (Value::Null, None),
++    }
++}
++
++fn choice_view(choice: &kinds::Choice) -> Value {
++    json!({
++        "alternative": choice.alternative,
++        "by": choice.by,
++        "reason": choice.reason,
++        "waiver": choice.waiver.as_ref().map(|waiver| json!({
++            "candidateTree": waiver.candidate_tree,
++            "requirements": waiver.requirements,
++        })),
++    })
++}
++
++/// Whether a commit path would write a Work Items record directly.
++fn is_work_items_record(path: &str) -> bool {
++    let path = path.to_ascii_lowercase();
++    path == ".intcad/work-items" || path.starts_with(".intcad/work-items/")
++}
++
+ fn list(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     let root = root(s, host, p, "work_item.list")?;
+     let store = WorkItems::open(&root).map_err(|error| bad("work_item.list", error.to_string()))?;
+     let items: Vec<Value> = store
+         .discover()
+         .map_err(|error| bad("work_item.list", error.to_string()))?
+         .into_iter()
+         .map(|discovery| {
+             let definition = discovery.found.iter().find_map(|found| found.item.as_ref());
+             json!({
+@@ -152,53 +492,84 @@ fn inspect(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+         .into_iter()
+         .find(|discovery| discovery.id == id)
+         .map(|discovery| {
+             discovery
+                 .found
+                 .iter()
+                 .map(|found| json!({"ref": found.ref_name, "tip": found.tip, "error": found.error}))
+                 .collect()
+         })
+         .unwrap_or_default();
+-    reply(
+-        json!({"item": found.item, "events": events, "tips": tips}),
+-        "work_item.inspect",
+-    )
++    let bytes = store
++        .git()
++        .blob(&found.tip, &Item::path(id))
++        .map_err(|error| bad("work_item.inspect", error.to_string()))?
++        .ok_or_else(|| bad("work_item.inspect", "the definition could not be read"))?;
++    let Some(item) = found.item else {
++        return Err(bad("work_item.inspect", "the definition could not be read"));
++    };
++    let (typed, malformed) = typed_view(&item, &bytes);
++    let mut value = json!({
++        "item": item,
++        "typed": typed,
++        "events": events,
++        "tips": tips,
++    });
++    if let Some(reason) = malformed {
++        value["malformed"] = json!(reason);
++    }
++    reply(value, "work_item.inspect")
+ }
+ 
+ fn create(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+-    let root = root(s, host, p, "work_item.create")?;
+-    let store =
+-        WorkItems::open(&root).map_err(|error| bad("work_item.create", error.to_string()))?;
++    const ID: &str = "work_item.create";
++    let root = root(s, host, p, ID)?;
++    only(
++        p,
++        ID,
++        &[
++            "kind",
++            "title",
++            "key",
++            "description",
++            "links",
++            "requirement",
++            "decision",
++            "goal",
++            "path",
++        ],
++    )?;
++    let kind = str_(p, "kind")
++        .ok_or_else(|| bad(ID, "missing `kind`"))?
++        .to_string();
++    let actor = actor_for(host, ID)?;
++    let extra = create_typed(p, &kind, &actor, ID)?;
+     let draft = CreateDraft {
+-        kind: str_(p, "kind")
+-            .ok_or_else(|| bad("work_item.create", "missing `kind`"))?
+-            .to_string(),
++        kind,
+         title: str_(p, "title")
+-            .ok_or_else(|| bad("work_item.create", "missing `title`"))?
++            .ok_or_else(|| bad(ID, "missing `title`"))?
+             .to_string(),
+         key: str_(p, "key").map(str::to_string),
+         description: str_(p, "description").unwrap_or_default().to_string(),
+-        links: parse_links(p)?,
+-        extra: p.get("extra").and_then(Value::as_object).cloned().unwrap_or_default(),
++        links: parse_links_for(p, ID)?,
++        extra,
+     };
++    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+     let created = store
+-        .create(draft)
+-        .map_err(|error| bad("work_item.create", error.to_string()))?;
++        .create_as(&actor, draft)
++        .map_err(|error| bad(ID, error.to_string()))?;
+     reply(
+         json!({"item": created.item, "branch": created.branch, "commit": created.commit, "tree": created.tree}),
+-        "work_item.create",
++        ID,
+     )
+ }
+ 
+-fn parse_links(p: &Value) -> Result<Vec<Link>> { parse_links_for(p, "work_item.create") }
+-
+ fn parse_links_for(p: &Value, command: &str) -> Result<Vec<Link>> {
+     let mut links = Vec::new();
+     if let Some(entries) = p.get("links").and_then(Value::as_array) {
+         for entry in entries {
+             let rel = entry
+                 .get("rel")
+                 .and_then(Value::as_str)
+                 .ok_or_else(|| bad(command, "each link needs `rel`"))?;
+             let id = entry
+                 .get("id")
+@@ -208,62 +579,93 @@ fn parse_links_for(p: &Value, command: &str) -> Result<Vec<Link>> {
+                 rel: rel.into(),
+                 id: id.into(),
+                 extra: serde_json::Map::new(),
+             });
+         }
+     }
+     Ok(links)
+ }
+ 
+ fn comment(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+-    let root = root(s, host, p, "work_item.comment")?;
+-    let id = str_(p, "id").ok_or_else(|| bad("work_item.comment", "missing `id`"))?;
+-    let actor = str_(p, "actor").ok_or_else(|| bad("work_item.comment", "missing `actor`"))?;
+-    let text = str_(p, "text").ok_or_else(|| bad("work_item.comment", "missing `text`"))?;
++    const ID: &str = "work_item.comment";
++    let root = root(s, host, p, ID)?;
++    only(p, ID, &["id", "actor", "text", "action", "path"])?;
++    let actor = actor_for(host, ID)?;
++    let id = str_(p, "id").ok_or_else(|| bad(ID, "missing `id`"))?;
++    let text = str_(p, "text").ok_or_else(|| bad(ID, "missing `text`"))?;
+     let action = str_(p, "action");
+-    let store =
+-        WorkItems::open(&root).map_err(|error| bad("work_item.comment", error.to_string()))?;
++    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
++    let label = actor.label();
+     let commit = store
+-        .comment(id, actor, text, action)
+-        .map_err(|error| bad("work_item.comment", error.to_string()))?;
++        .comment(id, &label, text, action)
++        .map_err(|error| bad(ID, error.to_string()))?;
+     reply(
+-        json!({"ref": commit.ref_name, "commit": commit.commit, "tree": commit.tree, "recorded": commit.recorded}),
+-        "work_item.comment",
++        json!({"ref": commit.ref_name, "commit": commit.commit, "tree": commit.tree, "recorded": commit.recorded, "actor": label}),
++        ID,
+     )
+ }
+ 
+ fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+-    let root = root(s, host, p, "work_item.edit")?;
+-    let id = str_(p, "id").ok_or_else(|| bad("work_item.edit", "missing `id`"))?;
+-    let store = WorkItems::open(&root).map_err(|error| bad("work_item.edit", error.to_string()))?;
++    const ID: &str = "work_item.edit";
++    let root = root(s, host, p, ID)?;
++    only(
++        p,
++        ID,
++        &[
++            "id",
++            "title",
++            "description",
++            "links",
++            "requirement",
++            "decision",
++            "goal",
++            "seen",
++            "why",
++            "path",
++        ],
++    )?;
++    let id = str_(p, "id").ok_or_else(|| bad(ID, "missing `id`"))?;
++    let actor = actor_for(host, ID)?;
++    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+     let mut item = store
+         .load(id)
+-        .map_err(|error| bad("work_item.edit", error.to_string()))?
++        .map_err(|error| bad(ID, error.to_string()))?
+         .item
+-        .ok_or_else(|| bad("work_item.edit", "the definition could not be read"))?;
++        .ok_or_else(|| bad(ID, "the definition could not be read"))?;
++    for name in ["requirement", "decision", "goal"] {
++        if item.kind != name && p.get(name).is_some() {
++            return Err(bad(ID, format!("`{name}` only applies to a `{name}` item")));
++        }
++    }
++    edit_typed(&mut item, p, ID)?;
+     if let Some(title) = str_(p, "title") {
+         item.title = title.to_string();
+     }
+     if let Some(description) = str_(p, "description") {
+         item.description = description.to_string();
+     }
+     if p.get("links").is_some() {
+-        item.links = parse_links_for(p, "work_item.edit")?;
++        item.links = parse_links_for(p, ID)?;
+     }
+     let seen = str_(p, "seen");
+     let why = str_(p, "why");
+-    let commit = store
+-        .edit(&item, seen, why)
+-        .map_err(|error| bad("work_item.edit", error.to_string()))?;
++    let edited = store
++        .edit_as(&actor, &item, seen, why)
++        .map_err(|error| bad(ID, error.to_string()))?;
++    let skipped: Vec<Value> = edited
++        .skipped
++        .iter()
++        .map(|(id, reason)| json!({"id": id, "reason": reason}))
++        .collect();
+     reply(
+-        json!({"item": item, "ref": commit.ref_name, "commit": commit.commit, "recorded": commit.recorded}),
+-        "work_item.edit",
++        json!({"item": item, "ref": edited.ref_name, "commit": edited.commit.commit, "tree": edited.commit.tree, "recorded": edited.recorded, "skipped": skipped}),
++        ID,
+     )
+ }
+ 
+ fn init_preview(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     let root = root(s, host, p, "work_item.init_preview")?;
+     let plan = WorkItems::plan_init_with_paths(&root, &init_paths(p, "work_item.init_preview")?)
+         .map_err(|error| bad("work_item.init_preview", error.to_string()))?;
+     let confirmation = plan.confirmation().map_err(|error| bad("work_item.init_preview", error.to_string()))?;
+     reply(json!({
+         "root": plan.root.display().to_string(), "createRepository": plan.create_repository,
+@@ -318,22 +720,43 @@ fn verify_volume(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     let text = |name| str_(p, name).ok_or_else(|| bad(ID, format!("`{name}` is required and must be text")));
+     let result = work_items::check::verify_volume(
+         &root, text("current")?, text("evidence")?, text("item")?, text("event")?, text("requirement")?,
+     ).map_err(|error| bad(ID, error.to_string()))?;
+     reply(serde_json::to_value(result).map_err(|error| bad(ID, error.to_string()))?, ID)
+ }
+ 
+ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     const ID: &str = "work_item.check";
+     let root = root(s, host, p, ID)?;
+-    let item = str_(p, "item").ok_or_else(|| bad("work_item.check", "missing `item`"))?;
+-    let actor = str_(p, "actor").ok_or_else(|| bad("work_item.check", "missing `actor`"))?;
++    only(
++        p,
++        ID,
++        &[
++            "item",
++            "actor",
++            "inputs",
++            "paths",
++            "revision",
++            "requirements",
++            "selection",
++            "method",
++            "version",
++            "units",
++            "measured",
++            "uncovered",
++            "result",
++            "action",
++            "path",
++        ],
++    )?;
++    let actor = actor_for(host, ID)?;
++    let item = str_(p, "item").ok_or_else(|| bad(ID, "missing `item`"))?;
+     let inputs = match (p.get("inputs"), p.get("paths")) {
+         (Some(inputs), None) if p.get("requirements").is_none() =>
+             serde_json::from_value::<work_items::Inputs>(inputs.clone())
+                 .map_err(|error| bad(ID, error.to_string()))?,
+         (Some(_), _) => return Err(bad(ID, "supply either reported `inputs` or repository `paths` and `requirements`, not both")),
+         (None, Some(paths)) => {
+             let revision = match p.get("revision") {
+                 Some(value) => value.as_str().ok_or_else(|| bad(ID, "`revision` must be text"))?,
+                 None => "HEAD",
+             };
+@@ -370,29 +793,284 @@ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+             .and_then(Value::as_array)
+             .into_iter()
+             .flatten()
+             .filter_map(Value::as_str)
+             .map(str::to_string)
+             .collect(),
+         result: serde_json::from_value(p.get("result").cloned().unwrap_or(Value::Null))
+             .map_err(|error| bad("work_item.check", error.to_string()))?,
+     };
+     let action = str_(p, "action");
+-    let commit = work_items::check::record_report(&root, item, actor, &check, action)
+-        .map_err(|error| bad("work_item.check", error.to_string()))?;
++    let label = actor.label();
++    let commit = work_items::check::record_report(&root, item, &label, &check, action)
++        .map_err(|error| bad(ID, error.to_string()))?;
+     reply(
+         json!({"ref": commit.ref_name, "commit": commit.commit, "tree": commit.tree, "recorded": commit.recorded,
+-            "status": "reported_unverified", "reportedResult": check.result}),
+-        "work_item.check",
++            "actor": label, "status": "reported_unverified", "reportedResult": check.result}),
++        ID,
++    )
++}
++
++fn confirm_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
++    const ID: &str = "work_item.confirm_requirement";
++    let root = root(s, host, p, ID)?;
++    only(p, ID, &["id", "seen", "path"])?;
++    let actor = actor_for(host, ID)?;
++    let required = |name: &str| {
++        str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
++    };
++    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
++    let confirmed = store
++        .confirm_requirement(&actor, required("id")?, required("seen")?)
++        .map_err(|error| bad(ID, error.to_string()))?;
++    let skipped: Vec<Value> = confirmed
++        .skipped
++        .iter()
++        .map(|(id, reason)| json!({"id": id, "reason": reason}))
++        .collect();
++    reply(
++        json!({
++            "requirement": commit_json(&confirmed.requirement),
++            "carried": confirmed.carried.iter().map(commit_json).collect::<Vec<_>>(),
++            "skipped": skipped,
++        }),
++        ID,
+     )
+ }
+ 
++fn link_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
++    const ID: &str = "work_item.link_requirement";
++    let root = root(s, host, p, ID)?;
++    only(p, ID, &["goal", "requirement", "seen", "path"])?;
++    let actor = actor_for(host, ID)?;
++    let required = |name: &str| {
++        str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
++    };
++    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
++    let commit = store
++        .link_requirement(
++            &actor,
++            required("goal")?,
++            required("requirement")?,
++            required("seen")?,
++        )
++        .map_err(|error| bad(ID, error.to_string()))?;
++    reply(commit_json(&commit), ID)
++}
++
++fn carry_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
++    const ID: &str = "work_item.carry_requirement";
++    let root = root(s, host, p, ID)?;
++    only(p, ID, &["goal", "requirement", "seen", "path"])?;
++    let actor = actor_for(host, ID)?;
++    let required = |name: &str| {
++        str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
++    };
++    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
++    let commit = store
++        .carry_requirement(
++            &actor,
++            required("goal")?,
++            required("requirement")?,
++            required("seen")?,
++        )
++        .map_err(|error| bad(ID, error.to_string()))?;
++    reply(commit_json(&commit), ID)
++}
++
++fn open_decision(s: &Session, host: &Host, p: &Value) -> Result<Value> {
++    const ID: &str = "work_item.open_decision";
++    let root = root(s, host, p, ID)?;
++    only(
++        p,
++        ID,
++        &["title", "description", "resolves", "alternatives", "path"],
++    )?;
++    let actor = actor_for(host, ID)?;
++    let title = str_(p, "title").ok_or_else(|| bad(ID, "missing `title`"))?;
++    let description = str_(p, "description").unwrap_or("");
++    let resolves: Vec<String> = p
++        .get("resolves")
++        .and_then(Value::as_array)
++        .ok_or_else(|| bad(ID, "missing `resolves` (item ids)"))?
++        .iter()
++        .map(|value| {
++            value
++                .as_str()
++                .map(str::to_string)
++                .ok_or_else(|| bad(ID, "each entry in `resolves` must be an item id"))
++        })
++        .collect::<Result<_>>()?;
++    let alternatives: Vec<kinds::Alternative> = serde_json::from_value(
++        p.get("alternatives")
++            .cloned()
++            .ok_or_else(|| bad(ID, "missing `alternatives`"))?,
++    )
++    .map_err(|error| bad(ID, format!("`alternatives`: {error}")))?;
++    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
++    let created = store
++        .open_decision(&actor, title, description, &resolves, alternatives)
++        .map_err(|error| bad(ID, error.to_string()))?;
++    reply(
++        json!({"item": created.item, "branch": created.branch, "commit": created.commit, "tree": created.tree}),
++        ID,
++    )
++}
++
++fn choose_decision(s: &Session, host: &Host, p: &Value) -> Result<Value> {
++    const ID: &str = "work_item.choose_decision";
++    let root = root(s, host, p, ID)?;
++    only(
++        p,
++        ID,
++        &["id", "seen", "alternative", "reason", "waive", "path"],
++    )?;
++    let actor = actor_for(host, ID)?;
++    let required = |name: &str| {
++        str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
++    };
++    let waive: Option<kinds::Waiver> = match p.get("waive") {
++        None | Some(Value::Null) => None,
++        Some(value) => Some(
++            serde_json::from_value(value.clone())
++                .map_err(|error| bad(ID, format!("`waive`: {error}")))?,
++        ),
++    };
++    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
++    let commit = store
++        .choose_decision(
++            &actor,
++            required("id")?,
++            required("seen")?,
++            required("alternative")?,
++            required("reason")?,
++            waive,
++        )
++        .map_err(|error| bad(ID, error.to_string()))?;
++    reply(commit_json(&commit), ID)
++}
++
++fn set_delivery_target(s: &Session, host: &Host, p: &Value) -> Result<Value> {
++    const ID: &str = "work_item.set_delivery_target";
++    let root = root(s, host, p, ID)?;
++    only(p, ID, &["goal", "seen", "target", "path"])?;
++    let actor = actor_for(host, ID)?;
++    let required = |name: &str| {
++        str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
++    };
++    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
++    let commit = store
++        .set_delivery_target(&actor, required("goal")?, required("seen")?, required("target")?)
++        .map_err(|error| bad(ID, error.to_string()))?;
++    reply(commit_json(&commit), ID)
++}
++
++fn gate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
++    const ID: &str = "work_item.gate";
++    let root = root(s, host, p, ID)?;
++    only(p, ID, &["goal", "review", "candidate", "path"])?;
++    let goal = str_(p, "goal").ok_or_else(|| bad(ID, "missing `goal`"))?;
++    let git = work_items::Git::open(&root).map_err(|error| bad(ID, error.to_string()))?;
++    let report = match (str_(p, "review"), str_(p, "candidate")) {
++        (Some(_), Some(_)) => {
++            return Err(bad(ID, "supply `review` or `candidate`, not both"));
++        }
++        (Some(review), None) => work_items::gate::evaluate_review(&git, goal, review),
++        (None, Some(candidate)) => work_items::gate::evaluate(&git, goal, candidate),
++        (None, None) => {
++            let tip = git
++                .ref_target(&WorkItems::task_ref_for(goal))
++                .map_err(|error| bad(ID, error.to_string()))?
++                .ok_or_else(|| bad(ID, "the goal has no task branch"))?;
++            work_items::gate::evaluate(&git, goal, &tip)
++        }
++    }
++    .map_err(|error| bad(ID, error.to_string()))?;
++    let mut value =
++        serde_json::to_value(&report).map_err(|error| bad(ID, error.to_string()))?;
++    value["reasons"] = json!(report.reasons());
++    reply(value, ID)
++}
++
++fn open_decisions(s: &Session, host: &Host, p: &Value) -> Result<Value> {
++    const ID: &str = "work_item.open_decisions";
++    let root = root(s, host, p, ID)?;
++    only(p, ID, &["ids", "path"])?;
++    let ids: Vec<String> = p
++        .get("ids")
++        .and_then(Value::as_array)
++        .ok_or_else(|| bad(ID, "missing `ids`"))?
++        .iter()
++        .map(|value| {
++            value
++                .as_str()
++                .map(str::to_string)
++                .ok_or_else(|| bad(ID, "each entry in `ids` must be an item id"))
++        })
++        .collect::<Result<_>>()?;
++    let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
++    let decisions: Vec<Value> = store
++        .open_decisions_for(&ids)
++        .map_err(|error| bad(ID, error.to_string()))?
++        .into_iter()
++        .map(|found| {
++            let id = found.item.as_ref().map(|item| item.id.clone());
++            json!({
++                "id": id,
++                "ref": found.ref_name,
++                "tip": found.tip,
++                "item": found.item,
++                "error": found.error,
++            })
++        })
++        .collect();
++    reply(json!({"decisions": decisions}), ID)
++}
++
++fn close_goal(s: &Session, host: &Host, p: &Value) -> Result<Value> {
++    const ID: &str = "work_item.close_goal";
++    let root = root(s, host, p, ID)?;
++    only(p, ID, &["goal", "review", "path"])?;
++    let actor = actor_for(host, ID)?;
++    let goal = str_(p, "goal").ok_or_else(|| bad(ID, "missing `goal`"))?;
++    let review = str_(p, "review").ok_or_else(|| bad(ID, "missing `review`"))?;
++    let closed = work_items::close_goal(&root, &actor, goal, review)
++        .map_err(|error| bad(ID, error.to_string()))?;
++    let mut value =
++        serde_json::to_value(&closed).map_err(|error| bad(ID, error.to_string()))?;
++    value["reasons"] = json!(closed.report.reasons());
++    reply(value, ID)
++}
++
++fn deliver_goal(s: &Session, host: &Host, p: &Value) -> Result<Value> {
++    const ID: &str = "work_item.deliver_goal";
++    let root = root(s, host, p, ID)?;
++    only(p, ID, &["goal", "review", "expectedTarget", "path"])?;
++    let actor = actor_for(host, ID)?;
++    let required = |name: &str| {
++        str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
++    };
++    let delivery = work_items::deliver_goal(
++        &root,
++        &actor,
++        required("goal")?,
++        required("review")?,
++        required("expectedTarget")?,
++    )
++    .map_err(|error| bad(ID, error.to_string()))?;
++    let mut value =
++        serde_json::to_value(&delivery).map_err(|error| bad(ID, error.to_string()))?;
++    value["actor"] = json!(actor.label());
++    value["decision"] = json!(if actor.is_agent() { "evidence" } else { "approved" });
++    reply(value, ID)
++}
++
+ fn migrate_preview(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     const ID: &str = "work_item.migrate_preview";
+     let root = root(s, host, p, ID)?;
+     let preview = work_items::migrate::preview(&root).map_err(|error| bad(ID, error.to_string()))?;
+     reply(serde_json::to_value(preview).map_err(|error| bad(ID, error.to_string()))?, ID)
+ }
+ 
+ fn migrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     let root = root(s, host, p, "work_item.migrate")?;
+     let confirmation = str_(p, "confirmation")
+@@ -513,49 +1191,65 @@ fn integrate_publish(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     let required = |name| str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")));
+     let result = work_items::integrate::publish_task(
+         &root, required("item")?, required("review")?, required("expectedTarget")?,
+     ).map_err(|error| bad(ID, error.to_string()))?;
+     reply(json!({
+         "ref": result.reference, "previous": result.previous, "commit": result.commit, "tree": result.tree, "recorded": true
+     }), ID)
+ }
+ 
+ fn deliver(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+-    let root = root(s, host, p, "work_item.deliver")?;
++    const ID: &str = "work_item.deliver";
++    let root = root(s, host, p, ID)?;
++    only(
++        p,
++        ID,
++        &[
++            "review",
++            "item",
++            "source",
++            "target",
++            "expectedTarget",
++            "candidate",
++            "actor",
++            "decision",
++            "path",
++        ],
++    )?;
++    let actor = actor_for(host, ID)?;
+     let confirm = work_items::Confirm {
+         review: str_(p, "review")
+-            .ok_or_else(|| bad("work_item.deliver", "missing the frozen `review` from work_item.integrate"))?
++            .ok_or_else(|| bad(ID, "missing the frozen `review` from work_item.integrate"))?
+             .to_string(),
+         item: str_(p, "item")
+-            .ok_or_else(|| bad("work_item.deliver", "missing `item`"))?
++            .ok_or_else(|| bad(ID, "missing `item`"))?
+             .to_string(),
+         source: str_(p, "source")
+-            .ok_or_else(|| bad("work_item.deliver", "missing `source`"))?
++            .ok_or_else(|| bad(ID, "missing `source`"))?
+             .to_string(),
+         target_ref: str_(p, "target")
+-            .ok_or_else(|| bad("work_item.deliver", "missing `target`"))?
++            .ok_or_else(|| bad(ID, "missing `target`"))?
+             .to_string(),
+         target: str_(p, "expectedTarget")
+-            .ok_or_else(|| bad("work_item.deliver", "missing `expectedTarget`"))?
++            .ok_or_else(|| bad(ID, "missing `expectedTarget`"))?
+             .to_string(),
+         candidate: str_(p, "candidate")
+-            .ok_or_else(|| bad("work_item.deliver", "missing `candidate`"))?
++            .ok_or_else(|| bad(ID, "missing `candidate`"))?
+             .to_string(),
+     };
+-    let actor = str_(p, "actor").ok_or_else(|| bad("work_item.deliver", "missing `actor`"))?;
+-    let decision =
+-        str_(p, "decision").ok_or_else(|| bad("work_item.deliver", "missing `decision`"))?;
+-    let delivery = work_items::deliver::deliver(&root, &confirm, actor, decision)
+-        .map_err(|error| bad("work_item.deliver", error.to_string()))?;
++    let decision = str_(p, "decision").ok_or_else(|| bad(ID, "missing `decision`"))?;
++    let label = actor.label();
++    let delivery = work_items::deliver::deliver(&root, &confirm, &label, decision)
++        .map_err(|error| bad(ID, error.to_string()))?;
+     reply(
+-        json!({"commit": delivery.commit, "tree": delivery.tree, "receipt": delivery.receipt, "candidate": delivery.candidate}),
+-        "work_item.deliver",
++        json!({"commit": delivery.commit, "tree": delivery.tree, "receipt": delivery.receipt, "candidate": delivery.candidate, "actor": label}),
++        ID,
+     )
+ }
+ 
+ fn history(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     let root = root(s, host, p, "work_item.history")?;
+     let item = str_(p, "item").ok_or_else(|| bad("work_item.history", "missing `item`"))?;
+     let git = work_items::Git::open(&root)
+         .map_err(|error| bad("work_item.history", error.to_string()))?;
+     let target = match str_(p, "ref") {
+         Some(name) if name.starts_with("refs/heads/") => name.to_string(),
+@@ -608,38 +1302,55 @@ fn restore(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     let message = str_(p, "message").unwrap_or("Work Items: restore selected paths");
+     let result = work_items::deliver::restore(&root, reference, revision, &paths, message)
+         .map_err(|error| bad("work_item.restore", error.to_string()))?;
+     reply(
+         json!({"commit": result.commit, "tree": result.tree, "recorded": result.recorded}),
+         "work_item.restore",
+     )
+ }
+ 
+ fn commit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+-    let root = root(s, host, p, "work_item.commit")?;
+-    let message = str_(p, "message").ok_or_else(|| bad("work_item.commit", "missing `message`"))?;
+-    let entries = p.get("changes").and_then(Value::as_array).ok_or_else(|| bad("work_item.commit", "missing `changes`"))?;
+-    if entries.is_empty() { return Err(bad("work_item.commit", "`changes` is empty")); }
++    const ID: &str = "work_item.commit";
++    let root = root(s, host, p, ID)?;
++    only(p, ID, &["message", "changes", "path"])?;
++    let message = str_(p, "message").ok_or_else(|| bad(ID, "missing `message`"))?;
++    let entries = p.get("changes").and_then(Value::as_array).ok_or_else(|| bad(ID, "missing `changes`"))?;
++    if entries.is_empty() { return Err(bad(ID, "`changes` is empty")); }
+     let mut changes = Vec::with_capacity(entries.len());
+     for entry in entries {
+-        let path = entry.get("path").and_then(Value::as_str).ok_or_else(|| bad("work_item.commit", "each change needs `path`"))?;
++        let path = entry.get("path").and_then(Value::as_str).ok_or_else(|| bad(ID, "each change needs `path`"))?;
+         if entry.get("delete").and_then(Value::as_bool) == Some(true) {
+             changes.push((path.to_string(), None));
+         } else {
+-            let text = entry.get("text").and_then(Value::as_str).ok_or_else(|| bad("work_item.commit", "each written change needs `text`, or `delete: true`"))?;
++            let text = entry.get("text").and_then(Value::as_str).ok_or_else(|| bad(ID, "each written change needs `text`, or `delete: true`"))?;
+             changes.push((path.to_string(), Some(text.as_bytes().to_vec())));
+         }
+     }
+-    let git = work_items::Git::open(&root).map_err(|error| bad("work_item.commit", error.to_string()))?;
+-    let mut writer = work_items::action::Writer::begin(&git).map_err(|error| bad("work_item.commit", error.to_string()))?;
+-    let result = writer.commit(message, &changes).map_err(|error| bad("work_item.commit", error.to_string()))?;
+-    reply(json!({"commit": result.commit, "tree": result.tree, "paths": result.paths, "recorded": result.recorded}), "work_item.commit")
++    // An agent may record model work, never a Work Items record: those change only through the
++    // attributed Work Items commands. A person keeps today's behavior; writing a record with
++    // nobody signed in is refused because no actor could attribute it.
++    let records = changes
++        .iter()
++        .any(|(path, _)| is_work_items_record(path));
++    if records || host.agent.is_some() {
++        let actor = actor_for(host, ID)?;
++        if actor.is_agent() && records {
++            return Err(bad(
++                ID,
++                "Work Items records change only through Work Items commands",
++            ));
++        }
++    }
++    let git = work_items::Git::open(&root).map_err(|error| bad(ID, error.to_string()))?;
++    let mut writer = work_items::action::Writer::begin(&git).map_err(|error| bad(ID, error.to_string()))?;
++    let result = writer.commit(message, &changes).map_err(|error| bad(ID, error.to_string()))?;
++    reply(json!({"commit": result.commit, "tree": result.tree, "paths": result.paths, "recorded": result.recorded}), ID)
+ }
+ 
+ fn fetch(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     let root = root(s, host, p, "work_item.fetch")?;
+     let remote = str_(p, "remote").ok_or_else(|| bad("work_item.fetch", "missing `remote`"))?;
+     let lines = work_items::transport::fetch(&root, remote).map_err(|error| bad("work_item.fetch", error.to_string()))?;
+     reply(json!({"lines": lines}), "work_item.fetch")
+ }
+ 
+ fn publish(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+diff --git a/desktop/crates/project/src/project/tickets.rs b/desktop/crates/project/src/project/tickets.rs
+index 635e8fd..fb35b10 100644
+--- a/desktop/crates/project/src/project/tickets.rs
++++ b/desktop/crates/project/src/project/tickets.rs
+@@ -255,20 +255,22 @@ pub struct Limit {
+     pub plan: Plan,
+     pub projects: Vec<PathBuf>,
+ }
+ 
+ /// What the host tells the ticket commands: whether part tickets are on, the signed-in account
+ /// (the Assistant works for that person), and the limit.
+ #[derive(Clone, Debug, Default, PartialEq, Eq)]
+ pub struct Host {
+     pub enabled: bool,
+     pub account: Option<Person>,
++    /// The agent acting through this host, when an agent, rather than the person, records Work Items.
++    pub agent: Option<String>,
+     pub limit: Limit,
+ }
+ 
+ impl Host {
+     /// The signed-in person.
+     pub fn person(&self) -> Who {
+         Who::of(Actor::Person, self.account.as_ref())
+     }
+ 
+     /// The signed-in person's Assistant.
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index 9b3d47f..043b1b9 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -146,20 +146,26 @@ pub struct History {
+ }
+ 
+ /// Publish the confirmed candidate on the target, with a receipt that can be removed to prove
+ /// the candidate's exact content.
+ pub fn deliver(
+     root: &Path,
+     confirm: &Confirm,
+     actor: &str,
+     decision: &str,
+ ) -> Result<Delivery, DeliveryError> {
++    if decision != "approved" {
++        return Err(DeliveryError::Invalid(
++            "delivery records only an approved decision; an agent delivers a goal with evidence"
++                .into(),
++        ));
++    }
+     deliver_with_review(root, confirm, actor, decision, None, None)
+ }
+ 
+ pub(super) fn deliver_panel(root: &Path, confirm: &Confirm, shown: &FrozenReview, actor: &str) -> Result<Delivery, DeliveryError> {
+     deliver_with_review(root, confirm, actor, "approved", Some(shown), None)
+ }
+ 
+ /// The shared delivery machinery. `source_tip` is only set by a gated goal delivery whose goal
+ /// branch advanced by exactly one event-only closure commit after the review froze; every other
+ /// caller leaves the frozen source pin in force.
+@@ -1189,15 +1195,28 @@ mod delivery_tests {
+                     assert_ne!(git.resolve("refs/heads/main").unwrap(), base);
+                     assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), delivered);
+                 }
+                 _ => unreachable!(),
+             }
+             assert!(consistent(&git), "{stop}: recovery leaves a consistent checkout");
+             let _ = std::fs::remove_dir_all(parent);
+         }
+     }
+ 
++    #[test]
++    fn the_legacy_delivery_path_records_only_an_approved_decision() {
++        let (root, _git, confirm, parent) = fixture();
++        let error = deliver(&root, &confirm, "alice", "evidence").unwrap_err();
++        assert_eq!(
++            error.to_string(),
++            "delivery records only an approved decision; an agent delivers a goal with evidence"
++        );
++        let delivery = deliver(&root, &confirm, "alice", "approved").unwrap();
++        assert!(!delivery.commit.is_empty());
++        let _ = std::fs::remove_dir_all(parent);
++    }
++
+     fn created_design(root: &Path) -> Vec<u8> {
+         let git = Git::open(root).unwrap();
+         git.blob(&git.resolve("refs/heads/main").unwrap(), "Box.sc").unwrap().unwrap()
+     }
+ }
+diff --git a/desktop/crates/project/src/work_items/gate.rs b/desktop/crates/project/src/work_items/gate.rs
+index 98202be..36dc82c 100644
+--- a/desktop/crates/project/src/work_items/gate.rs
++++ b/desktop/crates/project/src/work_items/gate.rs
+@@ -83,20 +83,39 @@ impl LocalTask {
+ /// Evaluate one goal at one exact candidate commit.
+ ///
+ /// The caller's handle is only a location: every read and measurement uses a fresh exact-local
+ /// handle, so a partial clone or a missing object is an error rather than a pass. A failure to
+ /// measure one requirement (an unsupported design, a missing input) is reported as
+ /// [`RequirementVerdict::Uncovered`] and can still be waived for the exact candidate tree.
+ pub fn evaluate(git: &Git, goal: &str, candidate: &str) -> Result<GateReport, CheckError> {
+     evaluate_at(git, goal, candidate, None)
+ }
+ 
++/// Evaluate one goal at a frozen review's merged candidate.
++///
++/// The review is read with the bounded frozen-review reader; its reviewed source is the ancestry
++/// anchor, exactly as closure and delivery use it. This is the read the gate command exposes for
++/// `review`, so an agent can inspect the same candidate a person is asked to close.
++pub(crate) fn evaluate_review(
++    git: &Git,
++    goal: &str,
++    review: &str,
++) -> Result<GateReport, CheckError> {
++    format::safe_id(goal).map_err(|error| CheckError::Format(error.to_string()))?;
++    let frozen = super::deliver::read_frozen_review(git, goal, review)
++        .map_err(|error| CheckError::Format(error.to_string()))?;
++    if frozen.source_ref != store::WorkItems::task_ref_for(goal) {
++        return Err(CheckError::Format("the review is not for this goal".into()));
++    }
++    evaluate_at(git, goal, &frozen.commit, Some(&frozen.source))
++}
++
+ /// Evaluate one goal at one exact candidate commit whose reviewed source may have advanced by
+ /// event-only commits (a goal closure) since the candidate was frozen.
+ ///
+ /// The candidate must descend from `reviewed_source` rather than the current goal tip, but
+ /// `reviewed_source` itself must still be on the goal branch. The public [`evaluate`] keeps
+ /// requiring the current tip.
+ pub(super) fn evaluate_at(
+     git: &Git,
+     goal: &str,
+     candidate: &str,
+diff --git a/desktop/crates/project/src/work_items/policy.rs b/desktop/crates/project/src/work_items/policy.rs
+index fca1d51..d47b077 100644
+--- a/desktop/crates/project/src/work_items/policy.rs
++++ b/desktop/crates/project/src/work_items/policy.rs
+@@ -88,24 +88,30 @@ impl std::error::Error for Refusal {}
+ /// A person keeps today's powers, including creating a confirmed requirement or choosing in a
+ /// decision. An agent may propose and edit within the rules; anything a person must decide is
+ /// refused with the reason. Malformed typed members are never written by an agent: a person must
+ /// repair them first.
+ pub fn authorize(actor: &Actor, change: &Change<'_>) -> Result<(), Refusal> {
+     match change {
+         Change::Create { kind, after } => authorize_create(actor, kind, after),
+         Change::Edit { before, after } => authorize_edit(actor, before, after),
+         Change::ConfirmRequirement { .. } => require_person(actor),
+         Change::ChooseDecision { before } => authorize_choose(actor, before),
+-        Change::SetDeliveryTarget
+-        | Change::UndoDelivery
+-        | Change::RestoreFile
+-        | Change::ResolveRecovery => require_person(actor),
++        Change::SetDeliveryTarget => {
++            if actor.is_agent() {
++                Err(refusal(SET_DELIVERY_TARGET))
++            } else {
++                Ok(())
++            }
++        }
++        Change::UndoDelivery | Change::RestoreFile | Change::ResolveRecovery => {
++            require_person(actor)
++        }
+         Change::CloseGoal { gate } | Change::Deliver { gate } => authorize_gate(actor, gate),
+     }
+ }
+ 
+ /// A kind's typed members, or none when the kind has no typed membership.
+ enum Members {
+     Requirement(RequirementSpec),
+     Decision(DecisionSpec),
+     Goal(GoalSpec),
+     None,
+@@ -590,20 +596,25 @@ mod tests {
+                 after: &untargeted,
+             },
+         ));
+         allowed(authorize(
+             &human(),
+             &Change::Edit {
+                 before: &untargeted,
+                 after: &targeted,
+             },
+         ));
++        assert_eq!(
++            refused(authorize(&agent(), &Change::SetDeliveryTarget)),
++            text
++        );
++        allowed(authorize(&human(), &Change::SetDeliveryTarget));
+     }
+ 
+     #[test]
+     fn only_a_person_chooses_in_a_decision() {
+         let text = "only a person chooses in a decision";
+         let open = decision(None);
+         let resolved = decision(Some(choice()));
+ 
+         assert_eq!(
+             refused(authorize(
+@@ -768,21 +779,20 @@ mod tests {
+     #[test]
+     fn only_a_person_can_do_this() {
+         let text = "only a person can do this";
+         let requirement = requirement(RequirementState::Pending, None);
+         let decision = decision(None);
+         let changes = [
+             Change::ConfirmRequirement {
+                 before: &requirement,
+             },
+             Change::ChooseDecision { before: &decision },
+-            Change::SetDeliveryTarget,
+             Change::UndoDelivery,
+             Change::RestoreFile,
+             Change::ResolveRecovery,
+         ];
+ 
+         for change in &changes {
+             assert_eq!(refused(authorize(&agent(), change)), text);
+         }
+         for change in &changes {
+             allowed(authorize(&human(), change));
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index 73b390f..6f9d2f3 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -1443,24 +1443,26 @@ impl WorkItems {
+                 "this Work Item is not a decision".into(),
+             ));
+         }
+         let mut spec = kinds::decision(&before_bytes)
+             .map_err(|error| StoreError::Refused(error.to_string()))?;
+         policy::authorize(actor, &Change::ChooseDecision { before: &before_bytes })?;
+ 
+         let reason = reason.trim();
+         if reason.is_empty()
+             || reason.len() > MAX_CHOICE_REASON_BYTES
+-            || reason.lines().any(|line| line.trim().is_empty())
++            || reason
++                .chars()
++                .any(|character| character.is_control() && character != '\n')
+         {
+             return Err(StoreError::Refused(
+-                "a reason is one or more non-empty lines of at most 2000 bytes".into(),
++                "a reason must be non-blank, at most 2000 bytes, and have no control characters other than newlines".into(),
+             ));
+         }
+         let Some(chosen) = spec
+             .alternatives
+             .iter()
+             .find(|candidate| candidate.id == alternative)
+         else {
+             return Err(StoreError::Refused(
+                 "that alternative is not in this decision".into(),
+             ));
+diff --git a/desktop/crates/project/tests/ticket_store.rs b/desktop/crates/project/tests/ticket_store.rs
+index 06b191e..8cce105 100644
+--- a/desktop/crates/project/tests/ticket_store.rs
++++ b/desktop/crates/project/tests/ticket_store.rs
+@@ -85,20 +85,21 @@ fn guarded_quota_refuses_a_truncated_project_count_before_writing() {
+         std::fs::write(dir.join(format!("{id}.json")), serde_json::to_vec(&record).unwrap()).unwrap();
+     }
+     let mut session = Session::default();
+     session.path = Some(active.design.to_string_lossy().into_owned());
+     let stamp = session.document_stamp();
+     let target = TicketTarget::capture(&mut session, &stamp).unwrap();
+     let host = Host {
+         enabled: true,
+         account: Some(Person { account: "synthetic-account".into(), name: "Test User".into() }),
+         limit: tickets::Limit { plan: tickets::Plan::Free, projects: vec![other.project.root().to_path_buf()] },
++        agent: None,
+     };
+     let root = active.project.root();
+     let scope = PathScope::new([root.to_path_buf()]);
+     let err = target.create_ticket(&mut session, &host, &scope, "ticket.draft", &json!({"title":"Must not write"})).unwrap().unwrap_err();
+     assert!(err.to_string().contains("could not verify the ticket quota"));
+     assert!(tickets::list(root).unwrap().is_empty());
+     assert!(tickets::events(root, None).unwrap().is_empty());
+ }
+ 
+ #[test]
+@@ -110,20 +111,21 @@ fn guarded_ticket_quota_counts_host_projects_outside_the_requests_file_scope() {
+     let active = project::create(&scratch.0, "Bracket", "Bracket").unwrap();
+     let other = project::create(&scratch.0, "Plate", "Plate").unwrap();
+     let mut session = Session::default();
+     session.path = Some(active.design.to_string_lossy().into_owned());
+     let stamp = session.document_stamp();
+     let target = TicketTarget::capture(&mut session, &stamp).unwrap();
+     let host = Host {
+         enabled: true,
+         account: Some(Person { account: "synthetic-account".into(), name: "Test User".into() }),
+         limit: tickets::Limit { plan: tickets::Plan::Free, projects: vec![other.project.root().to_path_buf()] },
++        agent: None,
+     };
+     let draft = || Draft { title: "Synthetic ticket".into(), ..Default::default() };
+     for _ in 1..tickets::FREE_TICKETS {
+         tickets::create(other.project.root(), draft(), &host.assistant(), &tickets::Limit::default()).unwrap();
+     }
+     let scope = PathScope::new([active.project.root().to_path_buf()]);
+     vfs::scoped(Some(scope.clone()), || {
+         let params = json!({"title":"Draft within quota"});
+         let made = target.create_ticket(&mut session, &host, &scope, "ticket.draft", &params).unwrap().unwrap();
+         assert_eq!(made["ticket"]["state"], "draft");
+@@ -161,20 +163,21 @@ fn quota_read_failure_refuses_without_disclosing_another_projects_path() {
+     let scratch = Workspace::new();
+     let active = project::create(&scratch.0, "Bracket", "Bracket").unwrap();
+     let mut session = Session::default();
+     session.path = Some(active.design.to_string_lossy().into_owned());
+     let stamp = session.document_stamp();
+     let target = TicketTarget::capture(&mut session, &stamp).unwrap();
+     let host = Host {
+         enabled: true,
+         account: Some(Person { account: "synthetic-account".into(), name: "Test User".into() }),
+         limit: tickets::Limit { plan: tickets::Plan::Free, projects: vec![scratch.0.join("private-quota-folder")] },
++        agent: None,
+     };
+     let scope = PathScope::new([active.project.root().to_path_buf()]);
+     let error = target.create_ticket(&mut session, &host, &scope, "ticket.draft", &json!({"title":"No write"})).unwrap().unwrap_err().to_string();
+     assert!(error.contains("ticket quota"), "{error}");
+     assert!(!error.contains("private-quota-folder"), "{error}");
+     assert!(tickets::list(active.project.root()).unwrap().is_empty());
+     assert!(tickets::events(active.project.root(), None).unwrap().is_empty());
+ }
+ 
+ #[test]
+diff --git a/desktop/crates/project/tests/work_items_closure.rs b/desktop/crates/project/tests/work_items_closure.rs
+index 028bb7f..55ac0df 100644
+--- a/desktop/crates/project/tests/work_items_closure.rs
++++ b/desktop/crates/project/tests/work_items_closure.rs
+@@ -1,16 +1,18 @@
+ //! Real-Git fixtures for gated goal closure and delivery: the gate's verdict, the actor a
+ //! record names, and the delivery target a person chooses.
+ 
+ use std::path::PathBuf;
+ use std::process::Command;
+ 
++use intcad_project::command;
++use intcad_project::project::tickets::{Host, Person};
+ use intcad_project::work_items::{
+     Actor, Check, CheckResult, CreateDraft, Event, Git, Item, Link, WorkItems, close_goal,
+     deliver_goal, format, gate, kinds,
+ };
+ use serde_json::{Value, json};
+ use solidcraft_engine::Session;
+ 
+ const GOAL: &str = "goal-1";
+ const VOLUME: &str = "requirement-1";
+ const ENVELOPE: &str = "requirement-2";
+@@ -569,21 +571,24 @@ fn delivery_goes_only_to_the_goals_target() {
+     project
+         .git
+         .text(&["update-ref", "refs/heads/release", &project.base])
+         .unwrap();
+     let main_review = project.freeze(GOAL, "refs/heads/main");
+ 
+     let refused = project
+         .store
+         .set_delivery_target(&agent_actor(), GOAL, &goal_tip, "refs/heads/release")
+         .unwrap_err();
+-    assert_eq!(refused.to_string(), "only a person can do this");
++    assert_eq!(
++        refused.to_string(),
++        "only a person sets a goal's delivery target"
++    );
+     let refused = project
+         .store
+         .set_delivery_target(&human_actor(), GOAL, &goal_tip, "refs/heads/task/other")
+         .unwrap_err();
+     assert!(
+         refused
+             .to_string()
+             .contains("must name a branch under `refs/heads/`"),
+         "{refused}"
+     );
+@@ -984,10 +989,79 @@ fn a_persons_edit_of_a_confirmed_requirement_is_carried_to_the_goal() {
+     assert_eq!(
+         refused.to_string(),
+         "the goal or its target changed; review it again"
+     );
+ }
+ 
+ mod check {
+     pub const VOLUME_METHOD: &str = "intcad.engine.single_box_volume";
+     pub const ENVELOPE_METHOD: &str = "intcad.engine.single_box_envelope";
+ }
++
++fn command_host(agent: Option<&str>) -> Host {
++    Host {
++        enabled: true,
++        account: Some(Person {
++            account: "alice".into(),
++            name: "Alice".into(),
++        }),
++        agent: agent.map(str::to_string),
++        ..Default::default()
++    }
++}
++
++#[test]
++fn the_goal_commands_close_and_deliver_on_evidence() {
++    let project = Project::new("goal-commands");
++    let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", true);
++    let mut session = Session::default();
++    session.path = Some(
++        project
++            .root
++            .join("Bracket.sc")
++            .to_string_lossy()
++            .into_owned(),
++    );
++    let host = command_host(Some("claude"));
++    let report = command::execute(
++        &mut session,
++        &host,
++        "work_item.gate",
++        &json!({"goal": GOAL, "review": candidate.review}),
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(report["candidate"], candidate.commit);
++    assert_eq!(report["satisfied"], true);
++    let closed = command::execute(
++        &mut session,
++        &host,
++        "work_item.close_goal",
++        &json!({"goal": GOAL, "review": candidate.review}),
++    )
++    .unwrap()
++    .unwrap();
++    assert!(closed["commit"].is_string());
++    assert_eq!(closed["report"]["satisfied"], true);
++    let delivered = command::execute(
++        &mut session,
++        &host,
++        "work_item.deliver_goal",
++        &json!({
++            "goal": GOAL, "review": candidate.review,
++            "expectedTarget": project.base
++        }),
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(delivered["actor"], "agent claude for alice");
++    assert_eq!(delivered["decision"], "evidence");
++    let receipt = project.receipt(&intcad_project::work_items::Delivery {
++        commit: delivered["commit"].as_str().unwrap().into(),
++        tree: delivered["tree"].as_str().unwrap().into(),
++        receipt: delivered["receipt"].as_str().unwrap().into(),
++        candidate: delivered["candidate"].as_str().unwrap().into(),
++        checked_out: false,
++        paths: Vec::new(),
++    });
++    assert_eq!(receipt.extra["decision"], "evidence");
++}
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 5ca1a5a..9bd37ab 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -87,24 +87,51 @@ fn project() -> (PathBuf, Session) {
+     git(&["config", "maintenance.auto", "false"]);
+     std::fs::write(path.join("Bracket.sc"), b"").unwrap();
+     let made = project::attach(&path.join("Bracket.sc")).unwrap();
+     git(&["add", "-A"]);
+     git(&["commit", "-q", "-m", "project"]);
+     let mut session = Session::default();
+     session.path = Some(made.design.to_string_lossy().into_owned());
+     (path, session)
+ }
+ 
++fn signed_in(account: &str) -> Host {
++    Host {
++        enabled: true,
++        account: Some(intcad_project::project::tickets::Person {
++            account: account.into(),
++            name: "Pat".into(),
++        }),
++        ..Default::default()
++    }
++}
++
++fn agent_host(account: &str, agent: &str) -> Host {
++    Host {
++        enabled: true,
++        account: Some(intcad_project::project::tickets::Person {
++            account: account.into(),
++            name: "Pat".into(),
++        }),
++        agent: Some(agent.into()),
++        ..Default::default()
++    }
++}
++
++fn signed_out() -> Host {
++    Host { enabled: true, ..Default::default() }
++}
++
+ #[test]
+ fn the_command_surface_creates_lists_comments_and_inspects() {
+     let (path, mut session) = project();
+-    let host = Host { enabled: true, ..Default::default() };
++    let host = signed_in("fixture");
+     let created = command::execute(
+         &mut session,
+         &host,
+         "work_item.create",
+         &json!({"kind": "ticket", "title": "Revise the bracket"}),
+     )
+     .unwrap()
+     .unwrap();
+     let id = created["item"]["id"].as_str().unwrap().to_string();
+     assert_eq!(created["item"]["key"], "T01");
+@@ -166,21 +193,21 @@ fn the_command_surface_creates_lists_comments_and_inspects() {
+     assert!(
+         refused.to_string().contains("not a Work Item kind"),
+         "{refused}"
+     );
+     let _ = std::fs::remove_dir_all(&path);
+ }
+ 
+ #[test]
+ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
+     let (path, mut session) = project();
+-    let host = Host { enabled: true, ..Default::default() };
++    let host = signed_in("fixture");
+     let created = command::execute(
+         &mut session, &host, "work_item.create", &json!({"kind":"ticket", "title":"Check the bracket"}),
+     ).unwrap().unwrap();
+     let id = &created["item"]["id"];
+     let reported = command::execute(
+         &mut session, &host, "work_item.check",
+         &json!({"item":id, "actor":"operator", "paths":["Bracket.sc"], "result":"pass", "measured":12.0}),
+     ).unwrap().unwrap();
+     assert_eq!(reported["status"], "reported_unverified");
+     assert_eq!(reported["reportedResult"], "pass");
+@@ -954,22 +981,22 @@ fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writ
+     assert_eq!(WorkItems::open(&root).unwrap().events(item).unwrap().len(), 1);
+     assert!(git.status().unwrap().is_empty());
+     std::fs::remove_dir_all(root).unwrap();
+ }
+ 
+ #[test]
+ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
+     use intcad_project::{project::tickets, work_items::{Git, WorkItems, panel::Panel}};
+     let (root, mut session) = project();
+     let git = Git::open(&root).unwrap();
+-    let mut host = Host { enabled: true, ..Default::default() };
+-    let created = command::execute(&mut session, &host, "work_item.create",
++    let mut host = signed_out();
++    let created = command::execute(&mut session, &signed_in("fixture"), "work_item.create",
+         &json!({"kind":"ticket","title":"Bracket"})).unwrap().unwrap();
+     let id = created["item"]["id"].as_str().unwrap();
+     let reference = format!("refs/heads/task/{id}");
+     let initial = git.resolve(&reference).unwrap();
+     let head = git.resolve("HEAD").unwrap();
+     let index = std::fs::read(git.git_dir().join("index")).unwrap();
+     let mut panel = Panel::default();
+     panel.observe(Some(&root));
+     let context = panel.context();
+     assert!(panel.open(&context, id));
+@@ -1023,21 +1050,21 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
+     assert_eq!(checkout.resolve("HEAD").unwrap(), result(&panel)["commit"].as_str().unwrap());
+     assert!(checkout.status().unwrap().is_empty());
+     git.text(&["worktree", "remove", linked.to_str().unwrap()]).unwrap();
+     std::fs::remove_dir_all(root).unwrap();
+ }
+ 
+ #[test]
+ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
+     use intcad_project::work_items::{Git, Item, format, panel::Panel};
+     let (root, mut session) = project();
+-    let host = Host { enabled: true, ..Default::default() };
++    let host = signed_in("fixture");
+     let created = command::execute(&mut session, &host, "work_item.create",
+         &json!({"kind":"ticket","title":"Revise the bracket"})).unwrap().unwrap();
+     let id = created["item"]["id"].as_str().unwrap();
+     let reference = format!("refs/heads/task/{id}");
+     let git = Git::open(&root).unwrap();
+     command::execute(&mut session, &host, "work_item.comment",
+         &json!({"id":id,"actor":"Alice","text":"On this exact tip"})).unwrap().unwrap();
+     let tip = git.resolve(&reference).unwrap();
+     let fetched = format!("refs/remotes/origin/task/{id}");
+     git.text(&["update-ref", &fetched, &tip]).unwrap();
+@@ -1244,21 +1271,21 @@ fn earlier_receipt_keeps_unmarked_imported_tasks_read_only() {
+     assert!(error.to_string().contains("read-only"), "{error}");
+     assert_eq!(git.resolve("HEAD").unwrap(), old_task);
+     assert!(git.status().unwrap().is_empty());
+     std::fs::remove_dir_all(path).unwrap();
+ }
+ 
+ #[test]
+ fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
+     use intcad_project::work_items::{Check, CheckResult, Git, Item, check, format};
+     let (path, mut caller) = project();
+-    let host = Host { enabled: true, ..Default::default() };
++    let host = signed_in("fixture");
+     let git = Git::open(&path).unwrap();
+     let requirement = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+     let mut rule = Item::new(requirement.into(), "requirement", "Volume limit".into());
+     rule.extra.insert("volume_limit".into(), json!({"path":"Bracket.sc","max_mm3":20.0}));
+     let rule_path = Item::path(requirement);
+     let full = path.join(&rule_path);
+     std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+     std::fs::write(&full, format::item_bytes(&rule).unwrap()).unwrap();
+     let mut design = Session::default();
+     design.execute("solid.box", &json!({"length":2,"width":3,"height":4})).unwrap();
+@@ -1402,21 +1429,21 @@ fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
+         "item":item,"current":candidate,"evidence":evidence,"event":event_id,"requirement":requirement
+     })).unwrap_err();
+     assert!(unavailable.to_string().contains("partial clone"), "{unavailable}");
+     assert_eq!(git.resolve(&task).unwrap(), tip);
+     std::fs::remove_dir_all(path).unwrap();
+ }
+ 
+ #[test]
+ fn a_check_report_pins_model_and_requirements_from_the_same_revision() {
+     let (path, mut session) = project();
+-    let host = Host { enabled: true, ..Default::default() };
++    let host = signed_in("fixture");
+     let git = intcad_project::work_items::Git::open(&path).unwrap();
+     let item = command::execute(&mut session, &host, "work_item.create", &json!({"kind":"ticket","title":"Bracket"}))
+         .unwrap().unwrap()["item"]["id"].as_str().unwrap().to_string();
+     let requirement = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+     let definition = intcad_project::work_items::Item::new(requirement.into(), "requirement", "Mass limit".into());
+     let requirements_path = intcad_project::work_items::Item::path(requirement);
+     let full = path.join(&requirements_path);
+     std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+     std::fs::write(full, intcad_project::work_items::format::item_bytes(&definition).unwrap()).unwrap();
+     git.text(&["add", "--", &requirements_path]).unwrap();
+@@ -1524,21 +1551,21 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
+     let restored = &history_state(&panel)["receipts"][0];
+     assert_eq!(restored["commit"], delivery.commit);
+     assert_eq!(restored["present"], true);
+     assert_eq!(restored["undone"], true);
+ }
+ 
+ fn checked_out_delivery() -> (PathBuf, intcad_project::work_items::Git, String, intcad_project::work_items::deliver::Confirm) {
+     use intcad_project::work_items::{Git, deliver::Confirm, integrate};
+     let (root, mut session) = project();
+     let git = Git::open(&root).unwrap();
+-    let item = command::execute(&mut session, &Host { enabled: true, ..Default::default() },
++    let item = command::execute(&mut session, &signed_in("fixture"),
+         "work_item.create", &json!({"kind":"ticket","title":"Checked-out delivery"}))
+         .unwrap().unwrap()["item"]["id"].as_str().unwrap().to_owned();
+     let task_ref = format!("refs/heads/task/{item}");
+     let task_tip = git.resolve(&task_ref).unwrap();
+     let mut changed = Session::default();
+     changed.execute("solid.box", &json!({"length": 12, "width": 7, "height": 3})).unwrap();
+     let bytes = solidcraft_engine::io::write_design(&changed.doc);
+     let tree = git.tree_from(Some(&task_tip), &[("Bracket.sc".into(), Some(bytes.clone()))]).unwrap();
+     let source = git.commit_object(&tree, &[task_tip], "design change\n").unwrap();
+     git.text(&["update-ref", &task_ref, &source]).unwrap();
+@@ -1661,21 +1688,21 @@ fn panel_delivery_change_publishes_on_the_checked_out_main() {
+     assert!(f.git.status().unwrap().is_empty(), "the undo synchronized index and files");
+     assert_eq!(
+         f.git.text(&["write-tree"]).unwrap(),
+         f.git.commit_tree(&f.git.resolve("HEAD").unwrap()).unwrap(),
+     );
+ }
+ 
+ fn history_panel() -> (PathBuf, intcad_project::work_items::Git, intcad_project::work_items::panel::Panel, String) {
+     use intcad_project::work_items::{Git, panel::Panel};
+     let (root, mut session) = project();
+-    let item = command::execute(&mut session, &Host { enabled: true, ..Default::default() },
++    let item = command::execute(&mut session, &signed_in("fixture"),
+         "work_item.create", &json!({"kind":"ticket","title":"Read delivery history"}))
+         .unwrap().unwrap()["item"]["id"].as_str().unwrap().to_owned();
+     let git = Git::open(&root).unwrap();
+     let mut panel = Panel::default();
+     panel.observe(Some(&root));
+     assert!(panel.open(&panel.context(), &item));
+     let context = panel.context();
+     load_history_targets(&mut panel, &context, &item);
+     (root, git, panel, item)
+ }
+@@ -3663,21 +3690,21 @@ fn panel_publication_moves_only_the_exact_unchecked_out_task() {
+     assert_eq!(view["detail"]["id"], item);
+     let task_location = view["detail"]["locations"].as_array().unwrap().iter()
+         .find(|location| location["reference"] == task).unwrap();
+     assert_eq!(task_location["tip"], candidate, "closing a successful comparison refreshes the selected task");
+     std::fs::remove_dir_all(root).unwrap();
+ }
+ 
+ #[test]
+ fn task_publication_rejects_stale_refs_and_publishes_only_the_frozen_contribution() {
+     let (path, mut session) = project();
+-    let host = Host { enabled: true, ..Default::default() };
++    let host = signed_in("fixture");
+     let git = intcad_project::work_items::Git::open(&path).unwrap();
+     let call = |session: &mut Session, command, params| command::execute(session, &host, command, &params).unwrap();
+     let created = call(&mut session, "work_item.create", json!({"kind":"ticket","title":"Bracket"})).unwrap();
+     let item = created["item"]["id"].as_str().unwrap();
+     let target_ref = format!("refs/heads/task/{item}");
+     let target = git.resolve(&target_ref).unwrap();
+     let main = git.resolve("HEAD").unwrap();
+     git.text(&["checkout", "-qb", "contributor", &target]).unwrap();
+     std::fs::write(path.join("record.txt"), b"contribution\n").unwrap();
+     git.text(&["add", "--", "record.txt"]).unwrap();
+@@ -3808,21 +3835,21 @@ fn task_publication_rejects_stale_refs_and_publishes_only_the_frozen_contributio
+     assert_eq!(git.resolve("HEAD").unwrap(), next["commit"].as_str().unwrap());
+     assert_eq!(git.text(&["write-tree"]).unwrap(), next["candidate"].as_str().unwrap());
+     assert_eq!(std::fs::read(path.join("next.txt")).unwrap(), b"second contribution\n");
+     assert_eq!(git.text(&["status", "--porcelain=v1"]).unwrap(), "");
+     std::fs::remove_dir_all(path).unwrap();
+ }
+ 
+ #[test]
+ fn integration_command_resumes_only_the_named_checkpoint() {
+     let (path, mut session) = project();
+-    let host = Host { enabled: true, ..Default::default() };
++    let host = signed_in("fixture");
+     let git = intcad_project::work_items::Git::open(&path).unwrap();
+     let item = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+     let definition = intcad_project::work_items::Item::new(item.into(), "ticket", "Bracket".into());
+     let item_path = intcad_project::work_items::Item::path(item);
+     let full = path.join(&item_path);
+     std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+     std::fs::write(full, intcad_project::work_items::format::item_bytes(&definition).unwrap()).unwrap();
+     git.text(&["add", "--", &item_path]).unwrap();
+     let write = |text: &[u8]| {
+         for name in ["first.txt", "second.txt"] { std::fs::write(path.join(name), text).unwrap(); }
+@@ -3894,42 +3921,492 @@ fn integration_command_resumes_only_the_named_checkpoint() {
+     assert!(run(&mut reopened, json!({"integrationId":stop_id})).is_err());
+     std::fs::remove_dir_all(path).unwrap();
+ }
+ 
+ #[test]
+ #[ignore = "run in a fresh process by integration_command_resumes_only_the_named_checkpoint"]
+ fn resume_checkpoint_in_child() {
+     let path = PathBuf::from(std::env::var_os("INTCAD_TEST_RESUME_ROOT").unwrap());
+     let mut session = Session::default();
+     session.path = Some(path.join("Bracket.sc").to_string_lossy().into_owned());
+-    let host = Host { enabled: true, ..Default::default() };
++    let host = signed_in("fixture");
+     let request = match std::env::var("INTCAD_TEST_RESUME_ID") {
+         Ok(id) => json!({"integrationId":id, "resolutions":[{"path":"first.txt","choice":"incoming"}]}),
+         Err(_) => json!({"source":"incoming", "target":"main"}),
+     };
+     let reply = command::execute(&mut session, &host, "work_item.integrate", &request).unwrap().unwrap();
+     println!("RESUMED: {reply}");
+ }
+ 
+ #[test]
+ fn initialization_command_requires_the_confirmation_from_its_preview() {
+     let (path, mut session) = project();
+-    let host = Host { enabled: true, ..Default::default() };
++    let host = signed_in("fixture");
+     let refused = command::execute(&mut session, &host, "work_item.init", &json!({})).unwrap();
+     assert!(refused.is_err());
+ 
+     let preview = command::execute(&mut session, &host, "work_item.init_preview", &json!({})).unwrap().unwrap();
+     let confirmation = preview["confirmation"].as_str().unwrap();
+     let result = command::execute(
+         &mut session, &host, "work_item.init", &json!({"confirmation": confirmation}),
+     ).unwrap().unwrap();
+     assert!(result["commit"].is_string());
+     std::fs::remove_dir_all(path).unwrap();
+ }
+ 
+ #[test]
+ fn work_items_stay_behind_the_part_tickets_switch() {
+     let (_path, mut session) = project();
+     let host = Host::default();
+     let refused = command::execute(&mut session, &host, "work_item.list", &json!({})).unwrap().unwrap_err();
+     assert!(refused.to_string().contains("switched off"), "{refused}");
+ }
++
++#[test]
++fn the_actor_comes_from_the_host_not_the_parameters() {
++    let (path, mut session) = project();
++    let human = signed_in("alice");
++    let created = command::execute(
++        &mut session,
++        &human,
++        "work_item.create",
++        &json!({"kind": "ticket", "title": "Bracket"}),
++    )
++    .unwrap()
++    .unwrap();
++    let id = created["item"]["id"].as_str().unwrap().to_string();
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let message = git
++        .text(&["log", "-1", "--format=%B", created["commit"].as_str().unwrap()])
++        .unwrap();
++    assert!(message.contains("Work-Items-Actor: alice"), "{message}");
++    assert!(!message.contains("Work-Items-Agent:"), "{message}");
++
++    let comment = command::execute(
++        &mut session,
++        &human,
++        "work_item.comment",
++        &json!({"id": id, "actor": "mallory", "text": "Clears the screw."}),
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(comment["actor"], "alice");
++    let check = command::execute(
++        &mut session,
++        &human,
++        "work_item.check",
++        &json!({"item": id, "actor": "mallory", "paths": ["Bracket.sc"], "result": "pass"}),
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(check["actor"], "alice");
++
++    let inspected = command::execute(
++        &mut session,
++        &signed_out(),
++        "work_item.inspect",
++        &json!({"id": id}),
++    )
++    .unwrap()
++    .unwrap();
++    let events = inspected["events"].as_array().unwrap();
++    let comment = events.iter().find(|event| event["type"] == "comment").unwrap();
++    assert_eq!(comment["actor"], "alice");
++    let report = events.iter().find(|event| event["type"] == "check_report").unwrap();
++    assert_eq!(report["actor"], "alice");
++
++    let agent = agent_host("alice", "claude");
++    let note = command::execute(
++        &mut session,
++        &agent,
++        "work_item.comment",
++        &json!({"id": id, "actor": "mallory", "text": "Agent note."}),
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(note["actor"], "agent claude for alice");
++    let inspected = command::execute(
++        &mut session,
++        &signed_out(),
++        "work_item.inspect",
++        &json!({"id": id}),
++    )
++    .unwrap()
++    .unwrap();
++    let events = inspected["events"].as_array().unwrap();
++    let note_event = events
++        .iter()
++        .find(|event| event["text"] == "Agent note.")
++        .unwrap();
++    assert_eq!(note_event["actor"], "agent claude for alice");
++
++    let refused = command::execute(
++        &mut session,
++        &signed_out(),
++        "work_item.create",
++        &json!({"kind": "ticket", "title": "Unsigned"}),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused.to_string().contains("sign in to record Work Items"),
++        "{refused}"
++    );
++    let listed = command::execute(&mut session, &signed_out(), "work_item.list", &json!({}))
++        .unwrap()
++        .unwrap();
++    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn create_rejects_a_raw_extra() {
++    let (path, mut session) = project();
++    let refused = command::execute(
++        &mut session,
++        &signed_in("alice"),
++        "work_item.create",
++        &json!({"kind": "requirement", "title": "Light", "extra": {"state": "pending"}}),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(refused.to_string().contains("`extra`"), "{refused}");
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    assert_eq!(
++        git.text(&["for-each-ref", "refs/heads/task"]).unwrap().trim(),
++        ""
++    );
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn an_agent_host_cannot_confirm_or_choose() {
++    let (path, mut session) = project();
++    let agent = agent_host("alice", "claude");
++    let human = signed_in("alice");
++    let requirement = command::execute(
++        &mut session,
++        &agent,
++        "work_item.create",
++        &json!({
++            "kind": "requirement", "title": "Keep it light",
++            "requirement": {"constraint": {"volume_limit": {"path": "Bracket.sc", "max_mm3": 24000.0}}}
++        }),
++    )
++    .unwrap()
++    .unwrap();
++    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
++    let requirement_tip = requirement["commit"].as_str().unwrap().to_string();
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let refused = command::execute(
++        &mut session,
++        &agent,
++        "work_item.confirm_requirement",
++        &json!({"id": requirement_id, "seen": requirement_tip}),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(refused.to_string().contains("only a person can do this"), "{refused}");
++    assert_eq!(
++        git.resolve(&format!("refs/heads/task/{requirement_id}"))
++            .unwrap(),
++        requirement_tip
++    );
++
++    let decision = command::execute(
++        &mut session,
++        &agent,
++        "work_item.open_decision",
++        &json!({
++            "title": "Ship anyway", "description": "Accept the bracket as it is",
++            "resolves": [requirement_id],
++            "alternatives": [{"id": "a1", "title": "Ship", "note": "the bracket is stiff enough"}]
++        }),
++    )
++    .unwrap()
++    .unwrap();
++    let decision_id = decision["item"]["id"].as_str().unwrap().to_string();
++    let decision_tip = decision["commit"].as_str().unwrap().to_string();
++    let refused = command::execute(
++        &mut session,
++        &agent,
++        "work_item.choose_decision",
++        &json!({
++            "id": decision_id, "seen": decision_tip, "alternative": "a1",
++            "reason": "fits"
++        }),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(refused.to_string().contains("only a person"), "{refused}");
++    assert_eq!(
++        git.resolve(&format!("refs/heads/task/{decision_id}")).unwrap(),
++        decision_tip
++    );
++
++    let open = command::execute(
++        &mut session,
++        &signed_out(),
++        "work_item.open_decisions",
++        &json!({"ids": [requirement_id]}),
++    )
++    .unwrap()
++    .unwrap();
++    let decisions = open["decisions"].as_array().unwrap();
++    assert_eq!(decisions.len(), 1);
++    assert_eq!(decisions[0]["id"], decision_id);
++
++    let confirmed = command::execute(
++        &mut session,
++        &human,
++        "work_item.confirm_requirement",
++        &json!({"id": requirement_id, "seen": requirement_tip}),
++    )
++    .unwrap()
++    .unwrap();
++    assert!(confirmed["requirement"]["commit"].is_string());
++    let chosen = command::execute(
++        &mut session,
++        &human,
++        "work_item.choose_decision",
++        &json!({
++            "id": decision_id, "seen": decision_tip, "alternative": "a1",
++            "reason": "the bracket fits"
++        }),
++    )
++    .unwrap()
++    .unwrap();
++    assert!(chosen["commit"].is_string());
++    let open = command::execute(
++        &mut session,
++        &signed_out(),
++        "work_item.open_decisions",
++        &json!({"ids": [requirement_id]}),
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(open["decisions"].as_array().unwrap().len(), 0);
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn gate_is_a_read() {
++    let (path, mut session) = project();
++    let human = signed_in("alice");
++    let goal = command::execute(
++        &mut session,
++        &human,
++        "work_item.create",
++        &json!({"kind": "goal", "title": "Ship the bracket"}),
++    )
++    .unwrap()
++    .unwrap();
++    let goal_id = goal["item"]["id"].as_str().unwrap().to_string();
++    let goal_tip = goal["commit"].as_str().unwrap().to_string();
++    let requirement = command::execute(
++        &mut session,
++        &agent_host("alice", "claude"),
++        "work_item.create",
++        &json!({
++            "kind": "requirement", "title": "Outer envelope",
++            "requirement": {"constraint": {"envelope": {"path": "Bracket.sc", "max_mm": [20.0, 30.0, 40.0]}}}
++        }),
++    )
++    .unwrap()
++    .unwrap();
++    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
++    let requirement_tip = requirement["commit"].as_str().unwrap().to_string();
++    command::execute(
++        &mut session,
++        &human,
++        "work_item.confirm_requirement",
++        &json!({"id": requirement_id, "seen": requirement_tip}),
++    )
++    .unwrap()
++    .unwrap();
++    command::execute(
++        &mut session,
++        &human,
++        "work_item.link_requirement",
++        &json!({"goal": goal_id, "requirement": requirement_id, "seen": goal_tip}),
++    )
++    .unwrap()
++    .unwrap();
++
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let tip = git.resolve(&format!("refs/heads/task/{goal_id}")).unwrap();
++    let refs = git
++        .text(&["for-each-ref", "--format=%(refname) %(objectname)"])
++        .unwrap();
++    let unsigned = signed_out();
++    let report = command::execute(
++        &mut session,
++        &unsigned,
++        "work_item.gate",
++        &json!({"goal": goal_id}),
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(report["candidate"], tip);
++    assert!(report["satisfied"].is_boolean());
++    let requirements = report["requirements"].as_array().unwrap();
++    assert_eq!(requirements.len(), 1);
++    assert_eq!(requirements[0][0], requirement_id);
++    assert!(requirements[0][1].is_string() || requirements[0][1].is_object());
++    assert!(report["unintegrated_tickets"].is_array());
++    assert!(report["open_decisions"].is_array());
++    assert!(report["unreadable_items"].is_array());
++    assert!(report["reasons"].is_array());
++
++    let by_candidate = command::execute(
++        &mut session,
++        &unsigned,
++        "work_item.gate",
++        &json!({"goal": goal_id, "candidate": tip}),
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(by_candidate["candidate"], tip);
++    let both = command::execute(
++        &mut session,
++        &unsigned,
++        "work_item.gate",
++        &json!({"goal": goal_id, "candidate": tip, "review": "review"}),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(both.to_string().contains("not both"), "{both}");
++    assert_eq!(
++        git.text(&["for-each-ref", "--format=%(refname) %(objectname)"])
++            .unwrap(),
++        refs
++    );
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn inspect_shows_the_typed_members_and_a_malformed_reason() {
++    let (path, mut session) = project();
++    let created = command::execute(
++        &mut session,
++        &agent_host("alice", "claude"),
++        "work_item.create",
++        &json!({
++            "kind": "requirement", "title": "Keep it light",
++            "requirement": {
++                "constraint": {"volume_limit": {"path": "Bracket.sc", "max_mm3": 24000.0}},
++                "source": {"kind": "project_file", "path": "design.md", "locator": "line 3"}
++            }
++        }),
++    )
++    .unwrap()
++    .unwrap();
++    let id = created["item"]["id"].as_str().unwrap().to_string();
++    let inspected = command::execute(
++        &mut session,
++        &signed_out(),
++        "work_item.inspect",
++        &json!({"id": id}),
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(inspected["typed"]["kind"], "requirement");
++    assert_eq!(inspected["typed"]["state"], "pending");
++    assert_eq!(
++        inspected["typed"]["constraint"]["volumeLimit"]["maxMm3"],
++        24000.0
++    );
++    assert_eq!(inspected["typed"]["source"]["locator"], "line 3");
++    assert!(inspected.get("malformed").is_none(), "{inspected}");
++
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let reference = format!("refs/heads/task/{id}");
++    let tip = git.resolve(&reference).unwrap();
++    let path_in_repo = intcad_project::work_items::Item::path(&id);
++    let mut definition: serde_json::Value =
++        serde_json::from_slice(&git.blob(&tip, &path_in_repo).unwrap().unwrap()).unwrap();
++    definition["state"] = json!(3);
++    let tree = git
++        .tree_from(Some(&tip), &[(path_in_repo, Some(serde_json::to_vec(&definition).unwrap()))])
++        .unwrap();
++    let broken = git.commit_object(&tree, &[tip.clone()], "break the state member\n").unwrap();
++    git.text(&["update-ref", &reference, &broken, &tip]).unwrap();
++    let inspected = command::execute(
++        &mut session,
++        &signed_out(),
++        "work_item.inspect",
++        &json!({"id": id}),
++    )
++    .unwrap()
++    .unwrap();
++    assert!(inspected["typed"].is_null(), "{inspected}");
++    assert!(
++        inspected["malformed"].as_str().unwrap().contains("`state`"),
++        "{inspected}"
++    );
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn an_agent_cannot_commit_work_item_records_directly() {
++    let (path, mut session) = project();
++    let agent = agent_host("alice", "claude");
++    let human = signed_in("alice");
++    let refused = command::execute(
++        &mut session,
++        &agent,
++        "work_item.commit",
++        &json!({
++            "message": "forge a record",
++            "changes": [{"path": ".intcad/work-items/record/item.json", "text": "{}\n"}]
++        }),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused
++            .to_string()
++            .contains("Work Items records change only through Work Items commands"),
++        "{refused}"
++    );
++    let refused = command::execute(
++        &mut session,
++        &signed_out(),
++        "work_item.commit",
++        &json!({
++            "message": "forge without a signed-in actor",
++            "changes": [{"path": ".intcad/work-items/record/item.json", "text": "{}\n"}]
++        }),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused.to_string().contains("sign in to record Work Items"),
++        "{refused}"
++    );
++
++    let allowed = command::execute(
++        &mut session,
++        &human,
++        "work_item.commit",
++        &json!({
++            "message": "a person records a file",
++            "changes": [{"path": ".intcad/work-items/record/item.json", "text": "{}\n"}]
++        }),
++    )
++    .unwrap()
++    .unwrap();
++    assert!(allowed["commit"].is_string());
++    let normal = command::execute(
++        &mut session,
++        &agent,
++        "work_item.commit",
++        &json!({
++            "message": "record the model",
++            "changes": [{"path": "Bracket.sc", "text": "{}\n"}]
++        }),
++    )
++    .unwrap()
++    .unwrap();
++    assert!(normal["commit"].is_string());
++    std::fs::remove_dir_all(path).unwrap();
++}
+diff --git a/desktop/crates/project/tests/work_items_git.rs b/desktop/crates/project/tests/work_items_git.rs
+index 5737319..0729db2 100644
+--- a/desktop/crates/project/tests/work_items_git.rs
++++ b/desktop/crates/project/tests/work_items_git.rs
+@@ -1997,67 +1997,76 @@ fn choosing_refuses_an_unknown_alternative() {
+             "another option",
+             None,
+         )
+         .unwrap_err();
+ 
+     assert_eq!(error.to_string(), "that alternative is not in this decision");
+     assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+ }
+ 
+ #[test]
+-fn a_choice_reason_is_bounded_non_empty_lines() {
++fn a_choice_reason_is_bounded_text_with_blank_lines() {
+     let (_repo, git) = project("decision-reason");
+     let store = open_store(&git);
+     let requirement = pending_requirement(&store, "Keep the bracket light");
+     let opened = store
+         .open_decision(
+             &agent(),
+             "Which bracket",
+             "",
+             std::slice::from_ref(&requirement.item.id),
+             vec![option("a1", None)],
+         )
+         .unwrap();
+-    let refusal = "a reason is one or more non-empty lines of at most 2000 bytes";
++    let refusal =
++        "a reason must be non-blank, at most 2000 bytes, and have no control characters other than newlines";
+ 
+-    for reason in ["", "   ", "one\n\ntwo", "  \n ", &"a".repeat(2001)] {
++    for reason in [
++        "",
++        "   ",
++        "  \n ",
++        "one\ttwo",
++        "one\rtwo",
++        "one\u{0}two",
++        &"a".repeat(2001),
++    ] {
+         let error = store
+             .choose_decision(
+                 &human(),
+                 &opened.item.id,
+                 &opened.commit,
+                 "a1",
+                 reason,
+                 None,
+             )
+             .unwrap_err();
+         assert_eq!(error.to_string(), refusal, "{reason:?} must be refused");
+     }
+     assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+ 
+     let chosen = store
+         .choose_decision(
+             &human(),
+             &opened.item.id,
+             &opened.commit,
+             "a1",
+-            "first line\nsecond line",
++            "first line\n\nsecond paragraph",
+             None,
+         )
+         .unwrap();
+     let bytes = git
+         .blob(&chosen.commit, &Item::path(&opened.item.id))
+         .unwrap()
+         .unwrap();
+     assert_eq!(
+         kinds::decision(&bytes).unwrap().choice.unwrap().reason,
+-        "first line\nsecond line"
++        "first line\n\nsecond paragraph"
+     );
+ }
+ 
+ #[test]
+ fn a_waiver_needs_requirements_it_resolves_once() {
+     let (_repo, git) = project("decision-waiver-list");
+     let store = open_store(&git);
+     let requirement = pending_requirement(&store, "Keep the bracket light");
+     let opened = store
+         .open_decision(

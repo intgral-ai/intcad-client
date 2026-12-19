@@ -1,0 +1,2870 @@
+# Review package: e2515a8..HEAD
+
+## Commits
+4e48bcb fix: attribute waiver provenance to the chosen alternative
+daad363 test: track waiver provenance to the alternative
+f65935c fix: require reviewed alternatives for agent waivers
+d772cab test: require a reviewed alternative for agent waivers
+215e17e fix: make window evidence and actor reports authoritative
+6a8a9a5 test: duplicate the real top-level links member
+9ec4a43 test: accept serde duplicate-field refusal wording
+207e618 test: pin window provenance and actor authority
+c56205d fix: separate window evidence currency, notes and blockers
+8039026 test: pin the window command waiver contract
+
+## Files changed
+ desktop/crates/project/src/command/work_items.rs   |  105 +-
+ desktop/crates/project/src/work_items/check.rs     |   40 +
+ desktop/crates/project/src/work_items/deliver.rs   |   53 +-
+ desktop/crates/project/src/work_items/format.rs    |   63 ++
+ desktop/crates/project/src/work_items/gate.rs      |   70 +-
+ desktop/crates/project/src/work_items/integrate.rs |   68 +-
+ desktop/crates/project/src/work_items/kinds.rs     |   72 ++
+ desktop/crates/project/src/work_items/mod.rs       |    2 +
+ .../crates/project/src/work_items/panel_goal.rs    |   24 +-
+ desktop/crates/project/src/work_items/store.rs     |   92 +-
+ desktop/crates/project/tests/work_items_closure.rs |   63 ++
+ .../crates/project/tests/work_items_commands.rs    | 1062 +++++++++++++++++++-
+ desktop/crates/project/tests/work_items_git.rs     |    8 +-
+ 13 files changed, 1665 insertions(+), 57 deletions(-)
+
+## Diff
+diff --git a/desktop/crates/project/src/command/work_items.rs b/desktop/crates/project/src/command/work_items.rs
+index 3448f9a..b9283d0 100644
+--- a/desktop/crates/project/src/command/work_items.rs
++++ b/desktop/crates/project/src/command/work_items.rs
+@@ -5,20 +5,21 @@ use std::path::{Path, PathBuf};
+ use serde::Deserialize;
+ use serde::de::DeserializeOwned;
+ use serde_json::{Map, Value, json};
+ 
+ use super::CommandSpec;
+ use crate::project::Project;
+ use crate::project::tickets::Host;
+ use crate::work_items::kinds::{
+     self, Constraint, DecisionSpec, GoalSpec, RequirementSpec, RequirementState,
+ };
++use crate::work_items::gate::{GateReport, RequirementVerdict};
+ use crate::work_items::{self, Actor, CreateDraft, Item, Link, WorkItems};
+ use solidcraft_engine::params::{bad, str_};
+ use solidcraft_engine::{Result, Session};
+ 
+ pub static COMMANDS: &[CommandSpec] = &[
+     CommandSpec::new("work_item.list", "Work Items", |s, host, p| list(s, host, p))
+         .doc_only()
+         .params("path?: a design or folder inside the project → items {id, kind, key, title, tips, divergent, errors}; no write"),
+     CommandSpec::new("work_item.inspect", "Inspect a Work Item", |s, host, p| inspect(s, host, p))
+         .doc_only()
+@@ -48,21 +49,21 @@ pub static COMMANDS: &[CommandSpec] = &[
+         .doc_only()
+         .params("title; description?; resolves[]: goal, ticket or requirement ids; alternatives[] [{id,title,candidate?,review?,note}]; path? → item, branch, commit"),
+     CommandSpec::new("work_item.choose_decision", "Choose in a Decision", |s, host, p| choose_decision(s, host, p))
+         .doc_only()
+         .params("id; seen: the decision tip the person reviewed; alternative; reason; waive? {candidate_tree, requirements[]}; path? → commit. Only a person chooses."),
+     CommandSpec::new("work_item.set_delivery_target", "Set a Goal's Delivery Target", |s, host, p| set_delivery_target(s, host, p))
+         .doc_only()
+         .params("goal; seen: the goal tip the person reviewed; target: a local refs/heads branch outside task/ and work/; path? → commit. Only a person sets it."),
+     CommandSpec::new("work_item.gate", "Evaluate the Evidence Gate", |s, host, p| gate(s, host, p))
+         .doc_only()
+-        .params("goal; review?: a frozen review; candidate?: an exact commit; with neither, the goal's task tip; path? → candidate, requirements, unintegrated_tickets, open_decisions, unreadable_items, satisfied, reasons; no write"),
++        .params("goal; review?: a frozen review; candidate?: an exact commit; with neither, the goal's task tip; path? → candidate, requirements [{id, verdict, decision?, reason?, check?}], notes, blockers, current, satisfied, unintegratedTickets, openDecisions, unreadableItems; no write"),
+     CommandSpec::new("work_item.open_decisions", "List Open Decisions", |s, host, p| open_decisions(s, host, p))
+         .doc_only()
+         .params("ids[]: goal, ticket or requirement ids; path? → decisions [{id, ref, tip, item, error}]; no write"),
+     CommandSpec::new("work_item.close_goal", "Close a Goal on Evidence", |s, host, p| close_goal(s, host, p))
+         .doc_only()
+         .params("goal; review: the frozen delivery review; path? → commit, report, reasons. An agent needs a satisfied gate and a confirmed requirement."),
+     CommandSpec::new("work_item.deliver_goal", "Deliver a Goal on Evidence", |s, host, p| deliver_goal(s, host, p))
+         .doc_only()
+         .params("goal; review: the frozen delivery review; expectedTarget: the target tip the reviewer saw; path? → commit, tree, receipt, candidate, actor, decision"),
+     CommandSpec::new("work_item.measure_volume", "Recompute a Candidate Volume Limit", |s, host, p| measure_volume(s, host, p))
+@@ -276,21 +277,21 @@ fn create_typed(p: &Value, kind: &str, actor: &Actor, command: &str) -> Result<M
+                     RequirementState::Pending
+                 } else {
+                     RequirementState::Confirmed
+                 },
+                 constraint: input
+                     .constraint
+                     .map(|constraint| constraint.read(command))
+                     .transpose()?
+                     .unwrap_or(Constraint::Manual),
+                 source: input.source,
+-                proposed_by: Some(actor.account.clone()),
++                proposed_by: Some(actor.label()),
+                 confirmed_by: (!actor.is_agent()).then(|| actor.account.clone()),
+             };
+             typed_extra("requirement", command, |item| {
+                 kinds::set_requirement(item, &spec)
+             })
+         }
+         "decision" => {
+             let input: DecisionInput = optional(p, "decision", command)?;
+             if input.alternatives.is_empty() {
+                 return Err(bad(command, "a decision needs at least one alternative"));
+@@ -348,20 +349,33 @@ fn edit_typed(item: &mut Item, p: &Value, command: &str) -> Result<()> {
+ 
+ fn commit_json(commit: &work_items::store::Commit) -> Value {
+     json!({
+         "ref": commit.ref_name,
+         "commit": commit.commit,
+         "tree": commit.tree,
+         "recorded": commit.recorded,
+     })
+ }
+ 
++/// The actor already recorded on one event path. An action id that replays must keep the
++/// original event's attribution instead of crediting the caller.
++fn recorded_event_actor(root: &Path, item: &str, event_id: &str, commit: &str) -> Option<String> {
++    let git = work_items::Git::open(root).ok()?;
++    let bytes = git
++        .blob(commit, &Item::event_path(item, event_id))
++        .ok()
++        .flatten()?;
++    work_items::format::parse_event(&bytes)
++        .ok()
++        .map(|event| event.actor)
++}
++
+ /// The typed view of one item, or the reason its typed members cannot be read.
+ fn typed_view(item: &Item, bytes: &[u8]) -> (Value, Option<String>) {
+     match item.kind.as_str() {
+         "requirement" => match kinds::requirement(bytes) {
+             Ok(spec) => {
+                 let constraint = match &spec.constraint {
+                     Constraint::VolumeLimit { path, max_mm3 } => {
+                         json!({"volumeLimit": {"path": path, "maxMm3": max_mm3}})
+                     }
+                     Constraint::Envelope { path, max_mm } => {
+@@ -410,20 +424,71 @@ fn choice_view(choice: &kinds::Choice) -> Value {
+         "alternative": choice.alternative,
+         "by": choice.by,
+         "reason": choice.reason,
+         "waiver": choice.waiver.as_ref().map(|waiver| json!({
+             "candidateTree": waiver.candidate_tree,
+             "requirements": waiver.requirements,
+         })),
+     })
+ }
+ 
++fn requirement_view(report: &GateReport) -> Vec<Value> {
++    report
++        .requirements
++        .iter()
++        .map(|(id, verdict, check)| {
++            let (name, decision, reason) = match verdict {
++                RequirementVerdict::Pass => ("pass", None, None),
++                RequirementVerdict::Waived { decision } => {
++                    ("waived", Some(decision.clone()), None)
++                }
++                RequirementVerdict::Miss => ("miss", None, None),
++                RequirementVerdict::Uncovered(text) => ("uncovered", None, Some(text.clone())),
++                RequirementVerdict::Pending => ("pending", None, None),
++                RequirementVerdict::NotInCandidate => ("not_in_candidate", None, None),
++                RequirementVerdict::MissingTaskBranch => ("missing_task_branch", None, None),
++                RequirementVerdict::Malformed(text) => ("malformed", None, Some(text.clone())),
++            };
++            let mut object = json!({"id": id, "verdict": name});
++            if let Some(decision) = decision {
++                object["decision"] = json!(decision);
++            }
++            if let Some(reason) = reason {
++                object["reason"] = json!(reason);
++            }
++            if let Some(check) = check {
++                object["check"] = serde_json::to_value(check).unwrap_or(Value::Null);
++            }
++            object
++        })
++        .collect()
++}
++
++/// The command-facing gate report. Named requirement fields, notes, blockers and currentness
++/// are authoritative; `reasons` keeps the old flat blocker list for existing callers.
++fn report_view(report: &GateReport) -> Value {
++    json!({
++        "candidate": report.candidate,
++        "candidateTree": report.candidate_tree,
++        "requirements": requirement_view(report),
++        "unintegratedTickets": report.unintegrated_tickets,
++        "openDecisions": report.open_decisions,
++        "unreadableItems": report.unreadable_items,
++        "confirmedRequirements": report.confirmed_requirements,
++        "notes": report.notes(),
++        "blockers": report.blocking_reasons(),
++        "current": report.current,
++        "satisfied": report.satisfied,
++        "reasons": report.blocking_reasons(),
++    })
++}
++
+ fn list(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     let root = root(s, host, p, "work_item.list")?;
+     let store = WorkItems::open(&root).map_err(|error| bad("work_item.list", error.to_string()))?;
+     let items: Vec<Value> = store
+         .discover()
+         .map_err(|error| bad("work_item.list", error.to_string()))?
+         .into_iter()
+         .map(|discovery| {
+             let definition = discovery.found.iter().find_map(|found| found.item.as_ref());
+             json!({
+@@ -560,24 +625,30 @@ fn parse_links_for(p: &Value, command: &str) -> Result<Vec<Link>> {
+ 
+ fn comment(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     const ID: &str = "work_item.comment";
+     let root = root(s, host, p, ID)?;
+     only(p, ID, &["id", "actor", "text", "action", "path"])?;
+     let actor = actor_for(host, ID)?;
+     let id = str_(p, "id").ok_or_else(|| bad(ID, "missing `id`"))?;
+     let text = str_(p, "text").ok_or_else(|| bad(ID, "missing `text`"))?;
+     let action = str_(p, "action");
+     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+-    let label = actor.label();
+     let commit = store
+         .comment(id, &actor, text, action)
+         .map_err(|error| bad(ID, error.to_string()))?;
++    let label = if commit.recorded {
++        actor.label()
++    } else {
++        action
++            .and_then(|action| recorded_event_actor(&root, id, action, &commit.commit))
++            .unwrap_or_else(|| actor.label())
++    };
+     reply(
+         json!({"ref": commit.ref_name, "commit": commit.commit, "tree": commit.tree, "recorded": commit.recorded, "actor": label}),
+         ID,
+     )
+ }
+ 
+ fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     const ID: &str = "work_item.edit";
+     let root = root(s, host, p, ID)?;
+     only(
+@@ -776,23 +847,29 @@ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+             .and_then(Value::as_array)
+             .into_iter()
+             .flatten()
+             .filter_map(Value::as_str)
+             .map(str::to_string)
+             .collect(),
+         result: serde_json::from_value(p.get("result").cloned().unwrap_or(Value::Null))
+             .map_err(|error| bad("work_item.check", error.to_string()))?,
+     };
+     let action = str_(p, "action");
+-    let label = actor.label();
+     let commit = work_items::check::record_report(&root, item, &actor, &check, action)
+         .map_err(|error| bad(ID, error.to_string()))?;
++    let label = if commit.recorded {
++        actor.label()
++    } else {
++        action
++            .and_then(|action| recorded_event_actor(&root, item, action, &commit.commit))
++            .unwrap_or_else(|| actor.label())
++    };
+     reply(
+         json!({"ref": commit.ref_name, "commit": commit.commit, "tree": commit.tree, "recorded": commit.recorded,
+             "actor": label, "status": "reported_unverified", "reportedResult": check.result}),
+         ID,
+     )
+ }
+ 
+ fn confirm_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     const ID: &str = "work_item.confirm_requirement";
+     let root = root(s, host, p, ID)?;
+@@ -961,24 +1038,21 @@ fn gate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+         (None, Some(candidate)) => work_items::gate::evaluate(&git, goal, candidate),
+         (None, None) => {
+             let tip = git
+                 .ref_target(&WorkItems::task_ref_for(goal))
+                 .map_err(|error| bad(ID, error.to_string()))?
+                 .ok_or_else(|| bad(ID, "the goal has no task branch"))?;
+             work_items::gate::evaluate(&git, goal, &tip)
+         }
+     }
+     .map_err(|error| bad(ID, error.to_string()))?;
+-    let mut value =
+-        serde_json::to_value(&report).map_err(|error| bad(ID, error.to_string()))?;
+-    value["reasons"] = json!(report.reasons());
+-    reply(value, ID)
++    reply(report_view(&report), ID)
+ }
+ 
+ fn open_decisions(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     const ID: &str = "work_item.open_decisions";
+     let root = root(s, host, p, ID)?;
+     only(p, ID, &["ids", "path"])?;
+     let ids: Vec<String> = p
+         .get("ids")
+         .and_then(Value::as_array)
+         .ok_or_else(|| bad(ID, "missing `ids`"))?
+@@ -989,21 +1063,26 @@ fn open_decisions(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+                 .map(str::to_string)
+                 .ok_or_else(|| bad(ID, "each entry in `ids` must be an item id"))
+         })
+         .collect::<Result<_>>()?;
+     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+     let decisions: Vec<Value> = store
+         .open_decisions_for(&ids)
+         .map_err(|error| bad(ID, error.to_string()))?
+         .into_iter()
+         .map(|found| {
+-            let id = found.item.as_ref().map(|item| item.id.clone());
++            let id = found.item.as_ref().map(|item| item.id.clone()).or_else(|| {
++                found
++                    .ref_name
++                    .strip_prefix("refs/heads/task/")
++                    .map(str::to_string)
++            });
+             json!({
+                 "id": id,
+                 "ref": found.ref_name,
+                 "tip": found.tip,
+                 "item": found.item,
+                 "error": found.error,
+             })
+         })
+         .collect();
+     reply(json!({"decisions": decisions}), ID)
+@@ -1011,24 +1090,24 @@ fn open_decisions(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+ 
+ fn close_goal(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     const ID: &str = "work_item.close_goal";
+     let root = root(s, host, p, ID)?;
+     only(p, ID, &["goal", "review", "path"])?;
+     let actor = actor_for(host, ID)?;
+     let goal = str_(p, "goal").ok_or_else(|| bad(ID, "missing `goal`"))?;
+     let review = str_(p, "review").ok_or_else(|| bad(ID, "missing `review`"))?;
+     let closed = work_items::close_goal(&root, &actor, goal, review)
+         .map_err(|error| bad(ID, error.to_string()))?;
+-    let mut value =
+-        serde_json::to_value(&closed).map_err(|error| bad(ID, error.to_string()))?;
+-    value["reasons"] = json!(closed.report.reasons());
+-    reply(value, ID)
++    reply(
++        json!({"commit": closed.commit, "report": report_view(&closed.report)}),
++        ID,
++    )
+ }
+ 
+ fn deliver_goal(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     const ID: &str = "work_item.deliver_goal";
+     let root = root(s, host, p, ID)?;
+     only(p, ID, &["goal", "review", "expectedTarget", "path"])?;
+     let actor = actor_for(host, ID)?;
+     let required = |name: &str| {
+         str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
+     };
+diff --git a/desktop/crates/project/src/work_items/check.rs b/desktop/crates/project/src/work_items/check.rs
+index 561abc0..1175d32 100644
+--- a/desktop/crates/project/src/work_items/check.rs
++++ b/desktop/crates/project/src/work_items/check.rs
+@@ -278,40 +278,80 @@ fn pin_inputs_at(
+ /// both be present there. Neither caller measurements nor the current workspace are inputs.
+ pub fn measure_volume(
+     root: &Path,
+     actor: &super::actor::Actor,
+     candidate: &str,
+     item: &str,
+     requirement: &str,
+ ) -> Result<VolumeRun, CheckError> {
+     let git = open_local_evidence(root)?;
+     let candidate = exact_commit(&git, candidate)?;
++    require_complete_local_inputs(&git, &candidate, requirement)?;
+     let (check, limit) = recompute_volume(&git, &candidate, item, requirement)?;
+     let id = format::new_id();
+     let event_path = format::Item::event_path(item, &id);
+     let mut event = Event::new("check_measurement", "intcad.engine".into(), None);
+     event.extra.insert("candidate".into(), Value::String(candidate.clone()));
+     event.extra.insert("max_mm3".into(), Value::from(limit));
+     event.extra.insert("check".into(), serde_json::to_value(&check).map_err(|error| CheckError::Format(error.to_string()))?);
+     let bytes = format::event_bytes(&event).map_err(|error| CheckError::Format(error.to_string()))?;
+     let message = super::actor::attributed_message(
+         "Work Items: record local Engine volume evidence",
+         actor,
+     )
+     .map_err(|error| CheckError::Format(error.to_string()))?;
+     let recorded = action::commit_on_ref(
+         &git, &format!("refs/intcad/checks/{id}"), Some(&candidate), &[(event_path.clone(), Some(bytes))],
+         &message, true,
+     )?;
+     Ok(VolumeRun { check, evidence_commit: recorded.commit, event_path })
+ }
+ 
++/// A named requirement must be measured from the exact definition on its own local task branch.
++/// A legacy embedded requirement has no task branch and stays measurable, but the gate still
++/// reports it as MissingTaskBranch and never lets it authorize closure. A caller cannot measure
++/// a forged or stale copy and have the app record it as local evidence.
++fn require_complete_local_inputs(
++    git: &Git,
++    candidate: &str,
++    requirement: &str,
++) -> Result<(), CheckError> {
++    let reference = format!("refs/heads/task/{requirement}");
++    let Some(tip) = git.ref_target(&reference)? else {
++        return Ok(());
++    };
++    let path = format::Item::path(requirement);
++    let Some((tip_mode, tip_blob)) = git.tree_entry(&tip, &path)? else {
++        return Err(CheckError::Missing(format!(
++            "`{path}` is missing at the task branch tip; the local measurement inputs are incomplete"
++        )));
++    };
++    let Some((mode, blob)) = git.tree_entry(candidate, &path)? else {
++        return Err(CheckError::Missing(format!(
++            "`{path}` is missing from the candidate; the local measurement inputs are incomplete"
++        )));
++    };
++    if !matches!(mode.as_str(), "100644" | "100755")
++        || !matches!(tip_mode.as_str(), "100644" | "100755")
++    {
++        return Err(CheckError::Format(format!(
++            "`{path}` is not a regular file; the local measurement inputs are incomplete"
++        )));
++    }
++    if blob != tip_blob {
++        return Err(CheckError::Format(format!(
++            "the candidate carries an incomplete local measurement input; `{requirement}` is not the definition on `{reference}`"
++        )));
++    }
++    Ok(())
++}
++
+ pub(super) fn exact_commit(git: &Git, candidate: &str) -> Result<String, CheckError> {
+     let invalid = |message: &str| CheckError::Format(message.to_string());
+     if !matches!(candidate.len(), 40 | 64) || !candidate.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+         return Err(invalid("`candidate` must be an exact commit object ID"));
+     }
+     // hash-object without -w reports the repository's native hash size, including
+     // on Git versions predating rev-parse --show-object-format.
+     let format_probe = git.output_stdin(&["hash-object", "--stdin"], b"")?;
+     if !format_probe.status.success()
+         || String::from_utf8_lossy(&format_probe.stdout).trim_end().len() != candidate.len()
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index 397eda8..2c1a7d1 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -177,39 +177,40 @@ fn deliver_with_review(
+     root: &Path,
+     confirm: &Confirm,
+     actor: &Actor,
+     decision: &str,
+     shown: Option<&FrozenReview>,
+     source_tip: Option<&str>,
+ ) -> Result<Delivery, DeliveryError> {
+     let git = Git::open(root)?.exact_local_objects();
+     require_delivery_evidence(&git)?;
+     let lock = Lock::acquire(&git)?;
+-    deliver_with_review_held(&git, &lock, confirm, actor, decision, shown, source_tip)
++    deliver_with_review_held(&git, &lock, confirm, actor, decision, shown, source_tip, None)
+ }
+ 
+ fn require_delivery_evidence(git: &Git) -> Result<(), DeliveryError> {
+     git.require_complete_local_objects().map_err(|error| {
+         DeliveryError::Invalid(format!(
+             "delivery needs complete local Git evidence: {error}"
+         ))
+     })
+ }
+ 
+ fn deliver_with_review_held(
+     git: &Git,
+     _lock: &Lock,
+     confirm: &Confirm,
+     actor: &Actor,
+     decision: &str,
+     shown: Option<&FrozenReview>,
+     source_tip: Option<&str>,
++    task_refs: Option<&[(String, String)]>,
+ ) -> Result<Delivery, DeliveryError> {
+     format::safe_id(&confirm.item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+     if !matches!(decision, "approved" | "evidence") {
+         return Err(DeliveryError::Invalid(
+             "delivery requires an affirmative `approved` or `evidence` decision".into(),
+         ));
+     }
+     let unsafe_configuration = git.unsafe_configuration()?;
+     if !unsafe_configuration.is_empty() {
+         return Err(DeliveryError::Invalid(format!(
+@@ -301,29 +302,47 @@ fn deliver_with_review_held(
+     let reconstructed = git.tree_from(Some(&tree), &[(path.clone(), None)])?;
+     if reconstructed != confirm.candidate {
+         return Err(DeliveryError::Invalid(format!(
+             "the receipt changed the candidate tree: {reconstructed} != {}",
+             confirm.candidate
+         )));
+     }
+     let commit = git.commit_object(&tree, &frozen.parents, &message)?;
+     #[cfg(test)]
+     super::action::tests::interrupt_at("delivery-commit");
++    #[cfg(any(test, feature = "test-support"))]
++    before_delivery_publication();
+     // The publication outcome is sampled under the writer lock: a checked-out target is
+     // installed through the journal and reports its actual write set; an unchecked target is
+-    // one expected-old ref update transaction with the source and candidate checks.
++    // one expected-old ref update transaction with the source and candidate checks. A gated
++    // goal delivery also pins every task ref it evaluated, so a task that moved during the call
++    // cannot leave a partial delivery.
++    let candidate_ref = format!("refs/intcad/candidates/{}", confirm.review);
++    let mut expected: Vec<(&str, &str)> = vec![
++        (&frozen.source_ref, accepted_source),
++        (&candidate_ref, &frozen.commit),
++    ];
++    if let Some(task_refs) = task_refs {
++        if git.refs(&["refs/heads/task"])? != task_refs.to_vec() {
++            return Err(DeliveryError::Invalid(
++                "the Work Items evidence changed during delivery; review the goal again".into(),
++            ));
++        }
++        for (name, tip) in task_refs {
++            if !expected.iter().any(|(existing, _)| *existing == name.as_str()) {
++                expected.push((name.as_str(), tip.as_str()));
++            }
++        }
++    }
+     let publication = super::action::publish_target_outcome(
+         git, RefUpdate { name: target_ref.clone(), new: commit.clone(), old: target_tip },
+-        &[
+-            (&frozen.source_ref, accepted_source),
+-            (&format!("refs/intcad/candidates/{}", confirm.review), &frozen.commit),
+-        ],
++        &expected,
+     )?;
+     Ok(Delivery {
+         commit,
+         tree,
+         receipt: path,
+         candidate: confirm.candidate.clone(),
+         checked_out: publication.checked_out,
+         paths: publication.paths,
+     })
+ }
+@@ -428,21 +447,21 @@ pub fn deliver_goal(
+             },
+             if actor.is_agent() { "evidence" } else { "approved" },
+             source_tip,
+         )
+     };
+     if git.refs(&["refs/heads/task"])? != task_refs_before {
+         return Err(invalid(
+             "the Work Items evidence changed during review; review the goal again",
+         ));
+     }
+-    deliver_with_review_held(&git, &lock, &confirm, actor, decision, None, Some(&source_tip))
++    deliver_with_review_held(&git, &lock, &confirm, actor, decision, None, Some(&source_tip), Some(&task_refs_before))
+ }
+ 
+ /// A delivery or undo target checked out by another worktree is refused with the folder that
+ /// owns it. The current project window may deliver into its own checkout; the publication path
+ /// installs that index and work tree under the writer lock.
+ fn ensure_delivery_checkout(git: &Git, reference: &str) -> Result<(), DeliveryError> {
+     let branch = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+     for entry in git.worktrees()? {
+         if entry.branch.as_deref() == Some(reference)
+             && !super::contribution::same_path(&entry.path, git.root())
+@@ -1095,20 +1114,40 @@ fn conflict_paths(worktree: &Path) -> Result<Vec<String>, DeliveryError> {
+             status: output.status.code(),
+             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+         }));
+     }
+     Ok(String::from_utf8_lossy(&output.stdout)
+         .split_terminator('\0')
+         .map(str::to_string)
+         .collect())
+ }
+ 
++#[cfg(any(test, feature = "test-support"))]
++thread_local! {
++    static BEFORE_DELIVERY_PUBLICATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
++        const { std::cell::RefCell::new(None) };
++}
++
++/// Run once, immediately before a delivery's publication transaction. Test-only.
++#[cfg(any(test, feature = "test-support"))]
++pub fn set_test_before_delivery_publication(hook: Box<dyn FnOnce()>) {
++    BEFORE_DELIVERY_PUBLICATION.with(|slot| *slot.borrow_mut() = Some(hook));
++}
++
++#[cfg(any(test, feature = "test-support"))]
++fn before_delivery_publication() {
++    let hook = BEFORE_DELIVERY_PUBLICATION.with(|slot| slot.borrow_mut().take());
++    if let Some(hook) = hook {
++        hook();
++    }
++}
++
+ #[cfg(test)]
+ mod panel_history_tests {
+     use super::*;
+ 
+     #[test]
+     fn panel_history_checks_the_same_direct_pin_again_after_scanning() {
+         let root = crate::work_items::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         let target = "refs/heads/release";
+         let tip = git.resolve("HEAD").unwrap();
+diff --git a/desktop/crates/project/src/work_items/format.rs b/desktop/crates/project/src/work_items/format.rs
+index 705e717..b629b04 100644
+--- a/desktop/crates/project/src/work_items/format.rs
++++ b/desktop/crates/project/src/work_items/format.rs
+@@ -1,30 +1,35 @@
+ //! Version 1 of the Work Items project format.
+ //!
+ //! One definition per item lives at `.intcad/work-items/<id>/item.json`; one file per independent
+ //! event lives at `.intcad/work-items/<id>/events/<event-id>.json`. Both are UTF-8 JSON. Unknown
+ //! members are preserved so a newer writer's additions survive a round trip by an older one.
+ 
+ use std::fmt;
+ 
++use serde::de::{IgnoredAny, MapAccess, Visitor};
+ use serde::{Deserialize, Deserializer, Serialize};
+ use serde_json::{Map, Value};
+ 
+ /// The format this module writes and the newest one it can edit.
+ pub const SCHEMA_VERSION: u32 = 1;
+ /// The definition file's name inside an item directory.
+ pub const ITEM_FILE: &str = "item.json";
+ /// The event directory's name inside an item directory.
+ pub const EVENTS_DIR: &str = "events";
+ /// The directory, relative to the project root, that holds every item.
+ pub const ROOT: &str = "work-items";
+ 
++/// The core members every item definition writes, which must appear once and which a draft's
++/// extension map must not set.
++pub const ITEM_MEMBERS: [&str; 7] = ["v", "id", "kind", "title", "key", "description", "links"];
++
+ /// The item kinds of version 1. A kind outside this set is preserved but not interpreted.
+ pub const KINDS: [&str; 4] = ["goal", "ticket", "requirement", "decision"];
+ 
+ /// One Work Item definition.
+ #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+ pub struct Item {
+     /// Format version. Version 1 is editable; a newer version is read-only.
+     pub v: u32,
+     /// Lowercase UUID, or a safe legacy identifier kept canonical during import.
+     pub id: String,
+@@ -90,35 +95,41 @@ pub struct Event {
+ 
+ /// Why a definition could not be interpreted.
+ #[derive(Debug)]
+ pub enum FormatError {
+     /// The JSON is malformed.
+     Json(serde_json::Error),
+     /// The file is not an item definition.
+     Missing(&'static str, String),
+     /// A newer version is read-only in this build.
+     NewerVersion { found: u32, supported: u32 },
++    /// A core member appears more than once, so the decoded value cannot prove which was meant.
++    Duplicate { member: &'static str, id: String },
+     /// An identity is not a single safe path component.
+     UnsafeId(String),
+ }
+ 
+ impl fmt::Display for FormatError {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         match self {
+             Self::Json(error) => write!(f, "{error}"),
+             Self::Missing(member, id) => write!(f, "`{id}` has no `{member}` member"),
+             Self::NewerVersion { found, supported } => {
+                 write!(
+                     f,
+                     "format version {found} is newer than the supported version {supported}; open it read-only"
+                 )
+             }
++            Self::Duplicate { member, id } => write!(
++                f,
++                "`{id}` repeats the `{member}` member; a definition must name it once"
++            ),
+             Self::UnsafeId(id) => write!(f, "`{id}` is not a safe single path component"),
+         }
+     }
+ }
+ 
+ impl std::error::Error for FormatError {}
+ 
+ impl From<serde_json::Error> for FormatError {
+     fn from(error: serde_json::Error) -> Self {
+         Self::Json(error)
+@@ -201,24 +212,76 @@ impl Event {
+ 
+ /// Parse an item definition. Unknown members survive in `extra`.
+ pub fn parse_item(bytes: &[u8]) -> Result<Item, FormatError> {
+     let item: Item = serde_json::from_slice(bytes)?;
+     if item.v > SCHEMA_VERSION {
+         return Err(FormatError::NewerVersion {
+             found: item.v,
+             supported: SCHEMA_VERSION,
+         });
+     }
++    if let Some(member) = duplicate_member(bytes, &ITEM_MEMBERS)? {
++        return Err(FormatError::Duplicate {
++            member,
++            id: item.id,
++        });
++    }
+     item.validate()?;
+     Ok(item)
+ }
+ 
++/// Refuse a core member that appears more than once in the raw object. `serde_json` keeps the
++/// last duplicate silently, so the decoded value alone cannot prove which one was written.
++fn duplicate_member(
++    bytes: &[u8],
++    members: &'static [&'static str],
++) -> Result<Option<&'static str>, FormatError> {
++    struct Scan {
++        members: &'static [&'static str],
++    }
++
++    impl<'de> Visitor<'de> for Scan {
++        type Value = Option<&'static str>;
++
++        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
++            formatter.write_str("a Work Item definition object")
++        }
++
++        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
++        where
++            A: MapAccess<'de>,
++        {
++            let mut seen: Vec<&'static str> = Vec::new();
++            let mut duplicate = None;
++            while let Some(key) = map.next_key::<String>()? {
++                if let Some(member) = self
++                    .members
++                    .iter()
++                    .copied()
++                    .find(|member| *member == key.as_str())
++                {
++                    if seen.contains(&member) && duplicate.is_none() {
++                        duplicate = Some(member);
++                    }
++                    seen.push(member);
++                }
++                map.next_value::<IgnoredAny>()?;
++            }
++            Ok(duplicate)
++        }
++    }
++
++    serde_json::Deserializer::from_slice(bytes)
++        .deserialize_map(Scan { members })
++        .map_err(FormatError::Json)
++}
++
+ /// Parse one event file. The directory, not the file, identifies its item.
+ pub fn parse_event(bytes: &[u8]) -> Result<Event, FormatError> {
+     let event: Event = serde_json::from_slice(bytes)?;
+     if event.v > SCHEMA_VERSION {
+         return Err(FormatError::NewerVersion {
+             found: event.v,
+             supported: SCHEMA_VERSION,
+         });
+     }
+     if event.kind.trim().is_empty() {
+diff --git a/desktop/crates/project/src/work_items/gate.rs b/desktop/crates/project/src/work_items/gate.rs
+index 4b4c748..8e12930 100644
+--- a/desktop/crates/project/src/work_items/gate.rs
++++ b/desktop/crates/project/src/work_items/gate.rs
+@@ -54,22 +54,27 @@ pub struct GateReport {
+     /// Every requirement of the goal, in the goal's link order.
+     pub requirements: Vec<(String, RequirementVerdict, Option<Check>)>,
+     /// Child tickets whose task tip is not an ancestor of the candidate.
+     pub unintegrated_tickets: Vec<String>,
+     /// Unresolved decisions that name the goal, its tickets or its requirements.
+     pub open_decisions: Vec<String>,
+     /// Local task refs whose item definition is missing or is not a regular file.
+     pub unreadable_items: Vec<String>,
+     /// Requirements the candidate carries that a person confirmed.
+     pub confirmed_requirements: usize,
++    /// Whether the evidence still applies to the current goal branch and, for a frozen review,
++    /// its recorded delivery target. A closure that added only its own events keeps this true;
++    /// any other source or target advance makes it false.
++    #[serde(default)]
++    pub current: bool,
+     /// Every non-pending requirement passes or is waived, all tickets are integrated, no
+-    /// decision is open and no item definition is unreadable.
++    /// decision is open, no item definition is unreadable, and the evidence is still current.
+     pub satisfied: bool,
+ }
+ 
+ /// One local task ref and the definition read from its tip in the single enumeration.
+ struct LocalTask {
+     id: String,
+     tip: String,
+     /// The tip blob, or `None` when the item file is missing or not a regular file.
+     blob: Option<String>,
+     /// The tip bytes, when the item file is a readable regular file.
+@@ -103,21 +108,45 @@ pub(crate) fn evaluate_review(
+     git: &Git,
+     goal: &str,
+     review: &str,
+ ) -> Result<GateReport, CheckError> {
+     format::safe_id(goal).map_err(|error| CheckError::Format(error.to_string()))?;
+     let frozen = super::deliver::read_frozen_review(git, goal, review)
+         .map_err(|error| CheckError::Format(error.to_string()))?;
+     if frozen.source_ref != store::WorkItems::task_ref_for(goal) {
+         return Err(CheckError::Format("the review is not for this goal".into()));
+     }
+-    evaluate_at(git, goal, &frozen.commit, Some(&frozen.source))
++    let mut report = evaluate_at(git, goal, &frozen.commit, Some(&frozen.source))?;
++    // A frozen review stays a valid record of its candidate tree; `current` answers whether its
++    // pins still describe the branches a person is about to act on. The one authorized advance
++    // is the goal's own event-only closure commit. Any other goal move or a moved target makes
++    // the review stale and no longer satisfied for closure or delivery.
++    let source_current = match git.ref_target(&frozen.source_ref)? {
++        Some(tip) => {
++            tip == frozen.source
++                || super::panel_goal::closure_advance(
++                    git,
++                    goal,
++                    &frozen.source,
++                    &tip,
++                    &frozen.tree,
++                )?
++        }
++        None => false,
++    };
++    let target_current =
++        git.ref_target(&frozen.target_ref)?.as_deref() == Some(frozen.target.as_str());
++    report.current = source_current && target_current;
++    if !report.current {
++        report.satisfied = false;
++    }
++    Ok(report)
+ }
+ 
+ /// Evaluate one goal at one exact candidate commit whose reviewed source may have advanced by
+ /// event-only commits (a goal closure) since the candidate was frozen.
+ ///
+ /// The candidate must descend from `reviewed_source` rather than the current goal tip, but
+ /// `reviewed_source` itself must still be on the goal branch. The public [`evaluate`] keeps
+ /// requiring the current tip.
+ pub(super) fn evaluate_at(
+     git: &Git,
+@@ -230,36 +259,46 @@ pub(super) fn evaluate_at(
+         && unreadable_items.is_empty();
+ 
+     Ok(GateReport {
+         candidate,
+         candidate_tree,
+         requirements,
+         unintegrated_tickets,
+         open_decisions,
+         unreadable_items,
+         confirmed_requirements,
++        current: true,
+         satisfied,
+     })
+ }
+ 
+ impl GateReport {
+     /// What the policy needs to allow or refuse closure and delivery.
+     pub fn summary(&self) -> GateSummary {
+         GateSummary {
+             satisfied: self.satisfied,
+             confirmed_requirements: self.confirmed_requirements,
+         }
+     }
+ 
+-    /// One lowercase fragment for each blocking fact, plus the informational fragment an agent
+-    /// needs when the goal carries no confirmed requirement.
+-    pub fn reasons(&self) -> Vec<String> {
++    /// Informational facts a caller should show but that do not block a person.
++    pub fn notes(&self) -> Vec<String> {
++        let mut notes = Vec::new();
++        if self.confirmed_requirements == 0 {
++            notes.push("the goal has no confirmed requirement".into());
++        }
++        notes
++    }
++
++    /// One lowercase fragment for each fact that blocks closure or delivery. Informational
++    /// notes are kept separate so a completed no-requirement record is not called blocked.
++    pub fn blocking_reasons(&self) -> Vec<String> {
+         let mut reasons = Vec::new();
+         for (id, verdict, _) in &self.requirements {
+             match verdict {
+                 RequirementVerdict::Miss => {
+                     reasons.push(format!("requirement {id} misses its limit"));
+                 }
+                 RequirementVerdict::Uncovered(text) => {
+                     reasons.push(format!("requirement {id} is not covered: {text}"));
+                 }
+                 RequirementVerdict::NotInCandidate => {
+@@ -280,23 +319,28 @@ impl GateReport {
+             reasons.push(format!("ticket {id} is not integrated"));
+         }
+         for id in &self.open_decisions {
+             reasons.push(format!("decision {id} is open"));
+         }
+         for id in &self.unreadable_items {
+             reasons.push(format!(
+                 "work item {id} cannot be read; repair or remove the branch task/{id}"
+             ));
+         }
+-        if self.confirmed_requirements == 0 {
+-            reasons.push("the goal has no confirmed requirement".into());
+-        }
++        reasons
++    }
++
++    /// Blockers followed by notes. Kept for callers that have one refusal line; new command
++    /// reports expose `blocking_reasons()` and `notes()` separately.
++    pub fn reasons(&self) -> Vec<String> {
++        let mut reasons = self.blocking_reasons();
++        reasons.extend(self.notes());
+         reasons
+     }
+ }
+ 
+ fn read_goal(git: &Git, revision: &str, goal: &str) -> Result<(Item, Vec<u8>), CheckError> {
+     let (item, bytes) = check::read_definition_at(git, revision, goal)?;
+     if item.kind != "goal" {
+         return Err(CheckError::Format(format!(
+             "`{goal}` is not a goal at `{revision}`"
+         )));
+@@ -514,31 +558,31 @@ fn candidate_waivers(
+             }
+             waivers
+                 .entry(requirement.clone())
+                 .or_insert_with(|| task.id.clone());
+         }
+     }
+     Ok(waivers)
+ }
+ 
+ /// One path-changing commit and the exact mode/blob after the change.
+-struct PathVersion {
+-    commit: String,
+-    mode: String,
+-    blob: String,
++pub(super) struct PathVersion {
++    pub(super) commit: String,
++    pub(super) mode: String,
++    pub(super) blob: String,
+ }
+ 
+ /// The commits that changed the definition path, from the plain path-limited log (never
+ /// `--first-parent`). `--raw -m` gives each commit's resulting blob without a per-commit
+ /// `ls-tree`, and shows a merge against every parent. At most `limit + 1` commits are returned so
+ /// the caller can distinguish "at most limit" from "more history exists".
+-fn path_versions(
++pub(super) fn path_versions(
+     git: &Git,
+     tip: &str,
+     path: &str,
+     limit: usize,
+ ) -> Result<Vec<PathVersion>, CheckError> {
+     let count = format!("--max-count={}", limit.saturating_add(1));
+     let log = git.text(&[
+         "log",
+         "--no-show-signature",
+         "--no-abbrev",
+diff --git a/desktop/crates/project/src/work_items/integrate.rs b/desktop/crates/project/src/work_items/integrate.rs
+index 4b61996..7dfcf20 100644
+--- a/desktop/crates/project/src/work_items/integrate.rs
++++ b/desktop/crates/project/src/work_items/integrate.rs
+@@ -869,20 +869,70 @@ fn work_record_entries(
+             ));
+         };
+         if kind != "blob" || !path.starts_with(".intcad/work-items/") {
+             continue;
+         }
+         entries.insert(path.into(), (mode.into(), object.into()));
+     }
+     Ok(entries)
+ }
+ 
++/// Every entry under `.intcad` in one tree, with its exact mode, object kind and object. A
++/// non-regular entry is kept so provenance can refuse it instead of silently skipping it.
++fn protected_entries(
++    git: &Git,
++    tree: &str,
++) -> Result<BTreeMap<String, (String, String, String)>, IntegrationError> {
++    let output = git.output(&[
++        "ls-tree",
++        "-r",
++        "-z",
++        "--full-tree",
++        tree,
++        "--",
++        ".intcad",
++    ])?;
++    if !output.status.success() || !output.stderr.is_empty() {
++        return Err(IntegrationError::Invalid(
++            "could not inspect the protected project tree".into(),
++        ));
++    }
++    let mut entries = BTreeMap::new();
++    for entry in output.stdout.split(|byte| *byte == 0) {
++        if entry.is_empty() {
++            continue;
++        }
++        let text = std::str::from_utf8(entry).map_err(|_| {
++            IntegrationError::Invalid("a protected project tree path is not UTF-8".into())
++        })?;
++        let (metadata, path) = text
++            .split_once('\t')
++            .ok_or_else(|| IntegrationError::Invalid("invalid protected tree entry".into()))?;
++        let mut fields = metadata.split(' ');
++        let (Some(mode), Some(kind), Some(object), None) =
++            (fields.next(), fields.next(), fields.next(), fields.next())
++        else {
++            return Err(IntegrationError::Invalid(
++                "invalid protected tree metadata".into(),
++            ));
++        };
++        if path != ".intcad" && !path.starts_with(".intcad/") {
++            continue;
++        }
++        entries.insert(
++            path.into(),
++            (mode.into(), kind.into(), object.into()),
++        );
++    }
++    Ok(entries)
++}
++
+ fn item_definition(
+     git: &Git,
+     tip: &str,
+     id: &str,
+ ) -> Result<(format::Item, Vec<u8>), IntegrationError> {
+     let path = format::Item::path(id);
+     let bytes = git.blob(tip, &path)?.ok_or_else(|| {
+         IntegrationError::Invalid(format!("`{id}` has no definition at {tip}"))
+     })?;
+     let item = format::parse_item(&bytes)
+@@ -896,50 +946,56 @@ fn item_definition(
+ }
+ 
+ /// An agent's integration may only bring Work Items record bytes that are exactly the current
+ /// definition on the record's own task branch. Existing records stay in place; an agent cannot
+ /// forge or rewrite one through a conflict choice or a contribution commit.
+ fn require_agent_work_record_provenance(
+     git: &Git,
+     candidate_tree: &str,
+     target_tree: &str,
+ ) -> Result<(), IntegrationError> {
+-    let candidate = work_record_entries(git, candidate_tree)?;
+-    let target = work_record_entries(git, target_tree)?;
++    let candidate = protected_entries(git, candidate_tree)?;
++    let target = protected_entries(git, target_tree)?;
+     let mut owning: BTreeMap<String, BTreeMap<String, (String, String)>> = BTreeMap::new();
+     let paths: std::collections::BTreeSet<&String> =
+         candidate.keys().chain(target.keys()).collect();
+     for path in paths {
+         let candidate_entry = candidate.get(path);
+         if candidate_entry == target.get(path) {
+             continue;
+         }
+-        let Some(entry) = candidate_entry else {
++        let Some((mode, kind, object)) = candidate_entry else {
+             return Err(IntegrationError::Invalid(format!(
+-                "automatic integration cannot delete Work Items record `{path}`"
++                "automatic integration cannot delete protected project metadata or Work Items record `{path}`"
+             )));
+         };
++        if kind != "blob" || !matches!(mode.as_str(), "100644" | "100755") {
++            return Err(IntegrationError::Invalid(format!(
++                "automatic integration cannot land non-regular protected entry `{path}`"
++            )));
++        }
+         let Some(id) = work_record_id(path) else {
+             return Err(IntegrationError::Invalid(format!(
+-                "automatic integration cannot introduce Work Items record `{path}`"
++                "automatic integration cannot change protected project metadata `{path}`"
+             )));
+         };
++        let entry = (mode.clone(), object.clone());
+         if !owning.contains_key(id) {
+             let reference = format!("refs/heads/task/{id}");
+             let Some(tip) = git.ref_target(&reference)? else {
+                 return Err(IntegrationError::Invalid(format!(
+                     "automatic integration cannot introduce `{path}`; `{reference}` does not exist"
+                 )));
+             };
+             owning.insert(id.into(), work_record_entries(git, &tip)?);
+         }
+-        if owning[id].get(path) != Some(entry) {
++        if owning[id].get(path) != Some(&entry) {
+             return Err(IntegrationError::Invalid(format!(
+                 "automatic integration cannot change `{path}`; only the exact definition on `refs/heads/task/{id}` may land"
+             )));
+         }
+     }
+     Ok(())
+ }
+ 
+ /// The task topology an agent may integrate. A contribution goes only to the task it was copied
+ /// from; a child ticket's task goes only to its parent goal; and a goal's task goes only to the
+diff --git a/desktop/crates/project/src/work_items/kinds.rs b/desktop/crates/project/src/work_items/kinds.rs
+index 955742e..dea3239 100644
+--- a/desktop/crates/project/src/work_items/kinds.rs
++++ b/desktop/crates/project/src/work_items/kinds.rs
+@@ -646,20 +646,92 @@ mod tests {
+                 "candidate": candidate,
+                 "note": "uses less material"
+             })
+         );
+         assert_eq!(
+             parsed.extra["choice"]["waiver"],
+             json!({"candidate_tree": tree, "requirements": ["r1", "r2"]})
+         );
+     }
+ 
++    #[test]
++    fn a_review_backed_alternative_round_trips_in_v1_and_an_old_reader_refuses_it() {
++        #[derive(serde::Deserialize)]
++        #[serde(deny_unknown_fields)]
++        #[allow(dead_code)]
++        struct OldAlternative {
++            id: String,
++            title: String,
++            #[serde(default)]
++            candidate: Option<String>,
++            note: String,
++        }
++
++        let candidate = CANDIDATE.repeat(40);
++        let spec = DecisionSpec {
++            alternatives: vec![Alternative {
++                id: "a1".into(),
++                title: "Reviewed candidate".into(),
++                candidate: Some(candidate.clone()),
++                review: Some("review-1".into()),
++                note: "the app froze this candidate".into(),
++            }],
++            choice: None,
++        };
++        let mut item = Item::new(ID.into(), "decision", "Which bracket".into());
++        set_decision(&mut item, &spec);
++        let bytes = format::item_bytes(&item).unwrap();
++        assert_eq!(decision(&bytes).unwrap(), spec);
++        let parsed = format::parse_item(&bytes).unwrap();
++        assert_eq!(parsed.v, 1, "review stays in version 1");
++        assert_eq!(
++            parsed.extra["alternatives"][0]["review"],
++            json!("review-1")
++        );
++        let old = serde_json::from_value::<OldAlternative>(
++            parsed.extra["alternatives"][0].clone(),
++        );
++        assert!(
++            old.is_err(),
++            "an older alternative reader must refuse the unknown `review` member"
++        );
++    }
++
++    #[test]
++    fn an_unsafe_review_id_is_malformed() {
++        let bytes = definition(
++            "decision",
++            json!({"alternatives": [{
++                "id": "a1",
++                "title": "Unsafe review",
++                "candidate": CANDIDATE.repeat(40),
++                "review": "../not-a-review",
++                "note": ""
++            }]}),
++        );
++        assert_eq!(malformed(decision(&bytes).unwrap_err()).0, "alternatives");
++    }
++
++    #[test]
++    fn a_newer_version_with_a_review_is_refused_not_misread() {
++        let bytes = format!(
++            r#"{{"v": 2, "id": "{ID}", "kind": "decision", "title": "Future",
++                "alternatives": [{{"id": "a1", "title": "Future", "candidate": "{}",
++                    "review": "review-1", "note": ""}}]}}"#,
++            CANDIDATE.repeat(40)
++        );
++        assert!(matches!(
++            format::parse_item(bytes.as_bytes()),
++            Err(format::FormatError::NewerVersion { .. })
++        ));
++    }
++
+     #[test]
+     fn a_goal_target_under_task_is_malformed() {
+         for target in ["refs/heads/task/aa9994ea", "refs/heads/work/aa9994ea"] {
+             let bytes = definition("goal", json!({"delivery_target": target}));
+             assert_eq!(
+                 malformed(goal(&bytes).unwrap_err()).0,
+                 "delivery_target",
+                 "{target} must be refused"
+             );
+         }
+diff --git a/desktop/crates/project/src/work_items/mod.rs b/desktop/crates/project/src/work_items/mod.rs
+index 1bc9e93..68a5a76 100644
+--- a/desktop/crates/project/src/work_items/mod.rs
++++ b/desktop/crates/project/src/work_items/mod.rs
+@@ -34,20 +34,22 @@ pub mod transport;
+ 
+ #[cfg(test)]
+ pub(crate) mod test_support;
+ 
+ /// Save adoption: snapshot a design just written by the Engine, then record its bytes as one
+ /// local commit without installing or rewriting the work-tree file. `unrecorded_changes` and
+ /// `record_current` expose the "saved changes not recorded" recovery route to the desktop.
+ #[cfg(feature = "test-support")]
+ pub use action::{set_test_publication_failure, set_test_replace_failure};
+ #[cfg(feature = "test-support")]
++pub use deliver::set_test_before_delivery_publication;
++#[cfg(feature = "test-support")]
+ pub use store::test_hooks::set_before_checked_commit as set_test_before_edit_commit;
+ #[cfg(feature = "test-support")]
+ pub use store::test_hooks::set_before_edit_load as set_test_before_edit_load;
+ #[cfg(feature = "test-support")]
+ pub use store::test_hooks::set_before_closure_commit as set_test_before_closure_commit;
+ pub use action::{
+     ActionError, ActionResult, RecordOutcome, Recovery, RecoveryArchive, RecoveryArchiveFile,
+     RestoreConflict, RestoreOutcome, SavedSnapshot, Writer, keep_recovery_archive, record_current,
+     record_saved, recover, recovery_archives, restore_recovery_archive, snapshot_saved,
+     unfinished_action, unrecorded_changes,
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index 23499ad..adfcac1 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -870,22 +870,25 @@ fn gate_event(report: &GateReport) -> Value {
+             };
+             let mut object = json!({"id": id, "verdict": name});
+             if let Some(decision) = decision {
+                 object["decision"] = json!(decision);
+             }
+             object
+         })
+         .collect();
+     json!({
+         "satisfied": report.satisfied,
++        "current": report.current,
+         "requirements": requirements,
+-        "reasons": report.reasons(),
++        "blockers": report.blocking_reasons(),
++        "notes": report.notes(),
++        "reasons": report.blocking_reasons(),
+         "unintegrated_tickets": &report.unintegrated_tickets,
+         "open_decisions": &report.open_decisions,
+         "unreadable_items": &report.unreadable_items,
+     })
+ }
+ 
+ /// Whether the goal's event tree at `tip` holds a closure for this exact candidate tree.
+ pub(super) fn has_goal_closure(
+     git: &Git,
+     item: &str,
+@@ -1154,20 +1157,22 @@ pub enum ClosureEvidenceStatus {
+ pub struct ClosureEvidence {
+     pub commit: String,
+     pub closure_path: String,
+     pub candidate: String,
+     pub candidate_tree: String,
+     pub review: String,
+     pub actor: String,
+     pub actor_provenance: String,
+     pub verdicts: Vec<ClosureVerdict>,
+     pub blockers: Vec<String>,
++    /// Informational facts, such as a goal without a confirmed requirement.
++    pub notes: Vec<String>,
+     pub measurements: Vec<Check>,
+     pub status: ClosureEvidenceStatus,
+ }
+ 
+ /// Read the gated closure records in an exact local goal history.
+ ///
+ /// This reader preserves the legacy [`read_goal_history`] surface: events written by the old
+ /// panel closure (an object `review`) are skipped here. New records are verified against their
+ /// exact candidate commit and tree, the app-issued frozen review, the recorded gate verdicts and
+ /// the measurement events the same commit added. A stale review is reported as `Stale`; a record
+@@ -1209,20 +1214,21 @@ fn read_gated_closure(
+     let mut record = ClosureEvidence {
+         commit: commit.into(),
+         closure_path: path.into(),
+         candidate: field("candidate").unwrap_or_default().into(),
+         candidate_tree: field("candidate_tree").unwrap_or_default().into(),
+         review: field("review").unwrap_or_default().into(),
+         actor: event.actor.clone(),
+         actor_provenance: field("actor_provenance").unwrap_or_default().into(),
+         verdicts: Vec::new(),
+         blockers: Vec::new(),
++        notes: Vec::new(),
+         measurements: Vec::new(),
+         status: ClosureEvidenceStatus::Verified,
+     };
+     macro_rules! malformed {
+         ($reason:expr) => {{
+             record.status = ClosureEvidenceStatus::Malformed($reason.into());
+             return Ok(Some(record));
+         }};
+     }
+     macro_rules! stale {
+@@ -1312,29 +1318,41 @@ fn read_gated_closure(
+         let decision = requirement
+             .get("decision")
+             .and_then(Value::as_str)
+             .map(str::to_string);
+         record.verdicts.push(ClosureVerdict {
+             requirement: requirement_id.into(),
+             verdict: verdict.into(),
+             decision,
+         });
+     }
+-    let Some(reasons) = gate.get("reasons").and_then(Value::as_array) else {
++    let blockers = gate
++        .get("blockers")
++        .or_else(|| gate.get("reasons"))
++        .and_then(Value::as_array);
++    let Some(blockers) = blockers else {
+         malformed!("the closure gate has no blocker list");
+     };
+-    for reason in reasons {
++    for reason in blockers {
+         let Some(reason) = reason.as_str() else {
+             malformed!("a closure blocker is not text");
+         };
+         record.blockers.push(reason.into());
+     }
++    if let Some(notes) = gate.get("notes").and_then(Value::as_array) {
++        for note in notes {
++            let Some(note) = note.as_str() else {
++                malformed!("a closure note is not text");
++            };
++            record.notes.push(note.into());
++        }
++    }
+     for added_path in &added {
+         if added_path == path {
+             continue;
+         }
+         if format::event_id(added_path, item).is_none() {
+             malformed!("the closure commit adds an unknown path");
+         }
+         let Some((mode, object)) = git.tree_entry(commit, added_path)? else {
+             malformed!("the closure commit's added record is missing");
+         };
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index 888f8f3..0cb4905 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -9,25 +9,24 @@ use serde_json::{Map, Value};
+ use sha2::{Digest, Sha256};
+ 
+ use super::action::{self, ActionError};
+ use super::actor::{Actor, actor_of_commit};
+ use super::format::{self, Event, FormatError, Item, KINDS, Link};
+ use super::git::{Git, GitError};
+ use super::kinds;
+ use super::lock;
+ use super::policy::{self, Change, KIND_CHANGE, Refusal};
+ 
+-/// The core members an item definition writes, which a draft's extension map must not set.
+-const ITEM_MEMBERS: [&str; 7] = ["v", "id", "kind", "title", "key", "description", "links"];
+-
+ /// The most alternatives one decision may offer.
+ const MAX_DECISION_ALTERNATIVES: usize = 16;
++/// The bounded decision history checked before attributing an alternative a person may waive.
++const MAX_DECISION_PROPOSAL_HISTORY: usize = 128;
+ /// The longest accepted reason in a decision choice, in bytes.
+ const MAX_CHOICE_REASON_BYTES: usize = 2000;
+ /// The most local task and contribution refs checked for one alternative's candidate.
+ const MAX_CANDIDATE_REFS: usize = 1024;
+ 
+ /// Linked local goal ids with the tips they were read at, and goals skipped with a reason.
+ type LinkedGoals = (Vec<(String, String)>, Vec<(String, String)>);
+ 
+ /// Why the store refused an operation.
+ #[derive(Debug)]
+@@ -611,21 +610,21 @@ impl WorkItems {
+ 
+     /// The one creation path, with an optional exact commit subject. [`Self::create_as`] uses the
+     /// generic `Work Items: create ...` subject; an operation whose subject the format fixes uses
+     /// its own. The base is always chosen here, never by the caller.
+     fn create_as_subject(
+         &self,
+         actor: &Actor,
+         draft: CreateDraft,
+         subject: Option<&str>,
+     ) -> Result<Created, StoreError> {
+-        if let Some(member) = ITEM_MEMBERS
++        if let Some(member) = format::ITEM_MEMBERS
+             .iter()
+             .find(|member| draft.extra.contains_key(**member))
+         {
+             return Err(StoreError::NotAProject(format!(
+                 "extra cannot set {member}"
+             )));
+         }
+         let (prepared, mut bytes, ref_name) = self.prepare_create(draft)?;
+         // These bytes are authoritative: parse them before any typed kind reader, so a caller
+         // that disagrees with them cannot get a different kind past the policy.
+@@ -1076,32 +1075,40 @@ impl WorkItems {
+         let wanted: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+         if wanted.is_empty() {
+             return Ok(Vec::new());
+         }
+         let mut open = Vec::new();
+         for discovery in self.discover()? {
+             for found in &discovery.found {
+                 if found.source != Source::Local {
+                     continue;
+                 }
++                let path = Item::path(&discovery.id);
+                 let Some(item) = &found.item else {
++                    // The gate keeps an unreadable or mismatched definition that mentions the
++                    // work item as an open decision. Do the same here rather than hiding it.
++                    let Some(bytes) = self.git.blob(&found.tip, &path)? else {
++                        continue;
++                    };
++                    if wanted.iter().any(|id| mentions(&bytes, id)) {
++                        open.push(found.clone());
++                    }
+                     continue;
+                 };
+                 if item.kind != "decision"
+                     || !item
+                         .links
+                         .iter()
+                         .any(|link| link.rel == "resolves" && wanted.contains(link.id.as_str()))
+                 {
+                     continue;
+                 }
+-                let path = Item::path(&discovery.id);
+                 let Some(bytes) = self.git.blob(&found.tip, &path)? else {
+                     continue;
+                 };
+                 match kinds::decision(&bytes) {
+                     Ok(spec) if spec.choice.is_none() => open.push(found.clone()),
+                     Ok(_) => {}
+                     Err(error) => {
+                         let mut blocked = found.clone();
+                         blocked.error = Some(error.to_string());
+                         open.push(blocked);
+@@ -1493,20 +1500,27 @@ impl WorkItems {
+                 .links
+                 .iter()
+                 .any(|link| link.rel == "resolves" && link.id == review_item)
+             {
+                 return Err(StoreError::Refused(
+                     "a frozen review alternative must belong to one of the decision's work items"
+                         .into(),
+                 ));
+             }
+         }
++        if waive.is_some()
++            && self.alternative_needs_review_for_waiver(&tip, &path, chosen)?
++        {
++            return Err(StoreError::Refused(
++                "a waiver needs the app-reviewed alternative when an agent supplied or changed the chosen alternative".into(),
++            ));
++        }
+         if let Some(waiver) = &waive {
+             let tree = if let Some(review_id) = &chosen.review {
+                 super::deliver::read_review_record(&self.git, review_id)
+                     .map_err(|error| StoreError::Refused(error.to_string()))?
+                     .tree
+             } else {
+                 let Some(candidate) = &chosen.candidate else {
+                     return Err(StoreError::Refused(
+                         "a waiver needs an alternative with a candidate".into(),
+                     ));
+@@ -1570,20 +1584,88 @@ impl WorkItems {
+                 "this Work Item is not a decision".into(),
+             ));
+         }
+         kinds::decision(&after_bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
+         let message = format!("Work Items: choose in decision\n\n{}", actor.trailers());
+         #[cfg(test)]
+         test_hooks::before_checked_commit();
+         self.commit_on_reviewed_tip(&ref_name, &tip, &[(path, Some(after_bytes))], &message)
+     }
+ 
++    /// Whether a waiver on this chosen alternative needs the app's reviewed alternative.
++    ///
++    /// Attribute the chosen alternative's exact value across a bounded path history. A value
++    /// introduced or last changed by an agent requires a review; so do missing history, an
++    /// unreadable blob or definition, a removal, more history than the bound, and an
++    /// unattributed commit. An unrelated title/description edit leaves the alternative value
++    /// unchanged, so it does not relabel a human proposal.
++    fn alternative_needs_review_for_waiver(
++        &self,
++        tip: &str,
++        path: &str,
++        chosen: &kinds::Alternative,
++    ) -> Result<bool, StoreError> {
++        if chosen.review.is_some() {
++            return Ok(false);
++        }
++        let versions =
++            match super::gate::path_versions(&self.git, tip, path, MAX_DECISION_PROPOSAL_HISTORY)
++            {
++                Ok(versions) => versions,
++                Err(_) => return Ok(true),
++            };
++        if versions.is_empty() || versions.len() > MAX_DECISION_PROPOSAL_HISTORY {
++            return Ok(true);
++        }
++        let mut previous: Option<kinds::Alternative> = None;
++        let mut needs_review = true;
++        for version in versions.iter().rev() {
++            if !matches!(version.mode.as_str(), "100644" | "100755")
++                || version.blob.bytes().all(|byte| byte == b'0')
++            {
++                return Ok(true);
++            }
++            let Ok(bytes) = super::check::read_object(&self.git, &version.blob) else {
++                return Ok(true);
++            };
++            let Ok(item) = format::parse_item(&bytes) else {
++                return Ok(true);
++            };
++            if item.kind != "decision" {
++                return Ok(true);
++            }
++            let Ok(spec) = kinds::decision(&bytes) else {
++                return Ok(true);
++            };
++            let Some(alternative) = spec
++                .alternatives
++                .iter()
++                .find(|alternative| alternative.id == chosen.id)
++            else {
++                previous = None;
++                needs_review = true;
++                continue;
++            };
++            if previous.as_ref() != Some(alternative) {
++                let message = self
++                    .git
++                    .text(&["log", "-1", "--format=%B", &version.commit])?;
++                needs_review = match actor_of_commit(&message) {
++                    Some(actor) => actor.is_agent(),
++                    None => true,
++                };
++                previous = Some(alternative.clone());
++            }
++        }
++        Ok(needs_review)
++    }
++
+     /// The local task branch's item kind, when its definition parses and names the same id.
+     fn local_item_kind(&self, id: &str) -> Result<Option<String>, StoreError> {
+         let Some(tip) = self.git.ref_target(&task_ref(id))? else {
+             return Ok(None);
+         };
+         let Some(bytes) = self.git.blob(&tip, &Item::path(id))? else {
+             return Ok(None);
+         };
+         match format::parse_item(&bytes) {
+             Ok(item) if item.id == id => Ok(Some(item.kind)),
+diff --git a/desktop/crates/project/tests/work_items_closure.rs b/desktop/crates/project/tests/work_items_closure.rs
+index 4281486..04582e2 100644
+--- a/desktop/crates/project/tests/work_items_closure.rs
++++ b/desktop/crates/project/tests/work_items_closure.rs
+@@ -1354,20 +1354,83 @@ fn an_agent_goal_delivery_review_flows_through_the_integrate_command() {
+         project
+             .git
+             .ref_target(&WorkItems::task_ref_for(GOAL))
+             .unwrap()
+             .unwrap(),
+         closed["commit"].as_str().unwrap(),
+         "the goal branch holds the review candidate plus its closure"
+     );
+ }
+ 
++#[test]
++fn window_contract_provenance_refuses_a_task_moved_during_delivery() {
++    let project = Project::new("moved-task-delivery");
++    let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
++    let mut session = Session::default();
++    session.path = Some(
++        project
++            .root
++            .join("Bracket.sc")
++            .to_string_lossy()
++            .into_owned(),
++    );
++    let host = command_host(Some("claude"));
++    let closed = command::execute(
++        &mut session,
++        &host,
++        "work_item.close_goal",
++        &json!({"goal": GOAL, "review": candidate.review}),
++    )
++    .unwrap()
++    .unwrap();
++
++    let root = project.root.clone();
++    let requirement_ref = WorkItems::task_ref_for(ENVELOPE);
++    let moved_to = candidate.commit.clone();
++    intcad_project::work_items::set_test_before_delivery_publication(Box::new(move || {
++        let git = Git::open(&root).unwrap();
++        let old = git.ref_target(&requirement_ref).unwrap().unwrap();
++        git.text(&["update-ref", &requirement_ref, &moved_to, &old])
++            .unwrap();
++    }));
++    let main_before = project.git.ref_target("refs/heads/main").unwrap();
++    let refused = command::execute(
++        &mut session,
++        &host,
++        "work_item.deliver_goal",
++        &json!({
++            "goal": GOAL, "review": candidate.review,
++            "expectedTarget": project.base
++        }),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused.to_string().contains("changed during delivery"),
++        "{refused}"
++    );
++    assert_eq!(
++        project.git.ref_target("refs/heads/main").unwrap(),
++        main_before,
++        "the target is not published"
++    );
++    assert_eq!(
++        project
++            .git
++            .ref_target(&WorkItems::task_ref_for(GOAL))
++            .unwrap()
++            .unwrap(),
++        closed["commit"].as_str().unwrap(),
++        "the goal branch is unchanged"
++    );
++}
++
+ #[test]
+ fn a_promisor_pack_blocks_delivery_before_publication() {
+     let project = Project::new("delivery-promisor");
+     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+     let main_before = project.git.ref_target("refs/heads/main").unwrap();
+     let marker = project
+         .git
+         .git_dir()
+         .join("objects/pack/pack-unavailable.promisor");
+     std::fs::write(&marker, []).unwrap();
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 5f7da18..f7cd2aa 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -4713,25 +4713,25 @@ fn gate_is_a_read() {
+         &unsigned,
+         "work_item.gate",
+         &json!({"goal": goal_id}),
+     )
+     .unwrap()
+     .unwrap();
+     assert_eq!(report["candidate"], tip);
+     assert!(report["satisfied"].is_boolean());
+     let requirements = report["requirements"].as_array().unwrap();
+     assert_eq!(requirements.len(), 1);
+-    assert_eq!(requirements[0][0], requirement_id);
+-    assert!(requirements[0][1].is_string() || requirements[0][1].is_object());
+-    assert!(report["unintegrated_tickets"].is_array());
+-    assert!(report["open_decisions"].is_array());
+-    assert!(report["unreadable_items"].is_array());
++    assert_eq!(requirements[0]["id"], requirement_id);
++    assert!(requirements[0]["verdict"].is_string());
++    assert!(report["unintegratedTickets"].is_array());
++    assert!(report["openDecisions"].is_array());
++    assert!(report["unreadableItems"].is_array());
+     assert!(report["reasons"].is_array());
+ 
+     let by_candidate = command::execute(
+         &mut session,
+         &unsigned,
+         "work_item.gate",
+         &json!({"goal": goal_id, "candidate": tip}),
+     )
+     .unwrap()
+     .unwrap();
+@@ -4746,20 +4746,1070 @@ fn gate_is_a_read() {
+     .unwrap_err();
+     assert!(both.to_string().contains("not both"), "{both}");
+     assert_eq!(
+         git.text(&["for-each-ref", "--format=%(refname) %(objectname)"])
+             .unwrap(),
+         refs
+     );
+     std::fs::remove_dir_all(path).unwrap();
+ }
+ 
++#[test]
++fn window_contract_waiver_round_trip() {
++    use intcad_project::work_items::panel::{ClosureEvidenceStatus, read_closure_evidence};
++
++    let (path, mut session) = project();
++    let human = signed_in("alice");
++    let agent = agent_host("alice", "claude");
++    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
++        command::execute(session, host, name, &params).unwrap().unwrap()
++    };
++
++    // A measurable baseline design, committed before any Work Item branch exists.
++    let mut design = Session::default();
++    design
++        .execute(
++            "solid.box",
++            &json!({"length": 10, "width": 20, "height": 30}),
++        )
++        .unwrap();
++    std::fs::write(
++        path.join("Bracket.sc"),
++        solidcraft_io::write_design(&design.doc),
++    )
++    .unwrap();
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    git.text(&["add", "--", "Bracket.sc"]).unwrap();
++    git.text(&["commit", "-qm", "measurable baseline"]).unwrap();
++
++    let goal = call(
++        &mut session,
++        &agent,
++        "work_item.create",
++        json!({"kind": "goal", "title": "Ship the bracket"}),
++    );
++    let goal_id = goal["item"]["id"].as_str().unwrap().to_string();
++    let goal_tip = goal["commit"].as_str().unwrap().to_string();
++    let requirement = call(
++        &mut session,
++        &agent,
++        "work_item.create",
++        json!({
++            "kind": "requirement", "title": "Small envelope",
++            "requirement": {"constraint": {"envelope": {"path": "Bracket.sc", "max_mm": [5.0, 5.0, 5.0]}}}
++        }),
++    );
++    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
++    let requirement_tip = requirement["commit"].as_str().unwrap().to_string();
++    call(
++        &mut session,
++        &human,
++        "work_item.confirm_requirement",
++        json!({"id": requirement_id, "seen": requirement_tip}),
++    );
++    call(
++        &mut session,
++        &human,
++        "work_item.link_requirement",
++        json!({"goal": goal_id, "requirement": requirement_id, "seen": goal_tip}),
++    );
++
++    let before = call(
++        &mut session,
++        &signed_out(),
++        "work_item.gate",
++        json!({"goal": goal_id}),
++    );
++    assert!(!before["satisfied"].as_bool().unwrap(), "{before}");
++    assert_eq!(before["current"], true, "{before}");
++    assert_eq!(before["requirements"][0]["id"], requirement_id, "{before}");
++    assert_eq!(before["requirements"][0]["verdict"], "miss", "{before}");
++    assert!(
++        before["blockers"].as_array().unwrap().iter().any(|reason| {
++            reason.as_str().unwrap().contains("misses its limit")
++        }),
++        "{before}"
++    );
++    assert_eq!(before["notes"], json!([]), "{before}");
++
++    let review = call(
++        &mut session,
++        &human,
++        "work_item.integrate",
++        json!({
++            "source": format!("refs/heads/task/{goal_id}"),
++            "target": "main",
++            "item": goal_id
++        }),
++    );
++    let review_id = review["review"].as_str().unwrap().to_string();
++    let decision = call(
++        &mut session,
++        &agent,
++        "work_item.open_decision",
++        json!({
++            "title": "Accept the envelope miss",
++            "description": "The bracket outline is fixed by the enclosure",
++            "resolves": [goal_id, requirement_id],
++            "alternatives": [{
++                "id": "a1", "title": "Ship anyway", "review": review_id,
++                "note": "the enclosure is oversized"
++            }]
++        }),
++    );
++    let decision_id = decision["item"]["id"].as_str().unwrap().to_string();
++    let decision_tip = decision["commit"].as_str().unwrap().to_string();
++    call(
++        &mut session,
++        &human,
++        "work_item.choose_decision",
++        json!({
++            "id": decision_id, "seen": decision_tip, "alternative": "a1",
++            "reason": "the enclosure allows it",
++            "waive": {"candidate_tree": review["candidate"], "requirements": [requirement_id]}
++        }),
++    );
++
++    let closed = call(
++        &mut session,
++        &agent,
++        "work_item.close_goal",
++        json!({"goal": goal_id, "review": review_id}),
++    );
++    assert_eq!(closed["report"]["satisfied"], true, "{closed}");
++    assert_eq!(closed["report"]["current"], true, "{closed}");
++    assert_eq!(
++        closed["report"]["requirements"][0]["verdict"], "waived", "{closed}"
++    );
++    assert_eq!(
++        closed["report"]["requirements"][0]["decision"], decision_id, "{closed}"
++    );
++    assert_eq!(closed["report"]["blockers"], json!([]), "{closed}");
++
++    let delivered = call(
++        &mut session,
++        &agent,
++        "work_item.deliver_goal",
++        json!({
++            "goal": goal_id, "review": review_id,
++            "expectedTarget": review["expectedTarget"]
++        }),
++    );
++    assert_eq!(delivered["decision"], "evidence");
++
++    // The historical closure still verifies after the target moves; the current
++    // gate report is stale and cannot authorize another delivery.
++    git.text(&["commit", "--allow-empty", "-qm", "move the delivery target"])
++        .unwrap();
++    let stale = call(
++        &mut session,
++        &signed_out(),
++        "work_item.gate",
++        json!({"goal": goal_id, "review": review_id}),
++    );
++    assert_eq!(stale["current"], false, "{stale}");
++    assert_eq!(stale["satisfied"], false, "{stale}");
++    assert_eq!(stale["requirements"][0]["verdict"], "waived", "{stale}");
++    let records =
++        read_closure_evidence(&path, &goal_id, closed["commit"].as_str().unwrap()).unwrap();
++    assert_eq!(records.len(), 1);
++    assert_eq!(
++        records[0].status,
++        ClosureEvidenceStatus::Verified,
++        "{records:?}"
++    );
++    let refused = command::execute(
++        &mut session,
++        &agent,
++        "work_item.deliver_goal",
++        &json!({
++            "goal": goal_id, "review": review_id,
++            "expectedTarget": review["expectedTarget"]
++        }),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused.to_string().contains("review it again"),
++        "{refused}"
++    );
++
++    // A person may close a goal with no requirement; that is a note, not a blocker.
++    let no_requirement = call(
++        &mut session,
++        &human,
++        "work_item.create",
++        json!({"kind": "goal", "title": "Ship an unconstrained goal"}),
++    );
++    let no_requirement_id = no_requirement["item"]["id"].as_str().unwrap().to_string();
++    let no_requirement_review = call(
++        &mut session,
++        &human,
++        "work_item.integrate",
++        json!({
++            "source": format!("refs/heads/task/{no_requirement_id}"),
++            "target": "main",
++            "item": no_requirement_id
++        }),
++    );
++    let closed_empty = call(
++        &mut session,
++        &human,
++        "work_item.close_goal",
++        json!({"goal": no_requirement_id, "review": no_requirement_review["review"]}),
++    );
++    assert_eq!(closed_empty["report"]["current"], true, "{closed_empty}");
++    assert_eq!(closed_empty["report"]["satisfied"], true, "{closed_empty}");
++    assert_eq!(closed_empty["report"]["blockers"], json!([]), "{closed_empty}");
++    assert_eq!(
++        closed_empty["report"]["notes"],
++        json!(["the goal has no confirmed requirement"]),
++        "{closed_empty}"
++    );
++    let store = intcad_project::work_items::WorkItems::open(&path).unwrap();
++    let events = store
++        .events_at(
++            &no_requirement_id,
++            closed_empty["commit"].as_str().unwrap(),
++        )
++        .unwrap();
++    let closure = events
++        .iter()
++        .find(|event| event.kind == "goal_closure")
++        .unwrap();
++    assert_eq!(closure.extra["gate"]["blockers"], json!([]));
++    assert_eq!(
++        closure.extra["gate"]["notes"],
++        json!(["the goal has no confirmed requirement"])
++    );
++    let records = read_closure_evidence(
++        &path,
++        &no_requirement_id,
++        closed_empty["commit"].as_str().unwrap(),
++    )
++    .unwrap();
++    assert_eq!(records.len(), 1);
++    assert_eq!(
++        records[0].status,
++        ClosureEvidenceStatus::Verified,
++        "{records:?}"
++    );
++    assert!(records[0].blockers.is_empty(), "{records:?}");
++
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn window_contract_provenance_rejects_incomplete_measurement_inputs() {
++    let (path, mut session) = project();
++    let human = signed_in("alice");
++    let agent = agent_host("alice", "claude");
++    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
++        command::execute(session, host, name, &params).unwrap().unwrap()
++    };
++
++    let mut design = Session::default();
++    design
++        .execute(
++            "solid.box",
++            &json!({"length": 10, "width": 20, "height": 30}),
++        )
++        .unwrap();
++    std::fs::write(
++        path.join("Bracket.sc"),
++        solidcraft_io::write_design(&design.doc),
++    )
++    .unwrap();
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    git.text(&["add", "--", "Bracket.sc"]).unwrap();
++    git.text(&["commit", "-qm", "measurable baseline"]).unwrap();
++    let base = git.resolve("HEAD").unwrap();
++
++    let goal = call(
++        &mut session,
++        &human,
++        "work_item.create",
++        json!({"kind": "goal", "title": "Measure a local candidate"}),
++    );
++    let goal_id = goal["item"]["id"].as_str().unwrap().to_string();
++    let goal_tip = goal["commit"].as_str().unwrap().to_string();
++    let requirement = call(
++        &mut session,
++        &agent,
++        "work_item.create",
++        json!({
++            "kind": "requirement", "title": "Volume limit",
++            "requirement": {"constraint": {"volume_limit": {"path": "Bracket.sc", "max_mm3": 1.0}}}
++        }),
++    );
++    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
++    let requirement_tip = requirement["commit"].as_str().unwrap().to_string();
++    call(
++        &mut session,
++        &human,
++        "work_item.confirm_requirement",
++        json!({"id": requirement_id, "seen": requirement_tip}),
++    );
++    call(
++        &mut session,
++        &human,
++        "work_item.link_requirement",
++        json!({"goal": goal_id, "requirement": requirement_id, "seen": goal_tip}),
++    );
++
++    // The candidate copies the goal definition but carries a permissive
++    // requirement that is not the definition on the requirement's own branch.
++    let goal_bytes = git
++        .blob(&goal_tip, &intcad_project::work_items::Item::path(&goal_id))
++        .unwrap()
++        .unwrap();
++    let requirement_tip = git
++        .resolve(&format!("refs/heads/task/{requirement_id}"))
++        .unwrap();
++    let requirement_bytes = git
++        .blob(
++            &requirement_tip,
++            &intcad_project::work_items::Item::path(&requirement_id),
++        )
++        .unwrap()
++        .unwrap();
++    let mut forged_requirement: serde_json::Value =
++        serde_json::from_slice(&requirement_bytes).unwrap();
++    forged_requirement["volume_limit"]["max_mm3"] = json!(999_999.0);
++    let forged_tree = git
++        .tree_from(
++            Some(&base),
++            &[
++                (
++                    intcad_project::work_items::Item::path(&goal_id),
++                    Some(goal_bytes),
++                ),
++                (
++                    intcad_project::work_items::Item::path(&requirement_id),
++                    Some(serde_json::to_vec(&forged_requirement).unwrap()),
++                ),
++            ],
++        )
++        .unwrap();
++    let forged = git
++        .commit_object(&forged_tree, &[base.clone()], "forged local inputs\n")
++        .unwrap();
++    let checks_before = git.text(&["for-each-ref", "refs/intcad/checks"]).unwrap();
++    let refused = command::execute(
++        &mut session,
++        &agent,
++        "work_item.measure_volume",
++        &json!({
++            "item": goal_id, "candidate": forged, "requirement": requirement_id
++        }),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused.to_string().contains("incomplete local measurement input"),
++        "{refused}"
++    );
++    assert_eq!(
++        git.text(&["for-each-ref", "refs/intcad/checks"]).unwrap(),
++        checks_before,
++        "no partial evidence is recorded"
++    );
++
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn window_contract_provenance_refuses_duplicate_top_level_members() {
++    let (path, mut session) = project();
++    let human = signed_in("alice");
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    for (label, duplicate) in [
++        ("kind", "{\"kind\":\"goal\","),
++        ("links", "{\"links\":[],\"links\":[],"),
++    ] {
++        let created = command::execute(
++            &mut session,
++            &human,
++            "work_item.create",
++            &json!({"kind": "ticket", "title": format!("Duplicate {label}")}),
++        )
++        .unwrap()
++        .unwrap();
++        let id = created["item"]["id"].as_str().unwrap().to_string();
++        let tip = created["commit"].as_str().unwrap().to_string();
++        let item_path = intcad_project::work_items::Item::path(&id);
++        let original = git.blob(&tip, &item_path).unwrap().unwrap();
++        let text = String::from_utf8(original).unwrap();
++        let broken = format!("{duplicate}{}", &text[1..]);
++        let tree = git
++            .tree_from(Some(&tip), &[(item_path, Some(broken.into_bytes()))])
++            .unwrap();
++        let commit = git
++            .commit_object(&tree, &[tip.clone()], "duplicate top-level member\n")
++            .unwrap();
++        git.text(&["update-ref", &format!("refs/heads/task/{id}"), &commit, &tip])
++            .unwrap();
++        let refused = command::execute(
++            &mut session,
++            &signed_out(),
++            "work_item.inspect",
++            &json!({"id": id}),
++        )
++        .unwrap()
++        .unwrap_err();
++        let text = refused.to_string();
++        assert!(
++            text.contains(&format!("`{label}`"))
++                && (text.contains("duplicate field") || text.contains("more than once")),
++            "{label}: {text}"
++        );
++    }
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn window_contract_provenance_lists_malformed_decisions_like_the_gate() {
++    let (path, mut session) = project();
++    let human = signed_in("alice");
++    let goal = command::execute(
++        &mut session,
++        &human,
++        "work_item.create",
++        &json!({"kind": "goal", "title": "Find every open decision"}),
++    )
++    .unwrap()
++    .unwrap();
++    let goal_id = goal["item"]["id"].as_str().unwrap().to_string();
++    let decision_id = "mismatched-decision";
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let base = git.resolve("refs/heads/main").unwrap();
++    let bytes = serde_json::to_vec(&json!({
++        "v": 1,
++        "id": "another-decision",
++        "kind": "decision",
++        "title": "Mismatched identity",
++        "links": [{"rel": "resolves", "id": goal_id}],
++        "alternatives": [{"id": "a1", "title": "Keep it", "note": "one option"}]
++    }))
++    .unwrap();
++    let tree = git
++        .tree_from(
++            Some(&base),
++            &[(
++                intcad_project::work_items::Item::path(decision_id),
++                Some(bytes),
++            )],
++        )
++        .unwrap();
++    let commit = git
++        .commit_object(&tree, &[base], "mismatched decision identity\n")
++        .unwrap();
++    git.text(&[
++        "update-ref",
++        &format!("refs/heads/task/{decision_id}"),
++        &commit,
++    ])
++    .unwrap();
++
++    let gate = command::execute(
++        &mut session,
++        &signed_out(),
++        "work_item.gate",
++        &json!({"goal": goal_id}),
++    )
++    .unwrap()
++    .unwrap();
++    assert!(
++        gate["openDecisions"]
++            .as_array()
++            .unwrap()
++            .iter()
++            .any(|id| id == decision_id),
++        "{gate}"
++    );
++    let opened = command::execute(
++        &mut session,
++        &signed_out(),
++        "work_item.open_decisions",
++        &json!({"ids": [goal_id]}),
++    )
++    .unwrap()
++    .unwrap();
++    let decisions = opened["decisions"].as_array().unwrap();
++    assert_eq!(decisions.len(), 1, "{opened}");
++    assert_eq!(decisions[0]["id"], decision_id, "{opened}");
++    assert!(
++        decisions[0]["error"]
++            .as_str()
++            .unwrap()
++            .contains("does not match"),
++        "{opened}"
++    );
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn window_contract_provenance_preserves_event_actor_and_proposer() {
++    let (path, mut session) = project();
++    let human = signed_in("alice");
++    let agent = agent_host("alice", "claude");
++    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
++        command::execute(session, host, name, &params).unwrap().unwrap()
++    };
++    let ticket = call(
++        &mut session,
++        &agent,
++        "work_item.create",
++        json!({"kind": "ticket", "title": "Attributed ticket"}),
++    );
++    let ticket_id = ticket["item"]["id"].as_str().unwrap().to_string();
++
++    let first = call(
++        &mut session,
++        &agent,
++        "work_item.comment",
++        json!({"id": ticket_id, "text": "First note", "action": "same-comment"}),
++    );
++    assert_eq!(first["recorded"], true);
++    assert_eq!(first["actor"], "agent claude for alice");
++    let repeated = call(
++        &mut session,
++        &human,
++        "work_item.comment",
++        json!({"id": ticket_id, "text": "Second note", "action": "same-comment"}),
++    );
++    assert_eq!(repeated["recorded"], false);
++    assert_eq!(
++        repeated["actor"], "agent claude for alice",
++        "a replay reports the original event's actor"
++    );
++
++    let first_check = call(
++        &mut session,
++        &agent,
++        "work_item.check",
++        json!({
++            "item": ticket_id, "paths": ["Bracket.sc"], "result": "pass",
++            "action": "same-check"
++        }),
++    );
++    assert_eq!(first_check["recorded"], true);
++    assert_eq!(first_check["actor"], "agent claude for alice");
++    let repeated_check = call(
++        &mut session,
++        &human,
++        "work_item.check",
++        json!({
++            "item": ticket_id, "paths": ["Bracket.sc"], "result": "pass",
++            "action": "same-check"
++        }),
++    );
++    assert_eq!(repeated_check["recorded"], false);
++    assert_eq!(
++        repeated_check["actor"], "agent claude for alice",
++        "a replayed check is not credited to its caller"
++    );
++
++    let requirement = call(
++        &mut session,
++        &agent,
++        "work_item.create",
++        json!({
++            "kind": "requirement", "title": "Proposed by the agent",
++            "requirement": {"constraint": {"volume_limit": {"path": "Bracket.sc", "max_mm3": 1.0}}}
++        }),
++    );
++    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
++    let inspected = call(
++        &mut session,
++        &signed_out(),
++        "work_item.inspect",
++        json!({"id": requirement_id}),
++    );
++    assert_eq!(
++        inspected["typed"]["proposedBy"], "agent claude for alice",
++        "the proposal names the agent, not only the account"
++    );
++
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn window_contract_provenance_protects_project_metadata_and_keeps_valid_tasks() {
++    let (path, mut session) = project();
++    let human = signed_in("alice");
++    let agent = agent_host("alice", "claude");
++    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
++        command::execute(session, host, name, &params).unwrap().unwrap()
++    };
++    let goal = call(
++        &mut session,
++        &human,
++        "work_item.create",
++        json!({"kind": "goal", "title": "Protect the project record"}),
++    );
++    let goal_id = goal["item"]["id"].as_str().unwrap().to_string();
++    let goal_tip = goal["commit"].as_str().unwrap().to_string();
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let task = format!("refs/heads/task/{goal_id}");
++
++    // A contribution that changes protected project metadata and adds a
++    // non-regular `.intcad` entry must not land through automatic integration.
++    let scratch = path.parent().unwrap().join(format!(
++        "intcad-wi-provenance-{}",
++        intcad_project::work_items::format::new_id()
++    ));
++    git.worktree_add(&scratch, &goal_tip).unwrap();
++    std::fs::write(
++        scratch.join(".intcad/project.toml"),
++        b"# forged project settings\n",
++    )
++    .unwrap();
++    let head = git.resolve(&goal_tip).unwrap();
++    let run_git = |args: &[&str]| {
++        let output = Command::new("git")
++            .current_dir(&scratch)
++            .args(args)
++            .env("LC_ALL", "C")
++            .output()
++            .expect("git runs");
++        assert!(
++            output.status.success(),
++            "git {args:?}: {}",
++            String::from_utf8_lossy(&output.stderr)
++        );
++    };
++    run_git(&[
++        "update-index",
++        "--add",
++        "--cacheinfo",
++        &format!("160000,{head},.intcad/private-module"),
++    ]);
++    run_git(&["add", "--", ".intcad/project.toml"]);
++    run_git(&["commit", "-qm", "protected metadata"]);
++    let bad_commit = {
++        let output = Command::new("git")
++            .current_dir(&scratch)
++            .args(["rev-parse", "HEAD"])
++            .output()
++            .unwrap();
++        String::from_utf8_lossy(&output.stdout).trim().to_string()
++    };
++    git.text(&["worktree", "remove", "--force", &scratch.to_string_lossy()])
++        .unwrap();
++    let bad_work = format!("refs/heads/work/{goal_id}/protected");
++    git.text(&["update-ref", &bad_work, &bad_commit]).unwrap();
++    let refused = command::execute(
++        &mut session,
++        &agent,
++        "work_item.integrate",
++        &json!({"source": bad_work, "target": task, "item": goal_id}),
++    )
++    .unwrap()
++    .unwrap_err();
++    let text = refused.to_string();
++    assert!(
++        text.contains("project metadata") || text.contains("non-regular"),
++        "{text}"
++    );
++    assert_eq!(git.resolve(&task).unwrap(), goal_tip, "nothing landed");
++
++    // A normal contribution still integrates and publishes to the task.
++    let valid_tree = git
++        .tree_from(
++            Some(&goal_tip),
++            &[("notes.txt".into(), Some(b"valid contribution\n".to_vec()))],
++        )
++        .unwrap();
++    let valid = git
++        .commit_object(&valid_tree, &[goal_tip.clone()], "valid contribution\n")
++        .unwrap();
++    let valid_work = format!("refs/heads/work/{goal_id}/valid");
++    git.text(&["update-ref", &valid_work, &valid]).unwrap();
++    let review = call(
++        &mut session,
++        &agent,
++        "work_item.integrate",
++        json!({"source": valid_work, "target": task, "item": goal_id}),
++    );
++    let published = call(
++        &mut session,
++        &agent,
++        "work_item.integrate_publish",
++        json!({
++            "item": goal_id, "review": review["review"],
++            "expectedTarget": review["expectedTarget"]
++        }),
++    );
++    assert_eq!(published["commit"], review["commit"]);
++    assert_eq!(git.resolve(&task).unwrap(), review["commit"].as_str().unwrap());
++    assert_eq!(
++        git.blob(&git.resolve(&task).unwrap(), "notes.txt")
++            .unwrap()
++            .unwrap(),
++        b"valid contribution\n"
++    );
++
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn window_contract_waiver_requires_review_for_agent_proposals() {
++    let (path, mut session) = project();
++    let human = signed_in("alice");
++    let agent = agent_host("alice", "claude");
++    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
++        command::execute(session, host, name, &params).unwrap().unwrap()
++    };
++    let requirement = call(
++        &mut session,
++        &human,
++        "work_item.create",
++        json!({
++            "kind": "requirement", "title": "Keep it light",
++            "requirement": {"constraint": {"volume_limit": {"path": "Bracket.sc", "max_mm3": 24000.0}}}
++        }),
++    );
++    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
++    let ticket = call(
++        &mut session,
++        &human,
++        "work_item.create",
++        json!({"kind": "ticket", "title": "Raw candidate"}),
++    );
++    let ticket_tip = ticket["commit"].as_str().unwrap().to_string();
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let candidate_tree = git.commit_tree(&ticket_tip).unwrap();
++
++    // An agent may propose a raw candidate alternative for reading, but a
++    // person cannot turn it into a waiver; the waiver needs the app's review.
++    let agent_decision = call(
++        &mut session,
++        &agent,
++        "work_item.open_decision",
++        json!({
++            "title": "Agent proposal",
++            "resolves": [requirement_id],
++            "alternatives": [{
++                "id": "a1", "title": "Raw candidate", "candidate": ticket_tip,
++                "note": "not a frozen review"
++            }]
++        }),
++    );
++    let agent_decision_id = agent_decision["item"]["id"].as_str().unwrap().to_string();
++    let agent_decision_tip = agent_decision["commit"].as_str().unwrap().to_string();
++    let refused = command::execute(
++        &mut session,
++        &human,
++        "work_item.choose_decision",
++        &json!({
++            "id": agent_decision_id, "seen": agent_decision_tip,
++            "alternative": "a1", "reason": "accept the raw candidate",
++            "waive": {"candidate_tree": candidate_tree, "requirements": [requirement_id]}
++        }),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused.to_string().contains("reviewed alternative"),
++        "{refused}"
++    );
++    let inspected = call(
++        &mut session,
++        &signed_out(),
++        "work_item.inspect",
++        json!({"id": agent_decision_id}),
++    );
++    assert!(inspected["typed"]["choice"].is_null(), "{inspected}");
++
++    // A person-proposed raw alternative stays readable and may still be
++    // waived by a person, preserving the historical flow.
++    let person_decision = call(
++        &mut session,
++        &human,
++        "work_item.open_decision",
++        json!({
++            "title": "Person proposal",
++            "resolves": [requirement_id],
++            "alternatives": [{
++                "id": "a1", "title": "Raw candidate", "candidate": ticket_tip,
++                "note": "a person named this candidate"
++            }]
++        }),
++    );
++    let person_decision_id = person_decision["item"]["id"].as_str().unwrap().to_string();
++    let person_decision_tip = person_decision["commit"].as_str().unwrap().to_string();
++    call(
++        &mut session,
++        &human,
++        "work_item.choose_decision",
++        json!({
++            "id": person_decision_id, "seen": person_decision_tip,
++            "alternative": "a1", "reason": "accept this raw candidate",
++            "waive": {"candidate_tree": candidate_tree, "requirements": [requirement_id]}
++        }),
++    );
++    let inspected = call(
++        &mut session,
++        &signed_out(),
++        "work_item.inspect",
++        json!({"id": person_decision_id}),
++    );
++    assert_eq!(
++        inspected["typed"]["alternatives"][0]["candidate"], ticket_tip,
++        "{inspected}"
++    );
++    assert!(
++        inspected["typed"]["alternatives"][0].get("review").is_none(),
++        "{inspected}"
++    );
++    assert_eq!(
++        inspected["typed"]["choice"]["waiver"]["requirements"],
++        json!([requirement_id]),
++        "{inspected}"
++    );
++
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn window_contract_waiver_tracks_alternative_authorship() {
++    let (path, mut session) = project();
++    let human = signed_in("alice");
++    let agent = agent_host("alice", "claude");
++    let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
++        command::execute(session, host, name, &params).unwrap().unwrap()
++    };
++    let requirement = call(
++        &mut session,
++        &human,
++        "work_item.create",
++        json!({
++            "kind": "requirement", "title": "Keep it light",
++            "requirement": {"constraint": {"volume_limit": {"path": "Bracket.sc", "max_mm3": 24000.0}}}
++        }),
++    );
++    let requirement_id = requirement["item"]["id"].as_str().unwrap().to_string();
++    let ticket_a = call(
++        &mut session,
++        &human,
++        "work_item.create",
++        json!({"kind": "ticket", "title": "Human candidate A"}),
++    );
++    let candidate_a = ticket_a["commit"].as_str().unwrap().to_string();
++    let ticket_b = call(
++        &mut session,
++        &human,
++        "work_item.create",
++        json!({"kind": "ticket", "title": "Raw candidate B"}),
++    );
++    let candidate_b = ticket_b["commit"].as_str().unwrap().to_string();
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let tree_a = git.commit_tree(&candidate_a).unwrap();
++    let tree_b = git.commit_tree(&candidate_b).unwrap();
++
++    // An app-issued delivery review is the only accepted reviewed alternative.
++    let goal = call(
++        &mut session,
++        &human,
++        "work_item.create",
++        json!({"kind": "goal", "title": "Reviewed outcome"}),
++    );
++    let goal_id = goal["item"]["id"].as_str().unwrap().to_string();
++    let review = call(
++        &mut session,
++        &human,
++        "work_item.integrate",
++        json!({
++            "source": format!("refs/heads/task/{goal_id}"),
++            "target": "main",
++            "item": goal_id
++        }),
++    );
++    let review_id = review["review"].as_str().unwrap().to_string();
++    let review_commit = review["commit"].as_str().unwrap().to_string();
++    let review_tree = review["candidate"].as_str().unwrap().to_string();
++    let resolves = json!([requirement_id, goal_id]);
++    let open = |session: &mut Session, title: &str, alternatives: serde_json::Value| {
++        command::execute(
++            session,
++            &human,
++            "work_item.open_decision",
++            &json!({"title": title, "resolves": resolves, "alternatives": alternatives}),
++        )
++        .unwrap()
++        .unwrap()
++    };
++
++    // A human proposal whose alternative an agent replaced with another raw
++    // candidate cannot be waived without the reviewed alternative.
++    let replaced = open(
++        &mut session,
++        "Agent replacement",
++        json!([{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}])
++    );
++    let replaced_id = replaced["item"]["id"].as_str().unwrap().to_string();
++    let replaced_tip = replaced["commit"].as_str().unwrap().to_string();
++    let edited = call(
++        &mut session,
++        &agent,
++        "work_item.edit",
++        json!({
++            "id": replaced_id, "seen": replaced_tip,
++            "decision": {"alternatives": [{
++                "id": "a1", "title": "Agent raw B", "candidate": candidate_b,
++                "note": "agent replacement"
++            }]}
++        }),
++    );
++    assert_eq!(
++        edited["item"]["alternatives"][0]["candidate"], candidate_b,
++        "{edited}"
++    );
++    let refused = command::execute(
++        &mut session,
++        &human,
++        "work_item.choose_decision",
++        &json!({
++            "id": replaced_id, "seen": edited["commit"],
++            "alternative": "a1", "reason": "accept the agent's raw candidate",
++            "waive": {"candidate_tree": tree_b, "requirements": [requirement_id]}
++        }),
++    )
++    .unwrap()
++    .unwrap_err();
++    assert!(
++        refused.to_string().contains("reviewed alternative"),
++        "{refused}"
++    );
++    let inspected = call(
++        &mut session,
++        &signed_out(),
++        "work_item.inspect",
++        json!({"id": replaced_id}),
++    );
++    assert!(inspected["typed"]["choice"].is_null(), "{inspected}");
++
++    // The same agent replacement may be chosen without a waiver.
++    call(
++        &mut session,
++        &human,
++        "work_item.choose_decision",
++        json!({
++            "id": replaced_id, "seen": edited["commit"],
++            "alternative": "a1", "reason": "no waiver is requested"
++        }),
++    );
++
++    // An agent editing a title does not relabel an unchanged human alternative.
++    let title_only = open(
++        &mut session,
++        "Unrelated edit",
++        json!([{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}])
++    );
++    let title_only_id = title_only["item"]["id"].as_str().unwrap().to_string();
++    let title_only_tip = title_only["commit"].as_str().unwrap().to_string();
++    let retitled = call(
++        &mut session,
++        &agent,
++        "work_item.edit",
++        json!({
++            "id": title_only_id, "seen": title_only_tip,
++            "title": "Agent retitled decision"
++        }),
++    );
++    call(
++        &mut session,
++        &human,
++        "work_item.choose_decision",
++        json!({
++            "id": title_only_id, "seen": retitled["commit"],
++            "alternative": "a1", "reason": "the human alternative is unchanged",
++            "waive": {"candidate_tree": tree_a, "requirements": [requirement_id]}
++        }),
++    );
++
++    // An agent may add a reviewed alternative while an unchanged human raw
++    // alternative remains waivable.
++    let preserved = open(
++        &mut session,
++        "Preserved human alternative",
++        json!([
++            {"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"},
++            {"id": "a2", "title": "Raw B", "candidate": candidate_b, "note": "human"}
++        ])
++    );
++    let preserved_id = preserved["item"]["id"].as_str().unwrap().to_string();
++    let preserved_tip = preserved["commit"].as_str().unwrap().to_string();
++    let mut alternatives = preserved["item"]["alternatives"]
++        .as_array()
++        .unwrap()
++        .clone();
++    alternatives.push(json!({
++        "id": "a3", "title": "Reviewed outcome", "candidate": review_commit,
++        "review": review_id, "note": "the app froze this candidate"
++    }));
++    let preserved_edit = call(
++        &mut session,
++        &agent,
++        "work_item.edit",
++        json!({
++            "id": preserved_id, "seen": preserved_tip,
++            "decision": {"alternatives": alternatives}
++        }),
++    );
++    call(
++        &mut session,
++        &human,
++        "work_item.choose_decision",
++        json!({
++            "id": preserved_id, "seen": preserved_edit["commit"],
++            "alternative": "a1", "reason": "the human alternative is unchanged",
++            "waive": {"candidate_tree": tree_a, "requirements": [requirement_id]}
++        }),
++    );
++
++    // An agent may supply the reviewed alternative itself; choosing it and
++    // waiving its exact tree is the legitimate reviewed outcome.
++    let reviewed = open(
++        &mut session,
++        "Reviewed proposal",
++        json!([{"id": "a1", "title": "Human A", "candidate": candidate_a, "note": "human"}])
++    );
++    let reviewed_id = reviewed["item"]["id"].as_str().unwrap().to_string();
++    let reviewed_tip = reviewed["commit"].as_str().unwrap().to_string();
++    let reviewed_edit = call(
++        &mut session,
++        &agent,
++        "work_item.edit",
++        json!({
++            "id": reviewed_id, "seen": reviewed_tip,
++            "decision": {"alternatives": [{
++                "id": "a1", "title": "Reviewed outcome", "candidate": review_commit,
++                "review": review_id, "note": "the app froze this candidate"
++            }]}
++        }),
++    );
++    call(
++        &mut session,
++        &human,
++        "work_item.choose_decision",
++        json!({
++            "id": reviewed_id, "seen": reviewed_edit["commit"],
++            "alternative": "a1", "reason": "the app reviewed this candidate",
++            "waive": {"candidate_tree": review_tree, "requirements": [requirement_id]}
++        }),
++    );
++
++    std::fs::remove_dir_all(path).unwrap();
++}
++
+ #[test]
+ fn inspect_shows_the_typed_members_and_a_malformed_reason() {
+     let (path, mut session) = project();
+     let created = command::execute(
+         &mut session,
+         &agent_host("alice", "claude"),
+         "work_item.create",
+         &json!({
+             "kind": "requirement", "title": "Keep it light",
+             "requirement": {
+@@ -5311,21 +6361,21 @@ fn a_person_restore_of_a_requirement_is_seen_as_a_person() {
+     .unwrap()
+     .unwrap();
+     let report = command::execute(
+         &mut session,
+         &human,
+         "work_item.gate",
+         &json!({"goal": goal_id}),
+     )
+     .unwrap()
+     .unwrap();
+-    let verdict = &report["requirements"][0][1];
++    let verdict = &report["requirements"][0]["verdict"];
+     assert!(
+         !verdict.to_string().contains("agent"),
+         "a person's restore must not look agent-written: {verdict}"
+     );
+     let refused = command::execute(
+         &mut session,
+         &agent,
+         "work_item.restore",
+         &json!({"ref": format!("refs/heads/task/{requirement_id}"),
+             "revision": confirmed_commit,
+diff --git a/desktop/crates/project/tests/work_items_git.rs b/desktop/crates/project/tests/work_items_git.rs
+index 12b5003..1495458 100644
+--- a/desktop/crates/project/tests/work_items_git.rs
++++ b/desktop/crates/project/tests/work_items_git.rs
+@@ -1539,21 +1539,21 @@ fn an_agent_cannot_choose() {
+     assert!(kinds::decision(&bytes).unwrap().choice.is_none());
+ }
+ 
+ #[test]
+ fn a_waiver_is_recorded_for_the_chosen_candidates_tree() {
+     let (_repo, git) = project("decision-waiver");
+     let store = open_store(&git);
+     let requirement = pending_requirement(&store, "Keep the bracket light");
+     let opened = store
+         .open_decision(
+-            &agent(),
++            &human(),
+             "Accept the heavier bracket",
+             "",
+             std::slice::from_ref(&requirement.item.id),
+             vec![option("a1", Some(&requirement.commit))],
+         )
+         .unwrap();
+     let tree = git.commit_tree(&requirement.commit).unwrap();
+ 
+     let chosen = store
+         .choose_decision(
+@@ -1580,21 +1580,21 @@ fn a_waiver_is_recorded_for_the_chosen_candidates_tree() {
+     assert_eq!(waiver.requirements, vec![requirement.item.id]);
+ }
+ 
+ #[test]
+ fn a_waiver_must_name_the_chosen_candidates_tree() {
+     let (_repo, git) = project("decision-waiver-tree");
+     let store = open_store(&git);
+     let requirement = pending_requirement(&store, "Keep the bracket light");
+     let opened = store
+         .open_decision(
+-            &agent(),
++            &human(),
+             "Which bracket",
+             "",
+             std::slice::from_ref(&requirement.item.id),
+             vec![option("a1", Some(&requirement.commit)), option("a2", None)],
+         )
+         .unwrap();
+     let right_tree = git.commit_tree(&requirement.commit).unwrap();
+     let wrong_tree = git.commit_tree(&git.resolve("HEAD").unwrap()).unwrap();
+     assert_ne!(right_tree, wrong_tree);
+ 
+@@ -1640,21 +1640,21 @@ fn a_waiver_must_name_the_chosen_candidates_tree() {
+ fn a_waiver_cannot_name_a_requirement_the_decision_does_not_resolve() {
+     let (_repo, git) = project("decision-waiver-resolves");
+     let store = open_store(&git);
+     let requirement = pending_requirement(&store, "Keep the bracket light");
+     let unresolved = pending_requirement(&store, "Stay under the enclosure");
+     let goal = store
+         .create_as(&human(), item_draft("goal", "Ship the bracket"))
+         .unwrap();
+     let opened = store
+         .open_decision(
+-            &agent(),
++            &human(),
+             "Which bracket",
+             "",
+             &[requirement.item.id.clone(), goal.item.id.clone()],
+             vec![option("a1", Some(&requirement.commit))],
+         )
+         .unwrap();
+     let tree = git.commit_tree(&requirement.commit).unwrap();
+ 
+     for waived in [unresolved.item.id.clone(), goal.item.id.clone()] {
+         let error = store
+@@ -2126,21 +2126,21 @@ fn a_choice_reason_is_bounded_text_with_blank_lines() {
+     );
+ }
+ 
+ #[test]
+ fn a_waiver_needs_requirements_it_resolves_once() {
+     let (_repo, git) = project("decision-waiver-list");
+     let store = open_store(&git);
+     let requirement = pending_requirement(&store, "Keep the bracket light");
+     let opened = store
+         .open_decision(
+-            &agent(),
++            &human(),
+             "Which bracket",
+             "",
+             std::slice::from_ref(&requirement.item.id),
+             vec![option("a1", Some(&requirement.commit))],
+         )
+         .unwrap();
+     let tree = git.commit_tree(&requirement.commit).unwrap();
+     let waiver = |requirements: Vec<String>| kinds::Waiver {
+         candidate_tree: tree.clone(),
+         requirements,

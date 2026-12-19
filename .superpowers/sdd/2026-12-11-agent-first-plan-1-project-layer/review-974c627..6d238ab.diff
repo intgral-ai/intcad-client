@@ -1,0 +1,691 @@
+# Review package: 974c627..HEAD
+
+## Commits
+6d238ab Measure an outer envelope requirement
+5482566 Test envelope measurement and the constraint dispatcher
+
+## Files changed
+ desktop/crates/project/src/command/work_items.rs   |   1 +
+ desktop/crates/project/src/work_items/check.rs     | 402 ++++++++++++++++++++-
+ .../src/work_items/panel_history_snapshot.rs       |   4 +-
+ desktop/crates/project/tests/work_items_git.rs     |   1 +
+ 4 files changed, 387 insertions(+), 21 deletions(-)
+
+## Diff
+diff --git a/desktop/crates/project/src/command/work_items.rs b/desktop/crates/project/src/command/work_items.rs
+index e4dea45..ee0800d 100644
+--- a/desktop/crates/project/src/command/work_items.rs
++++ b/desktop/crates/project/src/command/work_items.rs
+@@ -357,20 +357,21 @@ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+                 method: str_(p, "method").unwrap_or("measure").to_string(),
+                 version: str_(p, "version").unwrap_or("1").to_string(),
+                 units: str_(p, "units").unwrap_or_default().to_string(),
+             }
+         }
+         (None, None) => return Err(bad("work_item.check", "missing `inputs` or `paths`")),
+     };
+     let check = work_items::Check {
+         inputs,
+         measured: p.get("measured").and_then(Value::as_f64),
++        extents_mm: None,
+         uncovered: p
+             .get("uncovered")
+             .and_then(Value::as_array)
+             .into_iter()
+             .flatten()
+             .filter_map(Value::as_str)
+             .map(str::to_string)
+             .collect(),
+         result: serde_json::from_value(p.get("result").cloned().unwrap_or(Value::Null))
+             .map_err(|error| bad("work_item.check", error.to_string()))?,
+diff --git a/desktop/crates/project/src/work_items/check.rs b/desktop/crates/project/src/work_items/check.rs
+index ab7d971..5cb2e82 100644
+--- a/desktop/crates/project/src/work_items/check.rs
++++ b/desktop/crates/project/src/work_items/check.rs
+@@ -6,20 +6,21 @@
+ 
+ use std::fmt;
+ use std::path::Path;
+ 
+ use serde::{Deserialize, Serialize};
+ use serde_json::{Map, Value};
+ 
+ use super::action::{self, ActionError};
+ use super::format::{self, Event};
+ use super::git::{Git, GitError};
++use super::kinds;
+ 
+ /// One pinned model, assembly, material or resource path.
+ #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+ pub struct Pin {
+     pub path: String,
+     pub blob: String,
+ }
+ 
+ /// One requirement definition at the revision the check used.
+ #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+@@ -58,27 +59,33 @@ pub enum CheckResult {
+     /// A person, or a named check, must decide; the app has no passing number.
+     Manual,
+ }
+ 
+ /// One recorded check.
+ #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+ pub struct Check {
+     pub inputs: Inputs,
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub measured: Option<f64>,
++    /// A measured outer envelope, per design axis, in millimetres. Absent on volume checks
++    /// and on records written before envelope measurement existed.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub extents_mm: Option<[f64; 3]>,
+     #[serde(default)]
+     pub uncovered: Vec<String>,
+     pub result: CheckResult,
+ }
+ 
+ const VOLUME_METHOD: &str = "intcad.engine.single_box_volume";
+ const VOLUME_ENGINE: &str = "bf8988db47105666e33d29a5fad32d4d95d857db";
++/// The outer-envelope check method: one self-contained box's axis-aligned bounding box.
++pub const ENVELOPE_METHOD: &str = "intcad.engine.single_box_envelope";
+ 
+ #[derive(Deserialize)]
+ #[serde(deny_unknown_fields)]
+ struct VolumeLimit {
+     path: String,
+     max_mm3: f64,
+ }
+ 
+ #[derive(Deserialize)]
+ struct TypedVolumeRequirement {
+@@ -338,43 +345,48 @@ fn read_object(git: &Git, blob: &str) -> Result<Vec<u8>, CheckError> {
+ }
+ 
+ pub(super) fn recompute_goal_volume(git: &Git, candidate: &str, item: &str, requirement: &str) -> Result<(Check, f64), CheckError> {
+     compute_volume(git, candidate, item, requirement, goal_box_volume)
+ }
+ 
+ fn recompute_volume(git: &Git, candidate: &str, item: &str, requirement: &str) -> Result<(Check, f64), CheckError> {
+     compute_volume(git, candidate, item, requirement, single_box_volume)
+ }
+ 
++fn read_definition_at(
++    git: &Git, candidate: &str, id: &str,
++) -> Result<(format::Item, Vec<u8>), CheckError> {
++    let invalid = |message: &str| CheckError::Format(message.to_string());
++    let file = format::Item::path(id);
++    let Some((mode, blob)) = git.tree_entry(candidate, &file)? else {
++        return Err(CheckError::Missing(format!("`{id}` is missing from the candidate")));
++    };
++    if !matches!(mode.as_str(), "100644" | "100755") {
++        return Err(invalid("the candidate definition must be a regular file"));
++    }
++    let bytes = read_object(git, &blob)?;
++    let definition = format::parse_item(&bytes)
++        .map_err(|error| CheckError::Format(error.to_string()))?;
++    if definition.id != id {
++        return Err(invalid("the candidate definition has a different item ID"));
++    }
++    Ok((definition, bytes))
++}
++
+ fn compute_volume(
+     git: &Git, candidate: &str, item: &str, requirement: &str, measure: fn(&[u8]) -> Result<f64, String>,
+ ) -> Result<(Check, f64), CheckError> {
+     let invalid = |message: &str| CheckError::Format(message.to_string());
+     for id in [item, requirement] {
+         format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
+     }
+-    let read_definition = |id: &str| -> Result<(format::Item, Vec<u8>), CheckError> {
+-        let file = format::Item::path(id);
+-        let Some((mode, blob)) = git.tree_entry(candidate, &file)? else {
+-            return Err(CheckError::Missing(format!("`{id}` is missing from the candidate")));
+-        };
+-        if !matches!(mode.as_str(), "100644" | "100755") {
+-            return Err(invalid("the candidate definition must be a regular file"));
+-        }
+-        let bytes = read_object(git, &blob)?;
+-        let definition = format::parse_item(&bytes)
+-            .map_err(|error| CheckError::Format(error.to_string()))?;
+-        if definition.id != id {
+-            return Err(invalid("the candidate definition has a different item ID"));
+-        }
+-        Ok((definition, bytes))
+-    };
++    let read_definition = |id: &str| read_definition_at(git, candidate, id);
+     let (task, _) = read_definition(item)?;
+     if !task.links.iter().any(|link| link.rel == "requires" && link.id == requirement) {
+         return Err(CheckError::Missing("the named requirement is not linked to this work item".into()));
+     }
+     let (rule, rule_bytes) = read_definition(requirement)?;
+     if rule.kind != "requirement" {
+         return Err(invalid("the named limit is not a requirement"));
+     }
+     // Decode the typed field from the original bytes. A generic JSON map has
+     // already collapsed duplicates and cannot prove which limit was specified.
+@@ -386,24 +398,103 @@ fn compute_volume(
+     let (paths, requirements) = pin_inputs_at(git, candidate, &[limit.path], &[requirement.into()])?;
+     let inputs = Inputs {
+         paths, requirements, selection: Value::String("whole_design".into()), method: VOLUME_METHOD.into(),
+         version: VOLUME_ENGINE.into(), units: "mm3".into(),
+     };
+     let measurement = measure(&read_object(git, &inputs.paths[0].blob)?);
+     let (measured, result, uncovered) = match measurement {
+         Ok(volume) => (Some(volume), if volume <= limit.max_mm3 { CheckResult::Pass } else { CheckResult::Miss }, Vec::new()),
+         Err(reason) => (None, CheckResult::NotChecked, vec![reason]),
+     };
+-    Ok((Check { inputs, measured, uncovered, result }, limit.max_mm3))
++    Ok((Check { inputs, measured, extents_mm: None, uncovered, result }, limit.max_mm3))
++}
++
++/// Measure the typed constraint a goal links to, at one exact candidate commit.
++///
++/// The app measures the pinned bytes here; a caller's reported value is never an input.
++/// `VolumeLimit` returns the existing volume computation unchanged, `Envelope` compares one
++/// box's axis-aligned extents on the design axes X, Y and Z, and `Manual` is uncovered.
++/// This function writes nothing.
++pub fn measure_constraint(
++    git: &Git, candidate: &str, goal: &str, requirement: &str,
++) -> Result<Check, CheckError> {
++    let invalid = |message: &str| CheckError::Format(message.to_string());
++    let candidate = exact_commit(git, candidate)?;
++    for id in [goal, requirement] {
++        format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
++    }
++    let (goal_definition, _) = read_definition_at(git, &candidate, goal)?;
++    if !goal_definition.links.iter().any(|link| link.rel == "requires" && link.id == requirement) {
++        return Err(CheckError::Missing("the named requirement is not linked to this work item".into()));
++    }
++    let (rule, rule_bytes) = read_definition_at(git, &candidate, requirement)?;
++    if rule.kind != "requirement" {
++        return Err(invalid("the named limit is not a requirement"));
++    }
++    // Decode the typed members from the original bytes after `parse_item` has vetted the
++    // definition. A generic JSON map may already have collapsed duplicate keys.
++    let spec = kinds::requirement(&rule_bytes)
++        .map_err(|error| CheckError::Format(error.to_string()))?;
++    match spec.constraint {
++        kinds::Constraint::VolumeLimit { .. } => {
++            let (check, _) = compute_volume(git, &candidate, goal, requirement, single_box_volume)?;
++            Ok(check)
++        }
++        kinds::Constraint::Envelope { path, max_mm } => {
++            measure_envelope(git, &candidate, requirement, &path, max_mm)
++        }
++        kinds::Constraint::Manual => {
++            let (_, requirements) = pin_inputs_at(git, &candidate, &[], &[requirement.into()])?;
++            Ok(Check {
++                inputs: Inputs {
++                    paths: Vec::new(),
++                    requirements,
++                    selection: Value::String("whole_design".into()),
++                    method: ENVELOPE_METHOD.into(),
++                    version: VOLUME_ENGINE.into(),
++                    units: "mm".into(),
++                },
++                measured: None,
++                extents_mm: None,
++                uncovered: vec!["no measurable constraint".into()],
++                result: CheckResult::Manual,
++            })
++        }
++    }
++}
++
++fn measure_envelope(
++    git: &Git, candidate: &str, requirement: &str, path: &str, max_mm: [f64; 3],
++) -> Result<Check, CheckError> {
++    let (paths, requirements) =
++        pin_inputs_at(git, candidate, &[path.to_string()], &[requirement.into()])?;
++    let inputs = Inputs {
++        paths,
++        requirements,
++        selection: Value::String("whole_design".into()),
++        method: ENVELOPE_METHOD.into(),
++        version: VOLUME_ENGINE.into(),
++        units: "mm".into(),
++    };
++    // The bounding box comes from the same `inspect.measure` reply as the volume.
++    let (extents_mm, result, uncovered) = match single_box_envelope(&read_object(git, &inputs.paths[0].blob)?) {
++        Ok(extents) => {
++            let pass = extents.iter().zip(&max_mm).all(|(extent, limit)| *extent <= *limit + 1e-6);
++            (Some(extents), if pass { CheckResult::Pass } else { CheckResult::Miss }, Vec::new())
++        }
++        Err(reason) => (None, CheckResult::NotChecked, vec![reason]),
++    };
++    Ok(Check { inputs, measured: None, extents_mm, uncovered, result })
+ }
+ 
+ /// Read-only outcome. Only the matching recomputed variant returns a measurement.
++#[allow(clippy::large_enum_variant)] // `Check` is the public evidence record; indirection would change its API
+ #[derive(Debug, Serialize)]
+ #[serde(tag = "status", rename_all = "snake_case")]
+ pub enum VolumeVerification {
+     LocallyRecomputed { check: Check },
+     Stale { reasons: Vec<String> },
+     ReportedUnverified { reasons: Vec<String> },
+ }
+ 
+ /// Recompute against a pinned current commit. A stored event is only a claim, even if its
+ /// recorded actor and input pins match. This operation neither writes refs nor reuses values.
+@@ -447,20 +538,21 @@ pub(super) fn verify_volume_at(
+     let (fresh, limit) = match recompute_volume(git, &current, item, requirement) {
+         Ok(fresh) => fresh,
+         Err(CheckError::Missing(reason)) => return Ok(VolumeVerification::Stale { reasons: vec![reason] }),
+         Err(error) => return Err(error),
+     };
+     let reasons = stale_reasons(&recorded.inputs, &fresh.inputs);
+     if !reasons.is_empty() {
+         return Ok(VolumeVerification::Stale { reasons });
+     }
+     if recorded.result != fresh.result || recorded.measured != fresh.measured || recorded.uncovered != fresh.uncovered
++        || recorded.extents_mm != fresh.extents_mm
+         || stored.extra.get("max_mm3").and_then(Value::as_f64) != Some(limit)
+     {
+         return Ok(unverified("the stored result does not match the local Engine recomputation"));
+     }
+     Ok(VolumeVerification::LocallyRecomputed { check: fresh })
+ }
+ 
+ /// A Git record may preserve a claim but cannot attest that this application ran it.
+ pub(crate) fn label_git_check(event: &mut Event) {
+     if event.kind == "check" || event.kind.starts_with("check_") || event.extra.contains_key("check") {
+@@ -505,36 +597,77 @@ fn require_single_box(doc: &solidcraft_engine::doc::Document) -> Result<(), Stri
+     if !doc.links.is_empty() || !doc.parts.is_empty() || !doc.components.is_empty()
+         || !doc.occurrences.is_empty() || !doc.configs.is_empty() || doc.marker.is_some()
+         || !matches!(doc.features.as_slice(), [feature] if !feature.suppressed && matches!(feature.kind, FeatureKind::Box { .. }))
+     {
+         return Err("the local volume method only covers a self-contained single box".into());
+     }
+     Ok(())
+ }
+ 
+ fn measure_box(doc: solidcraft_engine::doc::Document) -> Result<f64, String> {
++    measure_box_reply(doc).map(|(volume, _)| volume)
++}
++
++fn single_box_envelope(bytes: &[u8]) -> Result<[f64; 3], String> {
++    let doc = solidcraft_io::read_design(bytes)
++        .map_err(|_| "the pinned blob is not a readable native design".to_string())?;
++    require_single_box(&doc)?;
++    measure_box_extents(doc)
++}
++
++fn measure_box_extents(doc: solidcraft_engine::doc::Document) -> Result<[f64; 3], String> {
++    let (_, bbox) = measure_box_reply(doc)?;
++    extents_from_bbox(bbox.as_ref()).ok_or_else(|| "bounding box unavailable".to_string())
++}
++
++/// The `bbox` member of one `inspect.measure` body as three positive finite extents.
++fn extents_from_bbox(bbox: Option<&Value>) -> Option<[f64; 3]> {
++    let bbox = bbox?;
++    let point = |key: &str| -> Option<[f64; 3]> {
++        let values = bbox.get(key)?.as_array()?;
++        if values.len() != 3 {
++            return None;
++        }
++        let axis = |index: usize| values.get(index)?.as_f64();
++        Some([axis(0)?, axis(1)?, axis(2)?])
++    };
++    let min = point("min")?;
++    let max = point("max")?;
++    let mut extents = [0.0; 3];
++    for (index, extent) in extents.iter_mut().enumerate() {
++        *extent = max[index] - min[index];
++        if !extent.is_finite() || *extent <= 0.0 {
++            return None;
++        }
++    }
++    Some(extents)
++}
++
++/// One `inspect.measure` reply: the pinned volume and the body's raw bounding box.
++fn measure_box_reply(doc: solidcraft_engine::doc::Document) -> Result<(f64, Option<Value>), String> {
+     let mut session = solidcraft_engine::Session::opened(doc, None);
+     if !session.model.param_errors.is_empty()
+         || session.model.results.iter().any(|feature| feature.error.is_some() || feature.warning.is_some() || feature.stale || feature.skipped)
+     {
+         return Err("the pinned design did not evaluate cleanly".into());
+     }
+     let result = session.execute("inspect.measure", &serde_json::json!({}))
+         .map_err(|_| "the Engine could not measure the pinned design".to_string())?;
+     let Some([body]) = result["bodies"].as_array().map(Vec::as_slice) else {
+         return Err("the Engine did not produce exactly one measurable body".into());
+     };
+     if body["closed"].as_bool() != Some(true) {
+         return Err("the Engine body is not closed".into());
+     }
+-    body["volume_mm3"].as_f64().filter(|volume| volume.is_finite() && *volume > 0.0)
+-        .ok_or_else(|| "the Engine did not return a positive finite volume".into())
++    let volume = body["volume_mm3"].as_f64().filter(|volume| volume.is_finite() && *volume > 0.0)
++        .ok_or_else(|| "the Engine did not return a positive finite volume".to_string())?;
++    Ok((volume, body.get("bbox").cloned()))
+ }
+ 
+ /// Whether a recorded check still applies to the current inputs. Matching inputs establish
+ /// applicability; they do not establish that the value came from a trusted executor.
+ pub fn applies(recorded: &Inputs, current: &Inputs) -> bool {
+     stale_reasons(recorded, current).is_empty()
+ }
+ 
+ fn same_pins<T: Ord>(left: &[T], right: &[T]) -> bool {
+     let mut left: Vec<_> = left.iter().collect();
+@@ -830,11 +963,242 @@ mod tests {
+     #[test]
+     fn invalid_mass_or_limit_is_never_a_pass_or_miss() {
+         for mass in [-1.0, f64::NAN, f64::INFINITY] {
+             assert!(matches!(mass_outcome(50.0, &Mass::Measured(mass)), MassOutcome::NotChecked(_)));
+             assert!(matches!(mass_outcome(50.0, &Mass::Declared { mass, confirmed: true }), MassOutcome::NotChecked(_)));
+         }
+         for limit in [-1.0, f64::NAN, f64::INFINITY] {
+             assert!(matches!(mass_outcome(limit, &Mass::Measured(10.0)), MassOutcome::NotChecked(_)));
+         }
+     }
++
++    const ENVELOPE_GOAL: &str = "goal";
++    const ENVELOPE_REQUIREMENT: &str = "requirement";
++
++    fn box_design(length: u32, width: u32, height: u32) -> Vec<u8> {
++        let mut design = solidcraft_engine::Session::default();
++        design
++            .execute("solid.box", &serde_json::json!({"length": length, "width": width, "height": height}))
++            .unwrap();
++        solidcraft_io::write_design(&design.doc)
++    }
++
++    fn sketch_design() -> Vec<u8> {
++        let mut design = solidcraft_engine::Session::default();
++        design.execute("sketch.create", &serde_json::json!({"plane": "XY"})).unwrap();
++        design
++            .execute("sketch.rectangle.two_point", &serde_json::json!({"p0": [0, 0], "p1": [20, 30]}))
++            .unwrap();
++        solidcraft_io::write_design(&design.doc)
++    }
++
++    fn envelope_requirement(max_mm: [f64; 3]) -> crate::work_items::Item {
++        let mut rule = crate::work_items::Item::new(
++            ENVELOPE_REQUIREMENT.into(),
++            "requirement",
++            "Envelope limit".into(),
++        );
++        rule.extra.insert("envelope".into(), serde_json::json!({"path": "Bracket.sc", "max_mm": max_mm}));
++        rule
++    }
++
++    fn volume_requirement(max_mm3: f64) -> crate::work_items::Item {
++        let mut rule = crate::work_items::Item::new(
++            ENVELOPE_REQUIREMENT.into(),
++            "requirement",
++            "Volume limit".into(),
++        );
++        rule.extra.insert("volume_limit".into(), serde_json::json!({"path": "Bracket.sc", "max_mm3": max_mm3}));
++        rule
++    }
++
++    /// A project with one box design and a goal that links (or does not link) its requirement.
++    fn envelope_project(
++        design: &[u8],
++        requirement: crate::work_items::Item,
++        linked: bool,
++    ) -> (std::path::PathBuf, Git, String) {
++        use crate::work_items::{Item, Link};
++        let root = crate::work_items::test_support::scratch_repo();
++        std::fs::write(root.join("Bracket.sc"), design).unwrap();
++        let git = Git::open(&root).unwrap();
++        git.text(&["add", "-A"]).unwrap();
++        git.text(&["commit", "-qm", "envelope fixture"]).unwrap();
++        let head = git.resolve("HEAD").unwrap();
++        let mut goal = Item::new(ENVELOPE_GOAL.into(), "goal", "Envelope goal".into());
++        if linked {
++            goal.links.push(Link {
++                rel: "requires".into(),
++                id: ENVELOPE_REQUIREMENT.into(),
++                extra: Default::default(),
++            });
++        }
++        let tree = git
++            .tree_from(
++                Some(&head),
++                &[
++                    (Item::path(ENVELOPE_GOAL), Some(format::item_bytes(&goal).unwrap())),
++                    (Item::path(ENVELOPE_REQUIREMENT), Some(format::item_bytes(&requirement).unwrap())),
++                ],
++            )
++            .unwrap();
++        let tip = git.commit_object(&tree, std::slice::from_ref(&head), "envelope candidate").unwrap();
++        (root, git, tip)
++    }
++
++    fn assert_extents(actual: [f64; 3], expected: [f64; 3]) {
++        for (actual, expected) in actual.into_iter().zip(expected) {
++            assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
++        }
++    }
++
++    #[test]
++    fn an_envelope_that_fits_passes() {
++        let (root, git, tip) =
++            envelope_project(&box_design(20, 30, 40), envelope_requirement([20.0, 30.0, 40.0]), true);
++        let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
++        assert_eq!(check.result, CheckResult::Pass);
++        assert_eq!(check.measured, None);
++        assert_extents(check.extents_mm.unwrap(), [20.0, 30.0, 40.0]);
++        assert!(check.uncovered.is_empty());
++        assert_eq!(check.inputs.method, ENVELOPE_METHOD);
++        assert_eq!(check.inputs.units, "mm");
++        assert_eq!(check.inputs.version, VOLUME_ENGINE);
++        assert_eq!(check.inputs.selection, Value::String("whole_design".into()));
++        assert_eq!(check.inputs.paths.len(), 1);
++        assert_eq!(check.inputs.paths[0].path, "Bracket.sc");
++        assert_eq!(check.inputs.paths[0].blob, git.resolve(&format!("{tip}:Bracket.sc")).unwrap());
++        assert_eq!(
++            check.inputs.requirements,
++            [RequirementPin {
++                id: ENVELOPE_REQUIREMENT.into(),
++                blob: git.resolve(&format!("{tip}:{}", format::Item::path(ENVELOPE_REQUIREMENT))).unwrap(),
++            }]
++        );
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn an_envelope_miss_on_one_axis_misses() {
++        let (root, git, tip) =
++            envelope_project(&box_design(20, 30, 40), envelope_requirement([20.0, 29.0, 40.0]), true);
++        let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
++        assert_eq!(check.result, CheckResult::Miss);
++        assert_eq!(check.measured, None);
++        assert_extents(check.extents_mm.unwrap(), [20.0, 30.0, 40.0]);
++        assert!(check.uncovered.is_empty());
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn axes_are_not_reordered() {
++        let (root, git, tip) =
++            envelope_project(&box_design(20, 30, 40), envelope_requirement([40.0, 30.0, 20.0]), true);
++        let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
++        assert_eq!(check.result, CheckResult::Miss, "sorting limits would let the 40 mm Z extent pass");
++        assert_extents(check.extents_mm.unwrap(), [20.0, 30.0, 40.0]);
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn a_limit_exactly_equal_to_the_extent_passes() {
++        let (root, git, tip) =
++            envelope_project(&box_design(20, 30, 40), envelope_requirement([20.0, 35.0, 45.0]), true);
++        let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
++        assert_eq!(check.result, CheckResult::Pass, "the X limit equals the X extent exactly");
++        assert_extents(check.extents_mm.unwrap(), [20.0, 30.0, 40.0]);
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn a_manual_requirement_is_uncovered() {
++        let manual = crate::work_items::Item::new(
++            ENVELOPE_REQUIREMENT.into(),
++            "requirement",
++            "Manual requirement".into(),
++        );
++        let (root, git, tip) = envelope_project(&box_design(20, 30, 40), manual, true);
++        let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
++        assert_eq!(check.result, CheckResult::Manual);
++        assert_eq!(check.measured, None);
++        assert_eq!(check.extents_mm, None);
++        assert_eq!(check.uncovered, vec!["no measurable constraint".to_string()]);
++        assert!(check.inputs.paths.is_empty());
++        assert_eq!(check.inputs.method, ENVELOPE_METHOD);
++        assert_eq!(check.inputs.units, "mm");
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn a_sketch_design_is_not_checked() {
++        let sketch = sketch_design();
++        let (root, git, tip) =
++            envelope_project(&sketch, envelope_requirement([20.0, 30.0, 40.0]), true);
++        let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
++        assert_eq!(check.result, CheckResult::NotChecked);
++        assert_eq!(check.measured, None);
++        assert_eq!(check.extents_mm, None);
++        assert_eq!(
++            check.uncovered,
++            vec![single_box_volume(&sketch).unwrap_err()],
++            "the envelope must refuse a sketch the way the volume path does"
++        );
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn a_goal_that_does_not_require_it_is_refused() {
++        let (root, git, tip) =
++            envelope_project(&box_design(20, 30, 40), envelope_requirement([20.0, 30.0, 40.0]), false);
++        let error = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap_err();
++        assert!(matches!(error, CheckError::Missing(_)), "{error:?}");
++        assert!(error.to_string().contains("not linked"), "{error}");
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn the_volume_path_is_unchanged_through_measure_constraint() {
++        let (root, git, tip) =
++            envelope_project(&box_design(20, 30, 40), volume_requirement(24_000.0), true);
++        let (direct, _) = recompute_volume(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
++        let dispatched = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
++        assert_eq!(dispatched, direct);
++        assert_eq!(dispatched.inputs.method, VOLUME_METHOD);
++        assert_eq!(dispatched.inputs.units, "mm3");
++        assert_eq!(dispatched.extents_mm, None);
++        assert!((dispatched.measured.unwrap() - 24_000.0).abs() < 1e-6);
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn a_missing_or_invalid_bounding_box_has_no_extents() {
++        assert_eq!(extents_from_bbox(None), None);
++        let bbox = serde_json::json!({"min": [0.0, 0.0, 0.0], "max": [20.0, 30.0, 40.0]});
++        assert_eq!(extents_from_bbox(Some(&bbox)), Some([20.0, 30.0, 40.0]));
++        for bbox in [
++            serde_json::json!({"min": [0.0, 0.0, 0.0]}),
++            serde_json::json!({"max": [20.0, 30.0, 40.0]}),
++            serde_json::json!({"min": [0.0, 0.0, 0.0], "max": [20.0, 0.0, 40.0]}),
++            serde_json::json!({"min": [0.0, 0.0, 0.0], "max": [20.0, 30.0]}),
++            serde_json::json!({"min": [0.0, 0.0, 0.0], "max": [20.0, 30.0, "40"]}),
++            serde_json::json!({"min": [0.0, 0.0, 0.0, 0.0], "max": [20.0, 30.0, 40.0, 0.0]}),
++            serde_json::json!({"min": [-1.0e308, 0.0, 0.0], "max": [1.0e308, 30.0, 40.0]}),
++        ] {
++            assert_eq!(extents_from_bbox(Some(&bbox)), None, "{bbox}");
++        }
++    }
++
++    #[test]
++    fn a_check_without_extents_serializes_as_before() {
++        let legacy = r#"{"inputs":{"paths":[],"requirements":[],"selection":null,"method":"m","version":"1","units":"mm3"},"measured":1.0,"uncovered":["stress not measured"],"result":"pass"}"#;
++        let check: Check = serde_json::from_str(legacy).unwrap();
++        assert_eq!(check.extents_mm, None);
++        assert_eq!(serde_json::to_string(&check).unwrap(), legacy, "a legacy check must round-trip byte for byte");
++        assert!(serde_json::to_value(&check).unwrap().get("extents_mm").is_none());
++
++        let mut with = check;
++        with.extents_mm = Some([20.0, 30.0, 40.0]);
++        let encoded = serde_json::to_string(&with).unwrap();
++        assert!(encoded.contains(r#""extents_mm":[20.0,30.0,40.0]"#), "{encoded}");
++        assert_eq!(serde_json::from_str::<Check>(&encoded).unwrap(), with);
++    }
+ }
+diff --git a/desktop/crates/project/src/work_items/panel_history_snapshot.rs b/desktop/crates/project/src/work_items/panel_history_snapshot.rs
+index 76d5215..252d4f6 100644
+--- a/desktop/crates/project/src/work_items/panel_history_snapshot.rs
++++ b/desktop/crates/project/src/work_items/panel_history_snapshot.rs
+@@ -934,21 +934,21 @@ mod tests {
+         rows.push((false, DeliveryResultEvidence {
+             path: "check".into(), kind: "check_measurement".into(), actor: "intcad.engine".into(),
+             actor_provenance: "reported_unverified", candidate: None, requirement: None,
+             applicability: check::VolumeVerification::LocallyRecomputed {
+                 check: check::Check {
+                     inputs: check::Inputs {
+                         paths: Vec::new(), requirements: Vec::new(),
+                         selection: serde_json::Value::Null, method: "m".into(), version: "1".into(),
+                         units: "mm3".into(),
+                     },
+-                    measured: Some(1.0), uncovered: Vec::new(), result: check::CheckResult::Pass,
++                    measured: Some(1.0), extents_mm: None, uncovered: Vec::new(), result: check::CheckResult::Pass,
+                 },
+             },
+         }));
+         let (bounded, overflow) = bounded_evidence(rows);
+         assert!(overflow);
+         assert_eq!(bounded.len(), 32);
+         assert!(matches!(bounded[0].applicability, check::VolumeVerification::LocallyRecomputed { .. }));
+         assert_eq!(bounded.iter().filter(|row| matches!(
+             row.applicability, check::VolumeVerification::LocallyRecomputed { .. })).count(), 1);
+     }
+@@ -1016,21 +1016,21 @@ mod tests {
+             .bounded_reads(Instant::now() + Duration::from_secs(1), 0);
+         let check = check::Check {
+             inputs: check::Inputs {
+                 paths: Vec::new(),
+                 requirements: vec![check::RequirementPin {
+                     id: "requirement".into(), blob: "a".repeat(40),
+                 }],
+                 selection: serde_json::Value::Null, method: "m".into(), version: "1".into(),
+                 units: "mm3".into(),
+             },
+-            measured: Some(1.0), uncovered: Vec::new(), result: check::CheckResult::Miss,
++            measured: Some(1.0), extents_mm: None, uncovered: Vec::new(), result: check::CheckResult::Miss,
+         };
+         let mut event = Event::new("check_measurement", "intcad.engine".into(), None);
+         event.extra.insert("check".into(), serde_json::json!(check));
+         let row = DeliverySnapshotActivity { path: Item::event_path("item", "check"), event };
+         let request = DeliveryResultRequest {
+             id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
+             target: "refs/heads/main".into(), receipt_path: "r".into(), operation: DeliveryChange::Undo,
+             parent: "a".repeat(40), commit: "b".repeat(40),
+         };
+         let evidence = measurement_evidence(&git, &request, &row, "check").unwrap();
+diff --git a/desktop/crates/project/tests/work_items_git.rs b/desktop/crates/project/tests/work_items_git.rs
+index 873840f..4dcea65 100644
+--- a/desktop/crates/project/tests/work_items_git.rs
++++ b/desktop/crates/project/tests/work_items_git.rs
+@@ -3318,20 +3318,21 @@ fn a_check_records_its_inputs_and_stales_only_when_an_input_changes() {
+         }],
+         requirements: vec![],
+         selection: serde_json::Value::Null,
+         method: "measure".into(),
+         version: "1".into(),
+         units: "mm".into(),
+     };
+     let check = work_items::Check {
+         inputs: inputs.clone(),
+         measured: Some(12.0),
++        extents_mm: None,
+         uncovered: vec!["stress is not measured".into()],
+         result: work_items::CheckResult::Pass,
+     };
+     let action = format::new_id();
+     let commit =
+         work_items::check::record_report(&repo.path, &id, "operator", &check, Some(&action)).unwrap();
+     assert!(commit.recorded);
+     let again =
+         work_items::check::record_report(&repo.path, &id, "operator", &check, Some(&action)).unwrap();
+     assert!(!again.recorded);

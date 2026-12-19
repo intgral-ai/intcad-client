@@ -1,0 +1,1054 @@
+# Review package: e0f3f33..HEAD
+
+## Commits
+5d15446 Create Work Items on the right base, attributed to their actor
+61db354 Test create bases and attributed writes in the store
+
+## Files changed
+ desktop/crates/project/src/work_items/actor.rs  |  57 +++++-
+ desktop/crates/project/src/work_items/policy.rs |  77 ++++++-
+ desktop/crates/project/src/work_items/store.rs  | 259 ++++++++++++++++++++++--
+ desktop/crates/project/tests/work_items_git.rs  | 235 ++++++++++++++++++++-
+ 4 files changed, 590 insertions(+), 38 deletions(-)
+
+## Diff
+diff --git a/desktop/crates/project/src/work_items/actor.rs b/desktop/crates/project/src/work_items/actor.rs
+index 6d211dc..d43aafd 100644
+--- a/desktop/crates/project/src/work_items/actor.rs
++++ b/desktop/crates/project/src/work_items/actor.rs
+@@ -75,57 +75,73 @@ impl Actor {
+ 
+     /// The provenance an event records: reported by the actor, not measured by the app.
+     pub fn provenance(&self) -> &'static str {
+         match self.kind {
+             ActorKind::Human => "human_reported_unverified",
+             ActorKind::Agent => "agent_reported_unverified",
+         }
+     }
+ }
+ 
+-/// The actor a Work Items commit names in its trailers, if it names one.
++/// The actor a Work Items commit names in its trailers, if it names one. A final trailer
++/// paragraph with a repeated actor or agent line, or an agent before its actor, names nobody.
+ pub fn actor_of_commit(message: &str) -> Option<Actor> {
+     let mut trailers = message
+         .lines()
+         .rev()
+         .take_while(|line| !line.trim().is_empty())
+         .collect::<Vec<_>>();
+     trailers.reverse();
+-    let actor = trailers.iter().rposition(|line| line.starts_with(ACTOR_TRAILER))?;
+-    let account = trailers[actor].strip_prefix(ACTOR_TRAILER)?;
+-    let agent = trailers[actor + 1..].iter().find_map(|line| line.strip_prefix(AGENT_TRAILER));
++    let mut account = None;
++    let mut agent = None;
++    for line in trailers {
++        if let Some(found) = line.strip_prefix(ACTOR_TRAILER) {
++            if account.is_some() {
++                return None;
++            }
++            account = Some(found);
++        } else if let Some(found) = line.strip_prefix(AGENT_TRAILER) {
++            if agent.is_some() || account.is_none() {
++                return None;
++            }
++            agent = Some(found);
++        }
++    }
+     match agent {
+-        Some(agent) => Actor::agent(account, agent).ok(),
+-        None => Actor::human(account).ok(),
++        Some(agent) => Actor::agent(account?, agent).ok(),
++        None => Actor::human(account?).ok(),
+     }
+ }
+ 
+ /// One account name: the signed-in person, or a refusal when nobody is signed in.
+ fn account_name(account: &str) -> Result<String, &'static str> {
+     if account.is_empty() {
+         return Err(SIGN_IN_REFUSAL);
+     }
+     clean_name(account).ok_or(ACCOUNT_REFUSAL)
+ }
+ 
+ /// One agent name: bounded, one line, and never containing the trailer's colon.
+ fn agent_name(agent: &str) -> Result<String, &'static str> {
+     match clean_name(agent) {
+         Some(agent) if !agent.contains(':') => Ok(agent),
+         _ => Err(AGENT_REFUSAL),
+     }
+ }
+ 
+-/// A name that fits on one trailer line: non-empty, at most 200 bytes, no control characters.
++/// A name that fits on one trailer line: not blank, at most 200 bytes, no control characters.
+ fn clean_name(name: &str) -> Option<String> {
+-    (!name.is_empty() && name.len() <= MAX_NAME_BYTES && !name.chars().any(char::is_control))
+-        .then(|| name.to_owned())
++    (!name.is_empty()
++        && !name.trim().is_empty()
++        && name.len() <= MAX_NAME_BYTES
++        && !name.chars().any(char::is_control))
++    .then(|| name.to_owned())
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
+     #[test]
+     fn human_and_agent_trailers_round_trip() {
+         let human = Actor::human("alice").unwrap();
+         assert_eq!(human.kind, ActorKind::Human);
+@@ -165,20 +181,43 @@ mod tests {
+         assert!(Actor::agent("alice", "x\ny").is_err());
+     }
+ 
+     #[test]
+     fn a_message_without_trailers_has_no_actor() {
+         assert_eq!(actor_of_commit("Work Items: create definition\n"), None);
+         assert_eq!(actor_of_commit(""), None);
+         assert_eq!(actor_of_commit("Work-Items-Agent: claude\n"), None);
+     }
+ 
++    #[test]
++    fn repeated_or_misordered_trailers_have_no_actor() {
++        let duplicate_actor =
++            "Work Items: create definition\n\nWork-Items-Actor: alice\nWork-Items-Actor: bob\n";
++        assert_eq!(actor_of_commit(duplicate_actor), None);
++        let duplicate_agent = "Work Items: create definition\n\nWork-Items-Actor: alice\n\
++            Work-Items-Agent: claude\nWork-Items-Agent: opus\n";
++        assert_eq!(actor_of_commit(duplicate_agent), None);
++        let agent_before_actor = "Work Items: create definition\n\nWork-Items-Agent: claude\n\
++            Work-Items-Actor: alice\n";
++        assert_eq!(actor_of_commit(agent_before_actor), None);
++        let agent_before_a_later_actor =
++            "Work Items: create definition\n\nWork-Items-Agent: claude\nWork-Items-Actor: alice\nWork-Items-Actor: bob\n";
++        assert_eq!(actor_of_commit(agent_before_a_later_actor), None);
++    }
++
++    #[test]
++    fn whitespace_only_names_are_refused() {
++        assert!(Actor::human("   ").is_err());
++        assert!(Actor::agent("   ", "claude").is_err());
++        assert!(Actor::agent("alice", "   ").is_err());
++    }
++
+     #[test]
+     fn names_are_bounded_and_an_agent_name_has_no_colon() {
+         assert!(Actor::human(&"a".repeat(200)).is_ok());
+         assert!(Actor::human(&"a".repeat(201)).is_err());
+         assert!(Actor::agent("alice", &"a".repeat(200)).is_ok());
+         assert!(Actor::agent("alice", &"a".repeat(201)).is_err());
+         assert!(Actor::agent("alice", "claude:opus").is_err());
+         assert_eq!(
+             Actor::agent("alice", ""),
+             Err("the agent name must be 1–200 bytes on one line, with no control characters or colons")
+diff --git a/desktop/crates/project/src/work_items/policy.rs b/desktop/crates/project/src/work_items/policy.rs
+index c807fdd..f2b167c 100644
+--- a/desktop/crates/project/src/work_items/policy.rs
++++ b/desktop/crates/project/src/work_items/policy.rs
+@@ -22,20 +22,22 @@ const SET_DELIVERY_TARGET: &str = "only a person sets a goal's delivery target";
+ const CONFIRMED_REQUIREMENT: &str =
+     "an agent cannot change a confirmed requirement; open a decision";
+ /// The refusal for an agent removing a requirement from a goal.
+ const REMOVE_GOAL_REQUIREMENT: &str = "only a person can remove a goal's requirement";
+ /// The refusal for editing a decision that already has a choice.
+ const DECISION_RESOLVED: &str = "this decision is resolved; open a new one";
+ /// The refusal for an agent adding a choice to a decision.
+ const CHOOSE_DECISION: &str = "only a person chooses in a decision";
+ /// The refusal for an agent closing or delivering without enough evidence.
+ const GATE_UNSATISFIED: &str = "the evidence gate is not satisfied; open a decision";
++/// The refusal for changing what kind of Work Item a branch holds.
++const KIND_CHANGE: &str = "a Work Item's kind cannot change";
+ 
+ /// One Work Item change whose write the policy must allow or refuse.
+ #[derive(Clone, Copy, Debug)]
+ pub enum Change<'a> {
+     /// Create an item of `kind` from its definition bytes.
+     Create { kind: &'a str, after: &'a [u8] },
+     /// Replace an item's definition, given the bytes before and after the edit.
+     Edit { before: &'a [u8], after: &'a [u8] },
+     /// Mark a requirement as confirmed.
+     ConfirmRequirement { before: &'a [u8] },
+@@ -98,21 +100,25 @@ pub fn authorize(actor: &Actor, change: &Change<'_>) -> Result<(), Refusal> {
+ 
+ /// A kind's typed members, or none when the kind has no typed membership.
+ enum Members {
+     Requirement(RequirementSpec),
+     Decision(DecisionSpec),
+     Goal(GoalSpec),
+     None,
+ }
+ 
+ fn authorize_create(actor: &Actor, kind: &str, after: &[u8]) -> Result<(), Refusal> {
+-    let members = read_members(kind, after).map_err(|member| malformed(actor, member))?;
++    let item = parse_item(after).map_err(|_| malformed(actor, "item"))?;
++    if item.kind != kind {
++        return Err(refusal(KIND_CHANGE));
++    }
++    let members = read_members(&item.kind, after).map_err(|member| malformed(actor, member))?;
+     if !actor.is_agent() {
+         return Ok(());
+     }
+     match members {
+         Members::Requirement(spec) => {
+             if spec.state != RequirementState::Pending || spec.confirmed_by.is_some() {
+                 return Err(refusal(PROPOSE_REQUIREMENT));
+             }
+         }
+         Members::Decision(spec) => {
+@@ -137,21 +143,21 @@ fn authorize_edit(actor: &Actor, before: &[u8], after: &[u8]) -> Result<(), Refu
+         authorize_human_edit(before, after)
+     }
+ }
+ 
+ /// An agent may edit a pending requirement, add goal links, and refine an open decision, but it
+ /// may not confirm, choose, set a target, weaken, or repair a malformed item.
+ fn authorize_agent_edit(before: &[u8], after: &[u8]) -> Result<(), Refusal> {
+     let before_item = parse_item(before).map_err(|_| repair("item"))?;
+     let after_item = parse_item(after).map_err(|_| repair("item"))?;
+     if before_item.kind != after_item.kind {
+-        return Err(repair("kind"));
++        return Err(refusal(KIND_CHANGE));
+     }
+     let before_members = read_members(&before_item.kind, before).map_err(repair)?;
+     let after_members = read_members(&before_item.kind, after).map_err(repair)?;
+     match (before_members, after_members) {
+         (Members::Requirement(before_spec), Members::Requirement(after_spec)) => {
+             if before_spec.state == RequirementState::Confirmed {
+                 return Err(refusal(CONFIRMED_REQUIREMENT));
+             }
+             if after_spec.state == RequirementState::Confirmed || after_spec.confirmed_by.is_some() {
+                 return Err(refusal(PROPOSE_REQUIREMENT));
+@@ -180,42 +186,55 @@ fn authorize_agent_edit(before: &[u8], after: &[u8]) -> Result<(), Refusal> {
+     Ok(())
+ }
+ 
+ /// A person may make any edit today, including repairing a malformed item, but no edit may leave
+ /// a malformed typed member behind or change an item's kind or a resolved decision.
+ fn authorize_human_edit(before: &[u8], after: &[u8]) -> Result<(), Refusal> {
+     let after_item = parse_item(after).map_err(|_| leave_malformed("item"))?;
+     let before_item = parse_item(before);
+     let kind = match &before_item {
+         Ok(item) if item.kind == after_item.kind => item.kind.as_str(),
+-        Ok(_) => return Err(leave_malformed("kind")),
++        Ok(_) => return Err(refusal(KIND_CHANGE)),
+         Err(_) => after_item.kind.as_str(),
+     };
+     let after_members = read_members(kind, after).map_err(leave_malformed)?;
+     let Ok(before_item) = &before_item else {
+         return Ok(());
+     };
+     if let (Ok(Members::Decision(before_spec)), Members::Decision(_)) =
+         (read_members(&before_item.kind, before), after_members)
+         && before_spec.choice.is_some()
+     {
+         return Err(refusal(DECISION_RESOLVED));
+     }
+     Ok(())
+ }
+ 
+ fn authorize_choose(actor: &Actor, before: &[u8]) -> Result<(), Refusal> {
+     require_person(actor)?;
+-    if matches!(kinds::decision(before), Ok(spec) if spec.choice.is_some()) {
+-        return Err(refusal(DECISION_RESOLVED));
++    let item = parse_item(before)
++        .map_err(|_| refusal("this decision has a malformed item member; repair it first"))?;
++    if item.kind != "decision" {
++        return Err(refusal(
++            "this decision has a malformed kind member; repair it first",
++        ));
++    }
++    match kinds::decision(before) {
++        Ok(spec) if spec.choice.is_some() => Err(refusal(DECISION_RESOLVED)),
++        Ok(_) => Ok(()),
++        Err(KindError::Malformed { member, .. }) => Err(refusal(format!(
++            "this decision has a malformed {member} member; repair it first"
++        ))),
++        Err(KindError::WrongKind) => Err(refusal(
++            "this decision has a malformed kind member; repair it first",
++        )),
+     }
+-    Ok(())
+ }
+ 
+ fn authorize_gate(actor: &Actor, gate: &GateSummary) -> Result<(), Refusal> {
+     if actor.is_agent() && !(gate.satisfied && gate.confirmed_requirements >= 1) {
+         return Err(refusal(GATE_UNSATISFIED));
+     }
+     Ok(())
+ }
+ 
+ fn require_person(actor: &Actor) -> Result<(), Refusal> {
+@@ -837,20 +856,66 @@ mod tests {
+                 &human(),
+                 &Change::Create {
+                     kind: "requirement",
+                     after: &malformed
+                 }
+             )),
+             text
+         );
+     }
+ 
++    #[test]
++    fn a_kind_change_is_refused_for_both_actors() {
++        let text = "a Work Item's kind cannot change";
++        let requirement = requirement(RequirementState::Pending, None);
++        let goal = goal(None, &[]);
++
++        for actor in [human(), agent()] {
++            assert_eq!(
++                refused(authorize(
++                    &actor,
++                    &Change::Edit {
++                        before: &requirement,
++                        after: &goal
++                    }
++                )),
++                text
++            );
++        }
++    }
++
++    #[test]
++    fn choosing_in_a_malformed_decision_is_refused_for_a_person() {
++        let malformed = serde_json::to_vec(&json!({
++            "v": 1,
++            "id": ID,
++            "kind": "decision",
++            "title": "Bad choice",
++            "choice": {}
++        }))
++        .unwrap();
++        assert_eq!(
++            refused(authorize(
++                &human(),
++                &Change::ChooseDecision { before: &malformed }
++            )),
++            "this decision has a malformed choice member; repair it first"
++        );
++        assert_eq!(
++            refused(authorize(
++                &human(),
++                &Change::ChooseDecision { before: b"{" }
++            )),
++            "this decision has a malformed item member; repair it first"
++        );
++    }
++
+     #[test]
+     fn a_ticket_has_no_typed_restrictions() {
+         let ticket = item_bytes("ticket", |_| {});
+         let linked = item_bytes("ticket", |item| {
+             item.links.push(Link {
+                 rel: "parent".into(),
+                 id: OTHER_ID.into(),
+                 extra: Map::new(),
+             });
+         });
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index 2276bcf..d6e38c6 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -2,23 +2,29 @@
+ 
+ use std::collections::{BTreeMap, BTreeSet};
+ use std::fmt;
+ use std::path::{Path, PathBuf};
+ 
+ use serde::Serialize;
+ use serde_json::{Map, Value};
+ use sha2::{Digest, Sha256};
+ 
+ use super::action::{self, ActionError};
++use super::actor::Actor;
+ use super::format::{self, Event, FormatError, Item, KINDS, Link};
+ use super::git::{Git, GitError};
++use super::kinds;
+ use super::lock;
++use super::policy::{self, Change, Refusal};
++
++/// The refusal for changing what kind of Work Item a branch holds.
++const KIND_CHANGE: &str = "a Work Item's kind cannot change";
+ 
+ /// Why the store refused an operation.
+ #[derive(Debug)]
+ pub enum StoreError {
+     /// The folder is not a project or has an ambiguous repository root.
+     NotAProject(String),
+     /// Git was unavailable or refused a command.
+     Git(GitError),
+     /// A definition or event is malformed.
+     Format(FormatError),
+@@ -27,20 +33,22 @@ pub enum StoreError {
+     /// The named item or branch does not exist.
+     Missing(String),
+     /// The caller's expected revision no longer matches the branch.
+     Conflict {
+         ref_name: String,
+         expected: String,
+         found: String,
+     },
+     /// An action could not be recorded.
+     Action(ActionError),
++    /// The policy refused the change, with its text unchanged.
++    Refused(String),
+     /// Another writer holds the project lock.
+     Lock(lock::LockError),
+     /// A file could not be read or written.
+     Io(String),
+     /// The `git` executable could not be started at all (usually it is not installed).
+     GitMissing(String),
+ }
+ 
+ impl fmt::Display for StoreError {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+@@ -56,20 +64,21 @@ impl fmt::Display for StoreError {
+             Self::Missing(id) => write!(f, "`{id}` does not exist as a Work Item definition"),
+             Self::Conflict {
+                 ref_name,
+                 expected,
+                 found,
+             } => write!(
+                 f,
+                 "`{ref_name}` moved from {expected} to {found}; reload the item before recording"
+             ),
+             Self::Action(error) => write!(f, "{error}"),
++            Self::Refused(message) => write!(f, "{message}"),
+             Self::Lock(error) => write!(f, "{error}"),
+             Self::Io(message) => write!(f, "{message}"),
+             Self::GitMissing(message) => write!(f, "{message}; install Git to use versioned Work Items"),
+         }
+     }
+ }
+ 
+ impl std::error::Error for StoreError {}
+ 
+ impl StoreError {
+@@ -91,20 +100,25 @@ impl From<GitError> for StoreError {
+ impl From<FormatError> for StoreError {
+     fn from(error: FormatError) -> Self {
+         Self::Format(error)
+     }
+ }
+ impl From<ActionError> for StoreError {
+     fn from(error: ActionError) -> Self {
+         Self::Action(error)
+     }
+ }
++impl From<Refusal> for StoreError {
++    fn from(error: Refusal) -> Self {
++        Self::Refused(error.0)
++    }
++}
+ impl From<lock::LockError> for StoreError {
+     fn from(error: lock::LockError) -> Self {
+         Self::Lock(error)
+     }
+ }
+ 
+ /// What a caller may create. Unknown extension members are preserved.
+ #[derive(Clone, Debug, Default)]
+ pub struct CreateDraft {
+     pub kind: String,
+@@ -538,20 +552,96 @@ impl WorkItems {
+     }
+ 
+     /// Check ref names only; this does not need objects in a partial clone.
+     pub(super) fn has_task_refs(&self) -> Result<bool, StoreError> {
+         Ok(self.git.refs(&["refs/heads/task", "refs/remotes"])?.iter()
+             .any(|(name, _)| task_ref_parts(name).is_some_and(|(_, id)| !id.is_empty())))
+     }
+ 
+     /// Create one definition and its task branch in a single commit. The ref must not exist.
+     pub fn create(&self, draft: CreateDraft) -> Result<Created, StoreError> {
++        let (item, bytes, ref_name) = self.prepare_create(draft)?;
++        let message = format!(
++            "Work Items: create {} {}: {}\n",
++            item.kind,
++            item.key.as_deref().unwrap_or(&item.id),
++            item.title
++        );
++        let result = action::commit_on_ref(
++            &self.git,
++            &ref_name,
++            Some("HEAD"),
++            &[(Item::path(&item.id), Some(bytes))],
++            &message,
++            true,
++        )?;
++        Ok(Created {
++            item,
++            branch: ref_name,
++            commit: result.commit,
++            tree: result.tree,
++        })
++    }
++
++    /// Create one definition for an actor: authorize it, base it on the right branch, then
++    /// record it with the actor's trailers. The caller cannot choose the base.
++    pub fn create_as(&self, actor: &Actor, draft: CreateDraft) -> Result<Created, StoreError> {
++        let (prepared, bytes, ref_name) = self.prepare_create(draft)?;
++        // These bytes are authoritative: parse them before any typed kind reader, so a caller
++        // that disagrees with them cannot get a different kind past the policy.
++        let item = format::parse_item(&bytes)?;
++        if item.id != prepared.id {
++            return Err(StoreError::Format(FormatError::Missing(
++                "id",
++                format!("{} does not match {}", item.id, prepared.id),
++            )));
++        }
++        policy::authorize(
++            actor,
++            &Change::Create {
++                kind: &prepared.kind,
++                after: &bytes,
++            },
++        )?;
++        let delivery_target = if item.kind == "goal" {
++            kinds::goal(&bytes)
++                .map_err(|error| StoreError::Refused(error.to_string()))?
++                .delivery_target
++        } else {
++            None
++        };
++        let base = self.base_for_target(&item.kind, &item.links, delivery_target.as_deref())?;
++        let message = format!(
++            "Work Items: create {} {}: {}\n\n{}",
++            item.kind,
++            item.key.as_deref().unwrap_or(&item.id),
++            item.title,
++            actor.trailers()
++        );
++        let result = action::commit_on_ref(
++            &self.git,
++            &ref_name,
++            Some(&base),
++            &[(Item::path(&item.id), Some(bytes))],
++            &message,
++            true,
++        )?;
++        Ok(Created {
++            item,
++            branch: ref_name,
++            commit: result.commit,
++            tree: result.tree,
++        })
++    }
++
++    /// Validate a draft and build its definition bytes without writing anything.
++    fn prepare_create(&self, draft: CreateDraft) -> Result<(Item, Vec<u8>, String), StoreError> {
+         if !KINDS.contains(&draft.kind.as_str()) {
+             return Err(StoreError::NotAProject(format!(
+                 "`{}` is not a Work Item kind; use goal, ticket, requirement or decision",
+                 draft.kind
+             )));
+         }
+         let title = draft.title.trim().to_string();
+         if title.is_empty() {
+             return Err(StoreError::NotAProject("an item needs a title".into()));
+         }
+@@ -565,53 +655,90 @@ impl WorkItems {
+                     .iter()
+                     .find_map(|found| found.item.as_ref().and_then(|item| item.key.clone()))
+             })
+             .collect();
+         let key = Some(
+             draft
+                 .key
+                 .filter(|key| !key.trim().is_empty())
+                 .unwrap_or_else(|| format::next_key(&draft.kind, &taken)),
+         );
+-        let mut item = Item::new(id.clone(), &draft.kind, title.clone());
++        let mut item = Item::new(id.clone(), &draft.kind, title);
+         item.key = key;
+         item.description = draft.description;
+         item.links = draft.links;
+         item.extra = draft.extra;
+         item.validate()?;
+         let bytes = format::item_bytes(&item)?;
+         let ref_name = task_ref(&id);
+         if self.git.ref_target(&ref_name)?.is_some() {
+             return Err(StoreError::Action(ActionError::Verification(format!(
+                 "`{ref_name}` already exists"
+             ))));
+         }
+-        let message = format!(
+-            "Work Items: create {} {}: {}\n",
+-            item.kind,
+-            item.key.as_deref().unwrap_or(&id),
+-            title
+-        );
+-        let result = action::commit_on_ref(
+-            &self.git,
+-            &ref_name,
+-            Some("HEAD"),
+-            &[(Item::path(&id), Some(bytes))],
+-            &message,
+-            true,
+-        )?;
+-        Ok(Created {
+-            item,
+-            branch: ref_name,
+-            commit: result.commit,
+-            tree: result.tree,
+-        })
++        Ok((item, bytes, ref_name))
++    }
++
++    /// The commit a new item starts from. A goal's typed delivery target is not part of
++    /// `kind`/`links`; [`Self::create_as`] supplies it through the private selection.
++    pub fn base_for(&self, kind: &str, links: &[Link]) -> Result<String, StoreError> {
++        self.base_for_target(kind, links, None)
++    }
++
++    fn base_for_target(
++        &self,
++        kind: &str,
++        links: &[Link],
++        delivery_target: Option<&str>,
++    ) -> Result<String, StoreError> {
++        match kind {
++            "goal" => match delivery_target {
++                Some(target) => Ok(self.git.resolve(target)?),
++                None => self.default_branch_tip(),
++            },
++            "ticket" => {
++                for link in links.iter().filter(|link| link.rel == "parent") {
++                    let ref_name = task_ref(&link.id);
++                    let Some(tip) = self.git.ref_target(&ref_name)? else {
++                        continue;
++                    };
++                    let Some(bytes) = self.git.blob(&tip, &Item::path(&link.id))? else {
++                        continue;
++                    };
++                    let parent = format::parse_item(&bytes)?;
++                    if parent.id == link.id && parent.kind == "goal" {
++                        return Ok(tip);
++                    }
++                }
++                self.default_branch_tip()
++            }
++            _ => self.default_branch_tip(),
++        }
++    }
++
++    /// The tip of the branch the main worktree has checked out. A detached main worktree has no
++    /// project default branch.
++    fn default_branch_tip(&self) -> Result<String, StoreError> {
++        let worktrees = self.git.text(&["worktree", "list", "--porcelain"])?;
++        let mut lines = worktrees.lines().map(str::trim_end);
++        lines.next();
++        for line in lines {
++            if line.is_empty() {
++                break;
++            }
++            if let Some(branch) = line.strip_prefix("branch ") {
++                return Ok(self.git.resolve(branch)?);
++            }
++        }
++        Err(StoreError::Refused(
++            "the project has no default branch checked out".into(),
++        ))
+     }
+ 
+     /// Every item id under local and fetched task refs, with every tip that claims it.
+     pub fn discover(&self) -> Result<Vec<Discovery>, StoreError> {
+         let refs = self.git.refs(&["refs/heads/task", "refs/remotes"])?;
+         let mut by_id: BTreeMap<String, Vec<Found>> = BTreeMap::new();
+         for (name, tip) in refs {
+             let Some((source, id)) = task_ref_parts(&name) else {
+                 continue;
+             };
+@@ -842,20 +969,110 @@ impl WorkItems {
+             false,
+         )?;
+         Ok(Commit {
+             ref_name,
+             commit: result.commit,
+             tree: result.tree,
+             recorded: result.recorded,
+         })
+     }
+ 
++    /// Replace one definition for an actor. The bytes before the edit come from the task tip,
++    /// never from the caller; a definition for another item or another kind is refused before
++    /// the policy sees it.
++    pub fn edit_as(
++        &self,
++        actor: &Actor,
++        item: &Item,
++        seen: Option<&str>,
++        why: Option<&str>,
++    ) -> Result<Commit, StoreError> {
++        item.validate()?;
++        let ref_name = task_ref(&item.id);
++        let Some(tip) = self.git.ref_target(&ref_name)? else {
++            return Err(StoreError::Missing(item.id.clone()));
++        };
++        if let Some(seen) = seen
++            && seen != tip
++        {
++            return Err(StoreError::Conflict {
++                ref_name,
++                expected: seen.into(),
++                found: tip,
++            });
++        }
++        let path = Item::path(&item.id);
++        let before_bytes = self
++            .git
++            .blob(&tip, &path)?
++            .ok_or_else(|| StoreError::Missing(format!("{} at {tip}", item.id)))?;
++        let before = format::parse_item(&before_bytes)?;
++        if before.id != item.id {
++            return Err(StoreError::Format(FormatError::Missing(
++                "id",
++                format!("{} does not match {}", before.id, item.id),
++            )));
++        }
++        if before.kind != item.kind {
++            return Err(StoreError::Refused(KIND_CHANGE.into()));
++        }
++        let bytes = format::item_bytes(item)?;
++        // The typed bytes are the ones the policy reads: parse them first so no kinds reader can
++        // choose a different top-level kind than the definition names.
++        let after = format::parse_item(&bytes)?;
++        if after.id != item.id {
++            return Err(StoreError::Format(FormatError::Missing(
++                "id",
++                format!("{} does not match {}", after.id, item.id),
++            )));
++        }
++        if after.kind != item.kind {
++            return Err(StoreError::Refused(KIND_CHANGE.into()));
++        }
++        policy::authorize(
++            actor,
++            &Change::Edit {
++                before: &before_bytes,
++                after: &bytes,
++            },
++        )?;
++        let message = match why {
++            Some(why) if !why.trim().is_empty() => format!(
++                "Work Items: edit {}: {}\n\n{}\n\n{}",
++                item.id,
++                item.title,
++                why.trim(),
++                actor.trailers()
++            ),
++            _ => format!(
++                "Work Items: edit {}: {}\n\n{}",
++                item.id,
++                item.title,
++                actor.trailers()
++            ),
++        };
++        let result = action::commit_on_ref(
++            &self.git,
++            &ref_name,
++            None,
++            &[(path, Some(bytes))],
++            &message,
++            false,
++        )?;
++        Ok(Commit {
++            ref_name,
++            commit: result.commit,
++            tree: result.tree,
++            recorded: result.recorded,
++        })
++    }
++
+     /// `refs/heads/task/<id>` for a new or existing item.
+     pub fn task_ref_for(id: &str) -> String {
+         task_ref(id)
+     }
+ 
+     /// Finish every unfinished action journal; safe to call at open.
+     pub fn recover(&self) -> Result<Vec<action::Recovery>, StoreError> {
+         action::recover(&self.git).map_err(StoreError::Action)
+     }
+ }
+diff --git a/desktop/crates/project/tests/work_items_git.rs b/desktop/crates/project/tests/work_items_git.rs
+index 222f6b5..625b411 100644
+--- a/desktop/crates/project/tests/work_items_git.rs
++++ b/desktop/crates/project/tests/work_items_git.rs
+@@ -1,21 +1,21 @@
+ //! Git-backed Work Items: creation, discovery, recording, migration, integration and delivery.
+ 
+ use std::collections::BTreeSet;
+ use std::path::{Path, PathBuf};
+ use std::process::Command;
+ use std::sync::atomic::{AtomicU32, Ordering};
+ 
+ use intcad_project::project;
+ use intcad_project::work_items::{
+-    self, Confirm, CreateDraft, Git, Item, WorkItems, action, deliver, format, integrate, migrate,
+-    store,
++    self, Actor, Confirm, CreateDraft, Git, Item, Link, WorkItems, action, actor_of_commit, deliver,
++    format, integrate, kinds, migrate, store,
+ };
+ use serde_json::json;
+ 
+ static COUNTER: AtomicU32 = AtomicU32::new(0);
+ 
+ struct Repo {
+     path: PathBuf,
+ }
+ 
+ impl Repo {
+@@ -148,20 +148,251 @@ fn create_commits_a_definition_and_its_task_ref() {
+     let discoveries = open_store(&git).discover().unwrap();
+     assert_eq!(discoveries.len(), 1);
+     assert!(
+         discoveries[0]
+             .found
+             .iter()
+             .all(|found| found.source == store::Source::Local)
+     );
+ }
+ 
++fn human() -> Actor {
++    Actor::human("alice").unwrap()
++}
++
++fn agent() -> Actor {
++    Actor::agent("alice", "claude").unwrap()
++}
++
++fn message(git: &Git, commit: &str) -> String {
++    git.text(&["log", "-1", "--format=%B", commit]).unwrap()
++}
++
++#[test]
++fn a_ticket_under_a_goal_starts_from_the_goal_branch() {
++    let (_repo, git) = project("base-goal");
++    let store = open_store(&git);
++    let goal = store
++        .create_as(&human(), item_draft("goal", "Ship the bracket"))
++        .unwrap();
++    let mut draft = item_draft("ticket", "Revise the bracket");
++    draft.links.push(Link {
++        rel: "parent".into(),
++        id: goal.item.id.clone(),
++        extra: Default::default(),
++    });
++    let ticket = store.create_as(&human(), draft).unwrap();
++    assert_eq!(
++        git.parents(&ticket.commit).unwrap(),
++        vec![goal.commit.clone()],
++        "the ticket starts at the goal's task tip"
++    );
++}
++
++#[test]
++fn a_goal_starts_from_its_target() {
++    let (repo, git) = project("base-target");
++    let main_tip = git.resolve("HEAD").unwrap();
++    repo.write("release.txt", b"release work\n");
++    let release_tip = repo.commit_all("release work");
++    repo.run(&["branch", "release"]);
++    repo.run(&["reset", "--hard", main_tip.as_str()]);
++    let store = open_store(&git);
++    let mut draft = item_draft("goal", "Ship the release");
++    draft
++        .extra
++        .insert("delivery_target".into(), json!("refs/heads/release"));
++    let goal = store.create_as(&human(), draft).unwrap();
++    assert_ne!(release_tip, main_tip);
++    assert_eq!(git.parents(&goal.commit).unwrap(), vec![release_tip]);
++}
++
++#[test]
++fn a_goal_without_a_target_starts_from_the_main_worktrees_branch() {
++    let (repo, git) = project("base-main-worktree");
++    let main_tip = git.resolve("HEAD").unwrap();
++    repo.run(&["switch", "-c", "side"]);
++    repo.write("side.txt", b"side work\n");
++    let side_tip = repo.commit_all("side work");
++    repo.run(&["switch", "main"]);
++    assert_ne!(side_tip, main_tip);
++    let linked = repo.path.join("linked");
++    repo.run(&[
++        "worktree",
++        "add",
++        "-q",
++        linked.to_str().unwrap(),
++        "side",
++    ]);
++    let linked_store = WorkItems::open(&linked).unwrap();
++    let created = linked_store
++        .create_as(&human(), item_draft("requirement", "From the linked worktree"))
++        .unwrap();
++    assert_eq!(
++        git.parents(&created.commit).unwrap(),
++        vec![main_tip],
++        "the base is the main worktree's attached branch, not this linked one"
++    );
++}
++
++#[test]
++fn a_detached_main_worktree_has_no_default_branch() {
++    let (repo, git) = project("detached-main");
++    let store = open_store(&git);
++    repo.run(&["checkout", "--detach"]);
++    let error = store
++        .create_as(&human(), item_draft("requirement", "No base"))
++        .unwrap_err();
++    assert_eq!(
++        error.to_string(),
++        "the project has no default branch checked out"
++    );
++}
++
++#[test]
++fn an_agent_created_requirement_is_pending_and_attributed() {
++    let (_repo, git) = project("agent-requirement");
++    let store = open_store(&git);
++    let actor = agent();
++    let mut draft = item_draft("requirement", "Keep the bracket light");
++    draft.extra.insert("state".into(), json!("pending"));
++    let created = store.create_as(&actor, draft).unwrap();
++    let bytes = git
++        .blob(&created.commit, &Item::path(&created.item.id))
++        .unwrap()
++        .unwrap();
++    assert_eq!(
++        kinds::requirement(&bytes).unwrap().state,
++        kinds::RequirementState::Pending
++    );
++    let message = message(&git, &created.commit);
++    assert_eq!(actor_of_commit(&message), Some(actor));
++    assert!(
++        message.starts_with("Work Items: create requirement "),
++        "{message}"
++    );
++}
++
++#[test]
++fn an_agent_cannot_edit_a_confirmed_requirement() {
++    let (_repo, git) = project("agent-edit-confirmed");
++    let store = open_store(&git);
++    let created = store
++        .create_as(&human(), item_draft("requirement", "Must fit"))
++        .unwrap();
++    let mut changed = created.item.clone();
++    changed.title = "May not fit".into();
++    let error = store
++        .edit_as(&agent(), &changed, None, None)
++        .unwrap_err();
++    assert_eq!(
++        error.to_string(),
++        "an agent cannot change a confirmed requirement; open a decision"
++    );
++    assert_eq!(
++        git.ref_target(&created.branch).unwrap().unwrap(),
++        created.commit,
++        "a refused edit leaves the branch unchanged"
++    );
++}
++
++#[test]
++fn an_agent_cannot_remove_a_requires_link() {
++    let (_repo, git) = project("agent-remove-requires");
++    let store = open_store(&git);
++    let mut draft = item_draft("goal", "Ship the bracket");
++    draft.links = vec![
++        Link {
++            rel: "requires".into(),
++            id: "requirement-one".into(),
++            extra: Default::default(),
++        },
++        Link {
++            rel: "requires".into(),
++            id: "requirement-two".into(),
++            extra: Default::default(),
++        },
++    ];
++    let created = store.create_as(&human(), draft).unwrap();
++    let mut changed = created.item.clone();
++    changed.links.retain(|link| link.id != "requirement-one");
++    let error = store
++        .edit_as(&agent(), &changed, None, None)
++        .unwrap_err();
++    assert_eq!(
++        error.to_string(),
++        "only a person can remove a goal's requirement"
++    );
++    assert_eq!(
++        git.ref_target(&created.branch).unwrap().unwrap(),
++        created.commit,
++        "a refused edit leaves the branch unchanged"
++    );
++}
++
++#[test]
++fn an_edit_as_refuses_a_kind_change_for_both_actors() {
++    let (_repo, git) = project("edit-kind");
++    let store = open_store(&git);
++    let created = store
++        .create_as(&human(), item_draft("ticket", "Keep the kind"))
++        .unwrap();
++    let mut changed = created.item.clone();
++    changed.kind = "goal".into();
++    for actor in [human(), agent()] {
++        let error = store.edit_as(&actor, &changed, None, None).unwrap_err();
++        assert_eq!(error.to_string(), "a Work Item's kind cannot change");
++    }
++    assert_eq!(git.ref_target(&created.branch).unwrap().unwrap(), created.commit);
++}
++
++#[test]
++fn an_edit_as_never_policies_a_definition_for_another_item() {
++    let (_repo, git) = project("edit-other-item");
++    let store = open_store(&git);
++    let created = store
++        .create_as(&human(), item_draft("ticket", "Mine"))
++        .unwrap();
++    let mut other = created.item.clone();
++    other.id = "some-other-item".into();
++    let bytes = format::item_bytes(&other).unwrap();
++    action::commit_on_ref(
++        &git,
++        &created.branch,
++        None,
++        &[(Item::path(&created.item.id), Some(bytes))],
++        "a hostile branch rewrites the definition\n",
++        false,
++    )
++    .unwrap();
++    let error = store
++        .edit_as(&human(), &created.item, None, None)
++        .unwrap_err();
++    assert!(error.to_string().contains("does not match"), "{error}");
++}
++
++#[test]
++fn existing_create_still_bases_on_head_for_the_panel() {
++    let (repo, git) = project("panel-create");
++    repo.write("later.txt", b"later work\n");
++    let head = repo.commit_all("later work");
++    let store = open_store(&git);
++    let created = store.create(item_draft("ticket", "Panel ticket")).unwrap();
++    assert_eq!(git.parents(&created.commit).unwrap(), vec![head]);
++    let message = message(&git, &created.commit);
++    assert_eq!(
++        actor_of_commit(&message),
++        None,
++        "the legacy panel path keeps its unattributed message"
++    );
++}
++
+ #[test]
+ fn discovery_groups_every_tip_and_refuses_to_choose_between_different_ones() {
+     let (_repo, git) = project("discover");
+     let store = open_store(&git);
+     let created = store.create(item_draft("ticket", "Same title")).unwrap();
+     let id = created.item.id.clone();
+     let remote_ref = format!("refs/remotes/origin/task/{id}");
+     // A second definition with the same id at a different tip.
+     let mut other = created.item.clone();
+     other.title = "Changed elsewhere".into();
