@@ -1,0 +1,1577 @@
+diff --git a/.github/release-drafts/linux_build_payload_github.py b/.github/release-drafts/linux_build_payload_github.py
+index 9aa91e82..42a9f536 100644
+--- a/.github/release-drafts/linux_build_payload_github.py
++++ b/.github/release-drafts/linux_build_payload_github.py
+@@ -156,9 +156,25 @@ def _zip_path(artifact_id):
+     return f"{_PREFIX}artifacts/{artifact_id}/zip"
+ 
+ 
++def _validate_zip_limit(allow_run_artifacts, max_zip_bytes):
++    _require(type(allow_run_artifacts) is bool
++             and _positive_int(max_zip_bytes))
++    if allow_run_artifacts:
++        import package_inputs_workflow as inputs_workflow
++        _require(max_zip_bytes in {
++            inputs_workflow.upload_limit(lane)
++            for lane in inputs_workflow.PINS_LANES
++        })
++    else:
++        _require(max_zip_bytes <= MAX_PAYLOAD_BYTES)
++
++
+ def _check_route(path, limit, *, allow_run_artifacts=False,
+-                 max_zip_bytes=MAX_PAYLOAD_BYTES):
++                 max_zip_bytes=None):
+     _require(type(path) is str and type(limit) is int)
++    if max_zip_bytes is None:
++        max_zip_bytes = MAX_PAYLOAD_BYTES
++    _validate_zip_limit(allow_run_artifacts, max_zip_bytes)
+     if _METADATA_ROUTE.fullmatch(path) is not None:
+         _require(limit == MAX_METADATA_BYTES)
+         return
+@@ -445,7 +461,7 @@ def _download_receipt(reader, artifact_id, receipt_raw, directory,
+ 
+ 
+ def make_reader(*, gh_path, token, allow_run_artifacts=False,
+-                max_zip_bytes=MAX_PAYLOAD_BYTES):
++                max_zip_bytes=None):
+     """Return a reader for fixed Client by-ID artifact routes and limits."""
+     try:
+         executable = Path(gh_path)
+@@ -455,8 +471,9 @@ def make_reader(*, gh_path, token, allow_run_artifacts=False,
+         raise RuntimeError(_FAILURE) from None
+     _require(type(token) is str
+              and re.fullmatch(r"[!-~]+", token) is not None)
+-    _require(type(allow_run_artifacts) is bool
+-             and _positive_int(max_zip_bytes))
++    if max_zip_bytes is None:
++        max_zip_bytes = MAX_PAYLOAD_BYTES
++    _validate_zip_limit(allow_run_artifacts, max_zip_bytes)
+     return _Reader(str(executable), token, allow_run_artifacts,
+                    max_zip_bytes)
+ 
+diff --git a/.github/release-drafts/linux_tar_formats.py b/.github/release-drafts/linux_tar_formats.py
+index 3326e789..3d28f720 100644
+--- a/.github/release-drafts/linux_tar_formats.py
++++ b/.github/release-drafts/linux_tar_formats.py
+@@ -397,9 +397,10 @@ def produce_flatpak(stage, inventory, *, assets, pins, output, version, extra=No
+ TOOLS = {"arch": ("zstd",), "flatpak": ("flatpak", "ostree", "metadata", EXTRA_MEMBER)}
+ # What produce_flatpak takes as its tools; the extra tree is installed apart.
+ FLATPAK_ASSETS = ("flatpak", "ostree", "metadata")
++INPUT_PINS_ENV = "FORMAT_INPUT_PINS"
+ 
+ 
+-def _approval(kind, path, digest, env):
++def _approval(kind, path, digest, env, *, predicted_tarball_sha256=None):
+     raw = intake._read_regular(path, 64 * 1024, "format approval")
+     intake._require(intake._sha(raw) == digest, "format approval digest mismatch")
+     approved = intake._json(raw, "format approval")
+@@ -412,6 +413,9 @@ def _approval(kind, path, digest, env):
+                     type(approved["tools"]) is dict and set(approved["tools"]) == set(TOOLS[kind]) and
+                     all(intake._matches(intake.SHA, value) for value in approved["tools"].values()),
+                     "approval is not bound to this format and tar")
++    if predicted_tarball_sha256 is not None:
++        intake._require(approved["tarballSha256"] == predicted_tarball_sha256,
++                        "approval tarball differs from the pinned prediction")
+     if kind == "flatpak":
+         intake._require(intake._matches(intake.SHA, approved["runtimeAbiSha256"]),
+                         "missing Flatpak ABI approval")
+@@ -419,31 +423,89 @@ def _approval(kind, path, digest, env):
+     return approved
+ 
+ 
+-def prepare_format(kind, env, work):
+-    pin = intake._json(env["FORMAT_RUNTIME_PIN"].encode(), "format runtime pin")
+-    fields = {"format", "runId", "runAttempt", "workflowSha", "bindingSha256",
+-              "artifactId", "archiveSha256", "approvalSha256"}
++def prepare_format(kind, env, work, *, now=None):
++    import package_inputs
++    import package_inputs_workflow as inputs_workflow
++
++    intake._require(kind in TOOLS, "invalid tar packaging format")
+     context = intake._current_context(env)
+-    intake._require(type(pin) is dict and set(pin) == fields and pin["format"] == kind and
+-                    pin["runId"] == context["run_id"] and pin["runAttempt"] == context["attempt"] and
+-                    pin["workflowSha"] == context["workflow_sha"] and
+-                    pin["bindingSha256"] == env["RELEASE_BINDING_SHA256"] and
+-                    intake._positive(pin["artifactId"]) and
+-                    all(intake._matches(intake.SHA, pin[key]) for key in ("archiveSha256", "approvalSha256")),
+-                    "format runtime pin is not for this protected attempt")
++    lane = "linux" if kind == "arch" else "flatpak"
++    tools_lock = intake._load_tool_lock(env)
++    pins, pins_raw, pins_sha = inputs_workflow.parse_input_pins(
++        env.get(INPUT_PINS_ENV), lane, context, tools_lock)
++    binding = intake._environment_text(
++        env, "RELEASE_BINDING_SHA256", intake.SHA)
++    intake._require(pins["bindingSha256"] == binding,
++                    "format inputs pins binding differs from the release admission")
++    source = {
++        "revision": intake._environment_text(
++            env, "RELEASE_SOURCE_REVISION", intake.COMMIT),
++        "tree": intake._environment_text(
++            env, "RELEASE_SOURCE_TREE", intake.COMMIT),
++        "lockSha256": intake._environment_text(
++            env, "RELEASE_LOCK_SHA256", intake.SHA),
++    }
++    intake._require(pins["source"] == source,
++                    "format inputs pins source differs from the release admission")
++    if kind == "arch":
++        predicted = pins["stage"]["predictedTarball"]
++        record = pins["formats"]["arch"]
++    else:
++        predicted = pins["linux"]["stage"]["predictedTarball"]
++        record = pins["formats"]["flatpak"]
++    readback_sha = intake._environment_text(
++        env, "INTCAD_LINUX_TAR_TARBALL_SHA256", intake.SHA)
++    intake._require(predicted["sha256"] == readback_sha,
++                    "pinned predicted tarball differs from the verified tar readback")
+     work.mkdir(mode=0o700)
++    reader = intake.transport.make_reader(
++        gh_path=env.get("INTCAD_LINUX_TAR_GH_PATH"),
++        token=env.get("FORMAT_ARTIFACT_TOKEN"),
++        allow_run_artifacts=True,
++        max_zip_bytes=inputs_workflow.upload_limit(lane),
++    )
++    sampled, min_lifetime = package_inputs._sampled_time(
++        now, package_inputs.MIN_LIFETIME)
++    upload = work / "inputs-upload.zip"
++    inputs_workflow.verify_input_upload(
++        reader, context, pins, upload, now=sampled,
++        min_lifetime=min_lifetime)
++    limits = inputs_workflow.member_limits(lane)
++    member = record["approvalMember"]
+     archive = work / "kit.zip"
+-    download(Reader(env["FORMAT_ARTIFACT_TOKEN"]), pin["artifactId"], f"intcad-{kind}-approval",
+-             pin["archiveSha256"], archive)
++    intake._extract_outer_member(
++        upload, member, record["approvalArchiveSha256"], limits[member],
++        archive)
+     members = intake._read_zip_entries(
+         archive, {"approval.json": 64 * 1024} |
+-        {name: 64 * 1024 if name == "metadata" else 128 * 1024 * 1024 for name in TOOLS[kind]})
+-    approval = intake._write_input(work, "approval.json", members["approval.json"])
+-    pins = _approval(kind, approval, pin["approvalSha256"], env)
++        {name: 64 * 1024 if name == "metadata" else 128 * 1024 * 1024
++         for name in TOOLS[kind]})
++    approval_path = intake._write_input(
++        work, "approval.json", members["approval.json"])
++    approval = _approval(
++        kind, approval_path, record["approvalSha256"], env,
++        predicted_tarball_sha256=predicted["sha256"])
++    if kind == "flatpak":
++        intake._require(
++            approval["tools"][EXTRA_MEMBER]
++            == pins["runtimeCheck"]["members"]["extra.tar"],
++            "Flatpak extra tree differs from the runtime check pin")
++        intake._require(
++            approval["runtimeAbiSha256"]
++            == pins["members"]["evidence-flatpak-runtimeAbi.json"]
++            == record["evidence"]["runtimeAbi"]["sha256"],
++            "Flatpak runtime ABI approval differs from the pins")
+     for name in TOOLS[kind]:
+-        intake._require(intake._sha(members[name]) == pins["tools"][name], "format tool digest mismatch")
+-        intake._write_input(work, name, members[name])
+-    intake._write_output(env, {"approval_sha256": pin["approvalSha256"]})
++        raw = members[name]
++        intake._require(intake._sha(raw) == approval["tools"][name],
++                        "format tool digest mismatch")
++        intake._write_input(work, name, raw)
++    if kind == "flatpak":
++        with tempfile.TemporaryDirectory(dir=work) as temporary:
++            install_extra_tree(
++                work / EXTRA_MEMBER, Path(temporary) / "extra",
++                approval["extraFiles"])
++    intake._write_output(env, {"approval_sha256": record["approvalSha256"]})
+ 
+ 
+ def build_format(kind, env, work):
+diff --git a/.github/release-drafts/package_inputs_workflow.py b/.github/release-drafts/package_inputs_workflow.py
+index ecd6231e..3a8ab48f 100644
+--- a/.github/release-drafts/package_inputs_workflow.py
++++ b/.github/release-drafts/package_inputs_workflow.py
+@@ -102,12 +102,18 @@ CALLER_WORKFLOW_REF = (
+     f"{payload.REPOSITORY}/.github/workflows/"
+     "desktop-release.yml@refs/heads/main")
+ LANES = ("linux", "msi", "dmg")
++PINS_LANES = (*LANES, "flatpak")
+ LINUX_FORMATS = ("tar", "deb", "rpm", "appimage", "arch")
+ ARTIFACT_NAMES = MappingProxyType({
+     "linux": "intcad-package-inputs-linux",
+     "msi": "intcad-package-inputs-msi",
+     "dmg": "intcad-package-inputs-dmg",
++    "flatpak": "intcad-package-inputs-flatpak",
+ })
++FLATPAK_EVIDENCE_KEYS = ("runtimeAbi", "toolchain")
++FLATPAK_RUNTIME_ARTIFACT = "intcad-flatpak-runtime-check"
++FLATPAK_GIT_SOURCE_ARTIFACT = "intcad-git-source"
++FLATPAK_RUNTIME_MEMBERS = frozenset({"runtime.json", "extra.tar"})
+ AUXILIARY_MEMBER = "auxiliary.zip"
+ MANIFEST_MEMBER = "stage-manifest.json"
+ EVIDENCE_LIMIT = 64 * 1024 * 1024
+@@ -184,7 +190,11 @@ def _require(condition, message):
+ 
+ def member_set(lane):
+     """Return the exact inner member allowlist for one lane's outer upload."""
+-    _require(lane in LANES, "invalid package input lane")
++    _require(lane in PINS_LANES, "invalid package input lane")
++    if lane == "flatpak":
++        return {approval_member("flatpak"),
++                evidence_member("flatpak", "runtimeAbi"),
++                evidence_member("flatpak", "toolchain")}
+     if lane == "linux":
+         members = {AUXILIARY_MEMBER}
+         for kind in LINUX_FORMATS:
+@@ -212,7 +222,7 @@ def member_limits(lane):
+     ``approval.json``, DMG manifest and evidence documents keep their own
+     unchanged limits.
+     """
+-    _require(lane in LANES, "invalid package input lane")
++    _require(lane in PINS_LANES, "invalid package input lane")
+     limits = {}
+     for name in member_set(lane):
+         if name.startswith("approval-"):
+@@ -234,17 +244,156 @@ def upload_limit(lane):
+     return sum(limits.values()) + 1024 * 1024
+ 
+ 
++def _validate_flatpak_pins(document, tools_lock):
++    import flatpak_git
++
++    upload = document["upload"]
++    source_tool = tools_lock.tool(flatpak_git.SOURCE_TOOL)
++    _require(intake._matches(intake.SHA, document["bindingSha256"])
++             and type(document["version"]) is str
++             and STABLE.fullmatch(document["version"]) is not None
++             and type(document["sourceDateEpoch"]) is str
++             and DECIMAL.fullmatch(document["sourceDateEpoch"]) is not None
++             and intake._matches(intake.SHA, document["toolLockSha256"]),
++             "invalid Flatpak inputs pins version or digest")
++    source = document["source"]
++    _require(type(source) is dict
++             and set(source) == {"revision", "tree", "lockSha256"}
++             and intake._matches(intake.COMMIT, source["revision"])
++             and intake._matches(intake.COMMIT, source["tree"])
++             and intake._matches(intake.SHA, source["lockSha256"]),
++             "invalid Flatpak inputs pins source")
++    artifacts = document["artifacts"]
++    _require(type(artifacts) is dict
++             and set(artifacts) == {"admission", "payload", "receipt",
++                                    "agentTree"},
++             "invalid Flatpak inputs pins artifact pins")
++    for label, pin in artifacts.items():
++        _pin_dict(pin, label)
++    agent = document["agent"]
++    _require(type(agent) is dict
++             and set(agent) == {"lane", "platform", "target", "treeSha256",
++                                "recordSha256"}
++             and agent["lane"] == "linux"
++             and (agent["platform"], agent["target"])
++             == package_assemble.LANE_PLATFORMS["linux"]
++             and intake._matches(intake.SHA, agent["treeSha256"])
++             and intake._matches(intake.SHA, agent["recordSha256"]),
++             "invalid Flatpak inputs pins agent")
++    members = document["members"]
++    _require(type(members) is dict
++             and set(members) == member_set("flatpak")
++             and all(type(name) is str and intake._matches(intake.SHA, digest)
++                     for name, digest in members.items()),
++             "invalid Flatpak inputs pins members")
++    formats = document["formats"]
++    _require(type(formats) is dict and set(formats) == {"flatpak"},
++             "invalid Flatpak inputs pins formats")
++    record = formats["flatpak"]
++    _require(type(record) is dict
++             and set(record) == {
++                 "approvalMember", "approvalArchiveSha256", "approvalSha256",
++                 "approvalArtifact", "evidence"}
++             and record["approvalMember"] == approval_member("flatpak")
++             and record["approvalArchiveSha256"]
++             == members.get(record["approvalMember"])
++             and intake._matches(intake.SHA, record["approvalSha256"])
++             and record["approvalArtifact"] == "intcad-flatpak-approval",
++             "invalid Flatpak inputs pins format record")
++    evidence = record["evidence"]
++    _require(type(evidence) is dict
++             and set(evidence) == set(FLATPAK_EVIDENCE_KEYS),
++             "invalid Flatpak inputs pins evidence record")
++    for key, row in evidence.items():
++        _require(type(row) is dict and set(row) == {"member", "sha256"}
++                 and row["member"] == evidence_member("flatpak", key)
++                 and row["sha256"] == members.get(row["member"]),
++                 "invalid Flatpak inputs pins evidence member")
++    _require(({record["approvalMember"]}
++              | {row["member"] for row in evidence.values()})
++             == set(members),
++             "Flatpak inputs pins members differ from their allowlist")
++    linux = document["linux"]
++    _require(type(linux) is dict
++             and set(linux) == {"pinsSha256", "upload", "stage"}
++             and intake._matches(intake.SHA, linux["pinsSha256"]),
++             "invalid Flatpak inputs pins Linux identity")
++    linux_upload = linux["upload"]
++    _require(type(linux_upload) is dict
++             and set(linux_upload) == {"artifactName", "artifactId", "digest"}
++             and linux_upload["artifactName"] == ARTIFACT_NAMES["linux"]
++             and type(linux_upload["artifactId"]) is int
++             and 0 < linux_upload["artifactId"] < 10**20
++             and intake._matches(intake.SHA, linux_upload["digest"]),
++             "invalid Flatpak inputs pins Linux upload identity")
++    stage = linux["stage"]
++    _require(type(stage) is dict
++             and set(stage) == {"identity", "auxiliaryMember",
++                                "auxiliarySha256", "predictedTarball"}
++             and intake._matches(intake.SHA, stage["identity"])
++             and stage["auxiliaryMember"] == AUXILIARY_MEMBER
++             and intake._matches(intake.SHA, stage["auxiliarySha256"]),
++             "invalid Flatpak inputs pins Linux stage")
++    predicted = stage["predictedTarball"]
++    _require(type(predicted) is dict
++             and set(predicted) == {"name", "sha256", "bytes"}
++             and type(predicted["name"]) is str
++             and predicted["name"]
++             == f"intcad-{document['version']}-linux-x86_64.tar.gz"
++             and intake._matches(intake.SHA, predicted["sha256"])
++             and type(predicted["bytes"]) is int
++             and 0 < predicted["bytes"] < 10**20,
++             "invalid Flatpak inputs pins predicted tarball")
++    runtime = document["runtimeCheck"]
++    _require(type(runtime) is dict
++             and set(runtime) == {"artifactName", "artifactId", "digest",
++                                  "members"}
++             and runtime["artifactName"] == FLATPAK_RUNTIME_ARTIFACT
++             and type(runtime["artifactId"]) is int
++             and 0 < runtime["artifactId"] < 10**20
++             and intake._matches(intake.SHA, runtime["digest"])
++             and type(runtime["members"]) is dict
++             and set(runtime["members"]) == FLATPAK_RUNTIME_MEMBERS
++             and all(intake._matches(intake.SHA, value)
++                     for value in runtime["members"].values()),
++             "invalid Flatpak inputs pins runtime check identity")
++    git_source = document["gitSource"]
++    _require(type(git_source) is dict
++             and set(git_source) == {
++                 "tool", "version", "member", "memberSha256", "bytes",
++                 "upload"}
++             and git_source["tool"] == flatpak_git.SOURCE_TOOL
++             and git_source["version"] == flatpak_git.GIT_VERSION
++             and git_source["member"]
++             == f"{flatpak_git.SOURCE_ROOT}.tar.xz"
++             and git_source["memberSha256"] == source_tool.sha256
++             and type(git_source["bytes"]) is int
++             and git_source["bytes"] == source_tool.bytes,
++             "invalid Flatpak inputs pins Git source")
++    git_upload = git_source["upload"]
++    _require(type(git_upload) is dict
++             and set(git_upload) == {"artifactName", "artifactId", "digest"}
++             and git_upload["artifactName"] == FLATPAK_GIT_SOURCE_ARTIFACT
++             and type(git_upload["artifactId"]) is int
++             and 0 < git_upload["artifactId"] < 10**20
++             and intake._matches(intake.SHA, git_upload["digest"])
++             and git_upload["artifactId"] != upload["artifactId"],
++             "invalid Flatpak inputs pins Git source upload identity")
++    return document
++
++
+ def parse_input_pins(raw_text, lane, context, tools_lock):
+     """Parse and strictly validate one same-run lane inputs pins document.
+ 
+     The pins text is compact deterministic JSON with the exact lane field set,
+     the production ``PINS_KIND`` string, this protected run's identity, the
+-    committed control tool lock and an exact outer upload identity.  Handoff
+-    structure and inner member pins are validated through
+-    :func:`_validate_handoff`; lane semantics against measured release inputs
+-    stay in the consuming lane code.  Returns ``(document, raw, sha256)``.
++    committed control tool lock and an exact outer upload identity.  Linux,
++    MSI and DMG handoff structure and member pins are validated through
++    :func:`_validate_handoff`; the Flatpak lane validates its own exact fields
++    and member set.  Lane semantics against measured release inputs stay in
++    the consuming lane code.  Returns ``(document, raw, sha256)``.
+     """
+-    _require(lane in LANES, "invalid package input lane")
++    _require(lane in PINS_LANES, "invalid package input lane")
+     _require(type(tools_lock) is package_tools.ToolLock, "invalid tool lock")
+     _require(type(raw_text) is str and bool(raw_text),
+              f"missing trusted {lane} inputs pins")
+@@ -255,12 +404,20 @@ def parse_input_pins(raw_text, lane, context, tools_lock):
+     canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
+     _require(raw_text == canonical,
+              f"trusted {lane} inputs pins are not canonical compact JSON")
+-    keys = {"schemaVersion", "kind", "lane", "run", "version",
++    if lane == "flatpak":
++        keys = {
++            "schemaVersion", "kind", "lane", "run", "version",
+             "bindingSha256", "source", "sourceDateEpoch",
+             "toolLockSha256", "artifacts", "agent", "members",
+-            "formats", "upload"}
+-    if lane == "linux":
+-        keys.add("stage")
++            "formats", "upload", "linux", "runtimeCheck", "gitSource",
++        }
++    else:
++        keys = {"schemaVersion", "kind", "lane", "run", "version",
++                "bindingSha256", "source", "sourceDateEpoch",
++                "toolLockSha256", "artifacts", "agent", "members",
++                "formats", "upload"}
++        if lane == "linux":
++            keys.add("stage")
+     _require(type(document) is dict and set(document) == keys,
+              f"invalid trusted {lane} inputs pins fields")
+     _require(type(document["schemaVersion"]) is int
+@@ -277,15 +434,23 @@ def parse_input_pins(raw_text, lane, context, tools_lock):
+              and 0 < upload["artifactId"] < 10**20
+              and intake._matches(intake.SHA, upload["digest"]),
+              f"invalid trusted {lane} inputs upload identity")
+-    handoff = {key: value for key, value in document.items()
+-               if key != "upload"}
+-    handoff["artifactName"] = upload["artifactName"]
+-    handoff["kind"] = PLACEHOLDER
+-    _validate_handoff(handoff, lane)
+-    _require(document["run"] == {
+-        "id": context["run_id"], "attempt": context["attempt"],
+-        "workflowSha": context["workflow_sha"]},
+-        f"trusted {lane} inputs pins name another run")
++    run = document["run"]
++    _require(type(run) is dict
++             and set(run) == {"id", "attempt", "workflowSha"}
++             and type(run["id"]) is int and type(run["attempt"]) is int
++             and type(run["workflowSha"]) is str
++             and run["id"] == context["run_id"]
++             and run["attempt"] == context["attempt"]
++             and run["workflowSha"] == context["workflow_sha"],
++             f"trusted {lane} inputs pins name another run")
++    if lane == "flatpak":
++        _validate_flatpak_pins(document, tools_lock)
++    else:
++        handoff = {key: value for key, value in document.items()
++                   if key != "upload"}
++        handoff["artifactName"] = upload["artifactName"]
++        handoff["kind"] = PLACEHOLDER
++        _validate_handoff(handoff, lane)
+     _require(document["toolLockSha256"] == tools_lock.sha256,
+              f"trusted {lane} inputs pins name another tool lock")
+     return document, raw, intake._sha(raw)
+@@ -302,7 +467,7 @@ def verify_input_upload(reader, context, document, destination, *, now,
+     to the pinned member digests.  Returns the measured ``ArtifactPin``.
+     """
+     lane = document["lane"]
+-    _require(lane in LANES, "invalid package input lane")
++    _require(lane in PINS_LANES, "invalid package input lane")
+     upload = document["upload"]
+     _require(type(upload) is dict
+              and set(upload) == {"artifactName", "artifactId", "digest"}
+diff --git a/.github/release-drafts/test_flatpak_inputs_workflow.py b/.github/release-drafts/test_flatpak_inputs_workflow.py
+index 864afced..e32ead81 100644
+--- a/.github/release-drafts/test_flatpak_inputs_workflow.py
++++ b/.github/release-drafts/test_flatpak_inputs_workflow.py
+@@ -344,6 +344,12 @@ class PositiveWorkflowTests(FlatpakWorkflowFixture):
+         self.assertEqual(toolchain["source"]["tree"], pins["source"]["tree"])
+ 
+         pins_text_out, output_pins, pin_env = self.emit_pins(ctl_env, ctl_out)
++        parsed, parsed_raw, parsed_sha = inputs_workflow.parse_input_pins(
++            pins_text_out, "flatpak",
++            inputs_workflow._trusted_context(ctl_env), self.tools_lock)
++        self.assertEqual(parsed, output_pins)
++        self.assertEqual(parsed_raw, pins_text_out.encode("utf-8"))
++        self.assertEqual(parsed_sha, sha(parsed_raw))
+         self.assertEqual(output_pins["lane"], "flatpak")
+         self.assertEqual(output_pins["upload"], {
+             "artifactName": module.ARTIFACT_NAME,
+diff --git a/.github/release-drafts/test_linux_build_payload_github.py b/.github/release-drafts/test_linux_build_payload_github.py
+index ab4e5412..e3151fae 100644
+--- a/.github/release-drafts/test_linux_build_payload_github.py
++++ b/.github/release-drafts/test_linux_build_payload_github.py
+@@ -21,6 +21,7 @@ from zipfile import ZipInfo
+ 
+ import linux_build_payload as payload
+ import linux_build_payload_github as bridge
++import package_inputs_workflow as inputs_workflow
+ import test_linux_build_payload as fixture
+ 
+ 
+@@ -747,14 +748,16 @@ class TransportRouteTests(GitHubPayloadTests):
+             spawn.assert_not_called()
+ 
+     def test_optional_reader_allows_only_exact_listing_route_and_scoped_zip_limit(self):
++        limit = inputs_workflow.upload_limit("linux")
++        self.assertGreater(limit, bridge.MAX_PAYLOAD_BYTES)
+         reader = bridge.make_reader(
+             gh_path=self.cli, token=TOKEN, allow_run_artifacts=True,
+-            max_zip_bytes=123456)
++            max_zip_bytes=limit)
+         listing = f"{PREFIX}runs/1/artifacts?per_page=100&page=1"
+         with patch.object(bridge, "_read_cli", return_value=b"{}") as read:
+             self.assertEqual(reader.fetch(listing, 4 * 1024 * 1024), b"{}")
+             self.assertEqual(read.call_count, 1)
+-            for path, limit in (
++            for path, request_limit in (
+                 (f"{PREFIX}runs/1/artifacts?per_page=100&page=6",
+                  4 * 1024 * 1024),
+                 (f"{PREFIX}runs/0/artifacts?per_page=100&page=1",
+@@ -762,16 +765,45 @@ class TransportRouteTests(GitHubPayloadTests):
+                 (listing, 4 * 1024 * 1024 + 1),
+                 (listing, 4 * 1024 * 1024 - 1),
+             ):
+-                with self.subTest(path=path, limit=limit):
++                with self.subTest(path=path, limit=request_limit):
+                     with self.assertRaises(RuntimeError):
+-                        reader.fetch(path, limit)
+-            reader.download(PREFIX + "artifacts/1/zip", 123456,
++                        reader.fetch(path, request_limit)
++            reader.download(PREFIX + "artifacts/1/zip", limit,
+                             io.BytesIO())
+             self.assertEqual(read.call_count, 2)
+             with self.assertRaises(RuntimeError):
+-                reader.download(PREFIX + "artifacts/1/zip", 123457,
++                reader.download(PREFIX + "artifacts/1/zip", limit + 1,
+                                 io.BytesIO())
+ 
++    def test_zip_limit_cannot_rise_without_listing_opt_in_or_outside_shared_limits(self):
++        linux_limit = inputs_workflow.upload_limit("linux")
++        self.assertGreater(linux_limit, bridge.MAX_PAYLOAD_BYTES)
++        with patch.object(bridge.subprocess, "Popen") as spawn:
++            reader = bridge.make_reader(gh_path=self.cli, token=TOKEN)
++            self.assertEqual(reader._max_zip_bytes, bridge.MAX_PAYLOAD_BYTES)
++            bridge.make_reader(
++                gh_path=self.cli, token=TOKEN,
++                max_zip_bytes=bridge.MAX_PAYLOAD_BYTES)
++            for kwargs in (
++                {"max_zip_bytes": bridge.MAX_PAYLOAD_BYTES + 1},
++                {"max_zip_bytes": linux_limit},
++                {"allow_run_artifacts": True,
++                 "max_zip_bytes": bridge.MAX_PAYLOAD_BYTES + 1},
++                {"allow_run_artifacts": True, "max_zip_bytes": linux_limit - 1},
++                {"allow_run_artifacts": True, "max_zip_bytes": 123456},
++                {"allow_run_artifacts": True, "max_zip_bytes": True},
++                {"allow_run_artifacts": "yes", "max_zip_bytes": linux_limit},
++            ):
++                with self.subTest(kwargs=kwargs), self.assertRaisesRegex(
++                        RuntimeError, r"^" + re.escape(bridge._FAILURE) + r"$"):
++                    bridge.make_reader(
++                        gh_path=self.cli, token=TOKEN, **kwargs)
++            for lane in ("linux", "msi", "dmg", "flatpak"):
++                bridge.make_reader(
++                    gh_path=self.cli, token=TOKEN, allow_run_artifacts=True,
++                    max_zip_bytes=inputs_workflow.upload_limit(lane))
++            spawn.assert_not_called()
++
+     def test_requires_explicit_existing_executable_and_plain_token(self):
+         with patch.object(bridge.subprocess, "Popen") as spawn:
+             for gh_path in ("gh", self.directory, self.directory / "missing"):
+diff --git a/.github/release-drafts/test_linux_fanout_consumers.py b/.github/release-drafts/test_linux_fanout_consumers.py
+index e3dab83a..729b3aa6 100644
+--- a/.github/release-drafts/test_linux_fanout_consumers.py
++++ b/.github/release-drafts/test_linux_fanout_consumers.py
+@@ -10,6 +10,7 @@ import io
+ import json
+ import os
+ from pathlib import Path
++import re
+ import shutil
+ import unittest
+ from unittest.mock import patch
+@@ -537,10 +538,17 @@ class JammyRealVerifierToConsumersTests(FanoutFixture):
+ 
+ class RegisteredFanoutWorkflowTests(unittest.TestCase):
+     def test_three_independent_consumer_jobs_are_registered(self):
+-        for job in ("linux_tar", "linux_arch", "linux_flatpak"):
++        expected = {
++            "linux_tar": ["linux_tar_input", "release_admission"],
++            "linux_arch": ["linux_tar_input", "release_admission",
++                           "inputs_linux"],
++            "linux_flatpak": ["linux_tar_input", "release_admission",
++                              "inputs_flatpak"],
++        }
++        for job, dependencies in expected.items():
+             with self.subTest(job=job):
+                 self.assertIn(job, JOBS)
+-                self.assertEqual(base.needs(job), ["linux_tar_input", "release_admission"])
++                self.assertEqual(base.needs(job), dependencies)
+ 
+     def test_consumers_depend_only_on_the_verified_tar_and_release_binding(self):
+         def closure(job, seen=None):
+@@ -568,12 +576,9 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
+                     self.assertNotIn(command, JOBS[job])
+ 
+     def test_each_consumer_gate_uses_the_same_run_tar_readback_identity(self):
+-        gate = base.JOBS["linux_tar"]
+-        self.assertIn("    if: &fanout_gate >-", gate)
+         for job in ("linux_tar", "linux_arch", "linux_flatpak"):
+             with self.subTest(job=job):
+-                if job != "linux_tar":
+-                    self.assertIn("    if: *fanout_gate", base.JOBS[job])
++                body = base.JOBS[job]
+                 for token in (
+                     "needs.linux_tar_input.result == 'success'",
+                     "needs.linux_tar_input.outputs.verified == 'true'",
+@@ -596,11 +601,70 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
+                     "needs.linux_tar_input.outputs.handoff_bytes != ''",
+                 ):
+                     with self.subTest(token=token):
+-                        self.assertIn(token, gate)
++                        self.assertIn(token, body)
+                 self.assertIn(
+                     "github.workflow_ref == 'intgral-ai/intcad-client/.github/"
+-                    "workflows/desktop-release.yml@refs/heads/main'", gate,
++                    "workflows/desktop-release.yml@refs/heads/main'", body,
+                 )
++                if job == "linux_arch":
++                    self.assertIn(
++                        "needs.inputs_linux.result == 'success'", body)
++                    self.assertIn(
++                        "needs.inputs_linux.outputs.pins != ''", body)
++                if job == "linux_flatpak":
++                    self.assertIn(
++                        "needs.inputs_flatpak.result == 'success'", body)
++                    self.assertIn(
++                        "needs.inputs_flatpak.outputs.pins != ''", body)
++
++    def test_arch_and_flatpak_have_no_environment_or_secrets_and_explicit_pins(self):
++        for job, inputs_name in (("linux_arch", "inputs_linux"),
++                                 ("linux_flatpak", "inputs_flatpak")):
++            with self.subTest(job=job):
++                body = JOBS[job]
++                for forbidden in (
++                    "environment:", "secrets.", "FORMAT_PIN_NAME",
++                    "FORMAT_RUNTIME_PIN", "ENVIRONMENT_PIN",
++                    "ENVIRONMENT_SECRET", "RUNTIME_PIN", "toJSON(needs)",
++                ):
++                    self.assertNotIn(forbidden, body)
++                self.assertEqual(
++                    body.count(f"needs.{inputs_name}.outputs.pins"), 2)
++                for line in body.splitlines():
++                    if f"needs.{inputs_name}.outputs.pins" in line:
++                        self.assertTrue(
++                            re.fullmatch(
++                                r"\s+FORMAT_INPUT_PINS: "
++                                rf"\$\{{\{{ needs\.{inputs_name}\.outputs\.pins \}}\}}",
++                                line)
++                            or re.fullmatch(
++                                rf"\s+needs\.{inputs_name}\.outputs\.pins != ''(?: &&)?",
++                                line),
++                            line,
++                        )
++                kit = base.step_block(
++                    job, "Acquire approved format tools by ID and hash")
++                self.assertIn(
++                    f"          FORMAT_INPUT_PINS: "
++                    f"${{{{ needs.{inputs_name}.outputs.pins }}}}", kit)
++                self.assertEqual(
++                    kit.count(f"needs.{inputs_name}.outputs.pins"), 1)
++                self.assertNotIn(
++                    f"needs.{inputs_name}.outputs.pins",
++                    kit.split("run:", 1)[1])
++                self.assertIn(
++                    "          FORMAT_ARTIFACT_TOKEN: ${{ github.token }}", kit)
++                self.assertIn(
++                    "          INTCAD_LINUX_TAR_GH_PATH: "
++                    "${{ steps.provision_gh.outputs.path }}", kit)
++                self.assertIn("linux_tarball_policy.json", kit)
++                produce = base.step_block(
++                    job, "Produce and verify from the same Linux tar")
++                self.assertNotIn("github.token", produce)
++                self.assertNotIn("FORMAT_INPUT_PINS", produce)
++                self.assertEqual(
++                    base.needs(job),
++                    ["linux_tar_input", "release_admission", inputs_name])
+ 
+     def test_flatpak_job_outlasts_its_command_limits_and_transfers(self):
+         import re
+@@ -614,14 +678,11 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
+         # its readback (R1: the whole lane took 289 s on a 16-core host).
+         self.assertGreaterEqual(int(found[0]) * 60, commands + 20 * 60)
+ 
+-    def test_three_consumer_gates_share_one_anchor(self):
+-        text = WORKFLOW.read_text(encoding="utf-8")
+-        self.assertEqual(text.count("&fanout_gate"), 1)
+-        self.assertEqual(text.count("if: *fanout_gate"), 2)
++    def test_consumer_gates_keep_all_conditions_with_one_if_each(self):
+         for job in ("linux_tar", "linux_arch", "linux_flatpak"):
+             with self.subTest(job=job):
+                 body = JOBS[job]
+-                self.assertEqual(body.count("if: "), 1)
++                self.assertEqual(body.count("    if: "), 1)
+ 
+     def test_consumer_intake_binds_remote_output_identities_and_local_inputs(self):
+         common = JOBS["linux_tar"].split("    env: &fanout_inputs\n", 1)[1].split(
+@@ -723,12 +784,17 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
+                 else:
+                     self.assertIn("verified: ${{ steps.readback.outputs.verified }}", body)
+                     self.assertIn("FORMAT_PACKAGE_ID: ${{ steps.upload.outputs.artifact-id }}", body)
+-                    self.assertIn("needs: [linux_tar_input, release_admission]", body)
++                    self.assertIn(
++                        "needs: [linux_tar_input, release_admission, "
++                        + ("inputs_linux]" if job == "linux_arch"
++                           else "inputs_flatpak]"), body)
+                     self.assertNotIn("cargo", body)
+                 for forbidden in ("qualified:", "eligible:", "evidence_sha256:"):
+                     self.assertNotIn(forbidden, body)
+-                self.assertEqual("environment:" in body, job != "linux_tar")
+-                self.assertEqual("linux_tarball_policy.json" in body, job != "linux_tar")
++                self.assertNotIn("environment:", body)
++                self.assertNotIn("secrets.", body)
++                self.assertEqual(
++                    "linux_tarball_policy.json" in body, job != "linux_tar")
+ 
+     def test_track_receives_and_checks_the_intake_receipt_digest(self):
+         for job in ("linux_tar", "linux_arch", "linux_flatpak"):
+diff --git a/.github/release-drafts/test_linux_tar_formats.py b/.github/release-drafts/test_linux_tar_formats.py
+index 33ae5440..bc0ea04b 100644
+--- a/.github/release-drafts/test_linux_tar_formats.py
++++ b/.github/release-drafts/test_linux_tar_formats.py
+@@ -1,3 +1,4 @@
++from copy import deepcopy
+ import hashlib
+ import io
+ import json
+@@ -10,7 +11,10 @@ import time
+ import unittest
+ from unittest.mock import patch
+ 
++import flatpak_git
+ import linux_tar_formats as formats
++import package_inputs_workflow as inputs_workflow
++import test_linux_tarball_workflow as base
+ 
+ 
+ def pin(raw, mode="0755"):
+@@ -229,6 +233,406 @@ def rows(files=EXTRA, **changes):
+     return [(name, raw, mode, changes.get(name, {})) for name, (raw, mode) in files.items()]
+ 
+ 
++FORMAT_INPUT_PINS = "FORMAT_INPUT_PINS"
++FLATPAK_UPLOAD_ID = 830001
++FLATPAK_RUNTIME_ID = 830002
++FLATPAK_GIT_UPLOAD_ID = 830003
++FLATPAK_INPUTS_NAME = "intcad-package-inputs-flatpak"
++
++
++class PrepareFixture(base.ConsumerFixture):
++    """Real 7.4b Linux pins and 7.4c Flatpak pins for format preparation."""
++
++    def setUp(self):
++        super().setUp()
++        self._prepare_counter = 0
++        self.extra_tar = self.directory / "extra.tar"
++        extra_archive(self.extra_tar, rows())
++        self.extra_tar_bytes = self.extra_tar.read_bytes()
++        self.flatpak_tool_members = {
++            "flatpak": b"fixture flatpak tool\n",
++            "ostree": b"fixture ostree tool\n",
++            "metadata": b"[Application]\nname=ai.intgral.intcad\n",
++            formats.EXTRA_MEMBER: self.extra_tar_bytes,
++        }
++        self.flatpak_runtime_abi = base.encode({"fixture": "runtimeAbi"})
++        self.flatpak_toolchain = base.encode({"fixture": "toolchain"})
++        self.flatpak_approval = {
++            "format": "flatpak",
++            "bindingSha256": base.sha(self.binding_raw),
++            "tarballSha256": self.predicted_tarball_sha,
++            "tools": {
++                name: base.sha(raw)
++                for name, raw in self.flatpak_tool_members.items()
++            },
++            "runtimeAbiSha256": base.sha(self.flatpak_runtime_abi),
++            "extraFiles": EXTRA_FILES,
++        }
++        self._set_flatpak_artifact(
++            approval=self.flatpak_approval,
++            tool_members=self.flatpak_tool_members,
++            runtime_abi=self.flatpak_runtime_abi,
++            toolchain=self.flatpak_toolchain,
++        )
++
++    def _set_flatpak_artifact(self, *, approval, tool_members, runtime_abi,
++                              toolchain):
++        self.flatpak_approval = approval
++        self.flatpak_tool_members = tool_members
++        self.flatpak_runtime_abi = runtime_abi
++        self.flatpak_toolchain = toolchain
++        self.flatpak_approval_raw = base.encode(approval)
++        self.flatpak_approval_zip = base.zip_bytes({
++            "approval.json": self.flatpak_approval_raw, **tool_members,
++        })
++        self.flatpak_members = {
++            "approval-flatpak.zip": self.flatpak_approval_zip,
++            "evidence-flatpak-runtimeAbi.json": runtime_abi,
++            "evidence-flatpak-toolchain.json": toolchain,
++        }
++        self.flatpak_outer_zip = base.zip_bytes(self.flatpak_members)
++        self.artifacts[FLATPAK_UPLOAD_ID] = self.record(
++            FLATPAK_UPLOAD_ID, FLATPAK_INPUTS_NAME, self.flatpak_outer_zip,
++            run_id=base.RUN_ID, head_sha=base.WORKFLOW_SHA)
++        member_pins = {
++            name: base.sha(raw)
++            for name, raw in self.flatpak_members.items()
++        }
++        source_tool = self.tools_lock.tool(flatpak_git.SOURCE_TOOL)
++        self.flatpak_pins = {
++            "schemaVersion": 1,
++            "kind": inputs_workflow.PINS_KIND,
++            "lane": "flatpak",
++            "run": {"id": base.RUN_ID, "attempt": 1,
++                    "workflowSha": base.WORKFLOW_SHA},
++            "version": self.binding["version"],
++            "bindingSha256": base.sha(self.binding_raw),
++            "source": {
++                "revision": base.SOURCE_REVISION,
++                "tree": base.SOURCE_TREE,
++                "lockSha256": self.binding["lockSha256"],
++            },
++            "sourceDateEpoch": "1797316305",
++            "toolLockSha256": base.sha(self.tool_lock_raw),
++            "artifacts": deepcopy(self.pins["artifacts"]),
++            "agent": deepcopy(self.pins["agent"]),
++            "members": member_pins,
++            "formats": {"flatpak": {
++                "approvalMember": "approval-flatpak.zip",
++                "approvalArchiveSha256":
++                    member_pins["approval-flatpak.zip"],
++                "approvalSha256": base.sha(self.flatpak_approval_raw),
++                "approvalArtifact": "intcad-flatpak-approval",
++                "evidence": {
++                    key: {
++                        "member": f"evidence-flatpak-{key}.json",
++                        "sha256": member_pins[
++                            f"evidence-flatpak-{key}.json"],
++                    }
++                    for key in ("runtimeAbi", "toolchain")
++                },
++            }},
++            "upload": {
++                "artifactName": FLATPAK_INPUTS_NAME,
++                "artifactId": FLATPAK_UPLOAD_ID,
++                "digest": base.sha(self.flatpak_outer_zip),
++            },
++            "linux": {
++                "pinsSha256": base.sha(self.pins_text.encode()),
++                "upload": deepcopy(self.pins["upload"]),
++                "stage": deepcopy(self.pins["stage"]),
++            },
++            "runtimeCheck": {
++                "artifactName": "intcad-flatpak-runtime-check",
++                "artifactId": FLATPAK_RUNTIME_ID,
++                "digest": base.sha(b"runtime outer upload"),
++                "members": {
++                    "runtime.json": base.sha(b"runtime record"),
++                    "extra.tar": base.sha(self.extra_tar_bytes),
++                },
++            },
++            "gitSource": {
++                "tool": flatpak_git.SOURCE_TOOL,
++                "version": flatpak_git.GIT_VERSION,
++                "member": f"{flatpak_git.SOURCE_ROOT}.tar.xz",
++                "memberSha256": source_tool.sha256,
++                "bytes": source_tool.bytes,
++                "upload": {
++                    "artifactName": "intcad-git-source",
++                    "artifactId": FLATPAK_GIT_UPLOAD_ID,
++                    "digest": base.sha(b"git source outer upload"),
++                },
++            },
++        }
++        self.flatpak_pins_text = json.dumps(
++            self.flatpak_pins, sort_keys=True, separators=(",", ":"))
++        self.install_reader(extra={
++            self.zip_route(FLATPAK_UPLOAD_ID): self.flatpak_outer_zip,
++        })
++
++    def set_flatpak_approval(self, **changes):
++        approval = deepcopy(self.flatpak_approval)
++        approval.update(changes)
++        self._set_flatpak_artifact(
++            approval=approval,
++            tool_members=dict(self.flatpak_tool_members),
++            runtime_abi=self.flatpak_runtime_abi,
++            toolchain=self.flatpak_toolchain,
++        )
++
++    def mutated_pins(self, kind, mutate):
++        document = deepcopy(
++            self.pins if kind == "arch" else self.flatpak_pins)
++        mutate(document)
++        return json.dumps(
++            document, sort_keys=True, separators=(",", ":"))
++
++    def replace_lane_outer(self, kind, members):
++        outer = base.zip_bytes(members)
++        if kind == "arch":
++            self.outer_members = members
++            self.outer_zip = outer
++            artifact_id, name = base.INPUTS_ARTIFACT, base.INPUTS_NAME
++        else:
++            self.flatpak_members = members
++            self.flatpak_outer_zip = outer
++            artifact_id, name = FLATPAK_UPLOAD_ID, FLATPAK_INPUTS_NAME
++        self.artifacts[artifact_id] = self.record(
++            artifact_id, name, outer, run_id=base.RUN_ID,
++            head_sha=base.WORKFLOW_SHA)
++        self.install_reader(extra={self.zip_route(artifact_id): outer})
++        return self.mutated_pins(
++            kind, lambda d: d["upload"].__setitem__("digest", base.sha(outer)))
++
++    def prepare_env(self, kind, pins_text=None, *, omit_pins=False, **changes):
++        if pins_text is None:
++            pins_text = self.pins_text if kind == "arch" else self.flatpak_pins_text
++        env = self.environment(pins=self.pins_text)
++        env.pop("INTCAD_LINUX_TAR_INPUT_PINS", None)
++        if not omit_pins:
++            env[FORMAT_INPUT_PINS] = pins_text
++        env.update({
++            "FORMAT_ARTIFACT_TOKEN": base.TOKEN,
++            "INTCAD_LINUX_TAR_GH_PATH": str(self.reader),
++            "INTCAD_LINUX_TAR_TARBALL_SHA256":
++                self.predicted_tarball_sha,
++            "INTCAD_LINUX_TAR_OUTPUT": str(
++                self.directory / f"prepare-{kind}.txt"),
++        })
++        env.update(changes)
++        return env
++
++    def prepare(self, kind, pins_text=None, *, omit_pins=False, **changes):
++        self._prepare_counter += 1
++        work = self.root / f"intcad-format-{kind}-{self._prepare_counter}"
++        env = self.prepare_env(
++            kind, pins_text, omit_pins=omit_pins, **changes)
++        self.reader_log.unlink(missing_ok=True)
++        formats.prepare_format(kind, env, work)
++        output = Path(env["INTCAD_LINUX_TAR_OUTPUT"])
++        values = {}
++        if output.exists():
++            for line in output.read_text(encoding="utf-8").splitlines():
++                key, _, value = line.partition("=")
++                values[key] = value
++        return work, values, env
++
++    def assert_prepare_refused(self, kind, pins_text=None, **changes):
++        self._prepare_counter += 1
++        work = self.root / f"intcad-format-refused-{self._prepare_counter}"
++        env = self.prepare_env(kind, pins_text, **changes)
++        self.reader_log.unlink(missing_ok=True)
++        with self.assertRaises(formats.Refused):
++            formats.prepare_format(kind, env, work)
++
++
++class PrepareFormatTests(PrepareFixture):
++    def test_arch_prepare_measures_shared_outer_and_stages_approval_and_tool(self):
++        work, values, env = self.prepare("arch")
++        self.assertEqual(values["approval_sha256"],
++                         base.sha(self.format_approval_raws["arch"]))
++        self.assertEqual((work / "approval.json").read_bytes(),
++                         self.format_approval_raws["arch"])
++        self.assertEqual((work / "zstd").read_bytes(),
++                         self.arch_tool_raw)
++        self.assertEqual(self.requests(), [
++            self.listing_route(),
++            self.metadata_route(base.INPUTS_ARTIFACT),
++            self.zip_route(base.INPUTS_ARTIFACT),
++        ])
++
++    def test_flatpak_prepare_measures_outer_and_binds_runtime_git_identity(self):
++        work, values, env = self.prepare("flatpak")
++        self.assertEqual(values["approval_sha256"],
++                         base.sha(self.flatpak_approval_raw))
++        self.assertEqual((work / "approval.json").read_bytes(),
++                         self.flatpak_approval_raw)
++        for name, raw in self.flatpak_tool_members.items():
++            self.assertEqual((work / name).read_bytes(), raw)
++        self.assertEqual(self.requests(), [
++            self.listing_route(),
++            self.metadata_route(FLATPAK_UPLOAD_ID),
++            self.zip_route(FLATPAK_UPLOAD_ID),
++        ])
++        requested = "\n".join(self.requests())
++        self.assertNotIn("intcad-git-source", requested)
++        self.assertNotIn(str(FLATPAK_RUNTIME_ID), requested)
++        self.assertNotIn(str(FLATPAK_GIT_UPLOAD_ID), requested)
++
++    def test_shared_parser_accepts_and_verifies_flatpak_pins(self):
++        context = {"run_id": base.RUN_ID, "attempt": 1,
++                   "workflow_sha": base.WORKFLOW_SHA}
++        document, raw, digest = inputs_workflow.parse_input_pins(
++            self.flatpak_pins_text, "flatpak", context, self.tools_lock)
++        self.assertEqual(document, self.flatpak_pins)
++        self.assertEqual(raw, self.flatpak_pins_text.encode("utf-8"))
++        self.assertEqual(digest, base.sha(raw))
++        self.assertEqual(
++            inputs_workflow.member_limits("flatpak"),
++            {"approval-flatpak.zip":
++                inputs_workflow.intake.MAX_APPROVAL_ARCHIVE_BYTES,
++             "evidence-flatpak-runtimeAbi.json":
++                inputs_workflow.EVIDENCE_LIMIT,
++             "evidence-flatpak-toolchain.json":
++                inputs_workflow.EVIDENCE_LIMIT})
++        self.assertEqual(
++            inputs_workflow.upload_limit("flatpak"),
++            sum(inputs_workflow.member_limits("flatpak").values())
++            + 1024 * 1024)
++
++    def test_absent_and_malformed_pins_are_refused(self):
++        for kind in ("arch", "flatpak"):
++            for label, kwargs in (
++                ("absent", {"omit_pins": True}),
++                ("empty", {"pins_text": ""}),
++                ("non-canonical", {"pins_text": (
++                    self.pins_text if kind == "arch"
++                    else self.flatpak_pins_text) + " "}),
++                ("wrong lane", {"pins_text": (
++                    self.flatpak_pins_text if kind == "arch"
++                    else self.pins_text)}),
++            ):
++                with self.subTest(kind=kind, label=label):
++                    self.assert_prepare_refused(kind, **kwargs)
++
++    def test_wrong_run_binding_source_tool_lock_and_upload_are_refused(self):
++        mutations = {
++            "run": lambda d: d["run"].__setitem__("id", base.RUN_ID + 1),
++            "attempt": lambda d: d["run"].__setitem__("attempt", 2),
++            "workflow": lambda d: d["run"].__setitem__(
++                "workflowSha", "d" * 40),
++            "binding": lambda d: d.__setitem__(
++                "bindingSha256", base.sha(b"another binding")),
++            "source revision": lambda d: d["source"].__setitem__(
++                "revision", "d" * 40),
++            "source tree": lambda d: d["source"].__setitem__(
++                "tree", "e" * 40),
++            "source lock": lambda d: d["source"].__setitem__(
++                "lockSha256", base.sha(b"another lock")),
++            "tool lock": lambda d: d.__setitem__(
++                "toolLockSha256", base.sha(b"another tool lock")),
++            "upload id": lambda d: d["upload"].__setitem__(
++                "artifactId", d["upload"]["artifactId"] + 1),
++            "upload digest": lambda d: d["upload"].__setitem__(
++                "digest", base.sha(b"another outer upload")),
++        }
++        for kind in ("arch", "flatpak"):
++            for label, mutate in mutations.items():
++                with self.subTest(kind=kind, label=label):
++                    pins = self.mutated_pins(kind, mutate)
++                    self.assert_prepare_refused(kind, pins_text=pins)
++
++    def test_inner_approval_and_json_digest_mismatches_are_refused(self):
++        for kind in ("arch", "flatpak"):
++            approval_kind = "arch" if kind == "arch" else "flatpak"
++            member = f"approval-{approval_kind}.zip"
++            mutations = {
++                "approval archive": lambda d, m=member, k=approval_kind: (
++                    d["formats"][k].__setitem__(
++                        "approvalArchiveSha256", base.sha(b"other archive")),
++                    d["members"].__setitem__(m, base.sha(b"other archive"))),
++                "approval json": lambda d, k=approval_kind: (
++                    d["formats"][k].__setitem__(
++                        "approvalSha256", base.sha(b"other approval"))),
++            }
++            for label, mutate in mutations.items():
++                with self.subTest(kind=kind, label=label):
++                    pins = self.mutated_pins(kind, mutate)
++                    self.assert_prepare_refused(kind, pins_text=pins)
++
++    def test_tarball_prediction_and_readback_mismatches_are_refused(self):
++        for kind in ("arch", "flatpak"):
++            def mutate(d, kind=kind):
++                stage = d["stage"] if kind == "arch" else d["linux"]["stage"]
++                stage["predictedTarball"]["sha256"] = base.sha(
++                    b"another predicted tarball")
++            with self.subTest(kind=kind, label="prediction"):
++                self.assert_prepare_refused(
++                    kind, pins_text=self.mutated_pins(kind, mutate))
++            with self.subTest(kind=kind, label="readback"):
++                self.assert_prepare_refused(
++                    kind, INTCAD_LINUX_TAR_TARBALL_SHA256=base.sha(
++                        b"another readback tarball"))
++
++    def test_missing_or_extra_outer_members_are_refused(self):
++        for kind in ("arch", "flatpak"):
++            members = (self.outer_members if kind == "arch"
++                       else self.flatpak_members)
++            missing = {name: raw for name, raw in members.items()
++                       if name != (next(
++                           name for name in members if name.startswith("evidence-")))}
++            extra = members | {"extra.json": b"{}"}
++            for label, changed in (("missing", missing), ("extra", extra)):
++                with self.subTest(kind=kind, label=label):
++                    self.setUp()
++                    pins = self.replace_lane_outer(kind, changed)
++                    self.assert_prepare_refused(kind, pins_text=pins)
++
++    def test_flatpak_git_tree_runtime_and_source_mismatches_are_refused(self):
++        mutations = {
++            "runtime tree": lambda d: d["runtimeCheck"]["members"].__setitem__(
++                "extra.tar", base.sha(b"another git tree")),
++            "runtime artifact name": lambda d: d["runtimeCheck"].__setitem__(
++                "artifactName", "other-runtime-check"),
++            "runtime members": lambda d: d["runtimeCheck"]["members"].pop(
++                "runtime.json"),
++            "git source tool": lambda d: d["gitSource"].__setitem__(
++                "tool", "other-source"),
++            "git source version": lambda d: d["gitSource"].__setitem__(
++                "version", "2.56.0"),
++            "git source member": lambda d: d["gitSource"].__setitem__(
++                "member", "git-2.56.0.tar.xz"),
++            "git source digest": lambda d: d["gitSource"].__setitem__(
++                "memberSha256", base.sha(b"another git source")),
++            "git source bytes": lambda d: d["gitSource"].__setitem__(
++                "bytes", d["gitSource"]["bytes"] + 1),
++            "git upload id": lambda d: d["gitSource"]["upload"].__setitem__(
++                "artifactId", d["upload"]["artifactId"]),
++        }
++        for label, mutate in mutations.items():
++            with self.subTest(label=label):
++                pins = self.mutated_pins("flatpak", mutate)
++                self.assert_prepare_refused("flatpak", pins_text=pins)
++
++    def test_flatpak_approval_runtime_abi_and_extra_tree_are_bound(self):
++        self.setUp()
++        self.set_flatpak_approval(runtimeAbiSha256=base.sha(b"another abi"))
++        self.assert_prepare_refused(
++            "flatpak", pins_text=self.flatpak_pins_text)
++        self.setUp()
++        partial = {name: row for name, row in EXTRA_FILES.items()
++                   if name != "bin/git"}
++        self.set_flatpak_approval(extraFiles=partial)
++        self.assert_prepare_refused(
++            "flatpak", pins_text=self.flatpak_pins_text)
++        self.setUp()
++        tools = dict(self.flatpak_approval["tools"])
++        tools[formats.EXTRA_MEMBER] = base.sha(b"another extra archive")
++        self.set_flatpak_approval(tools=tools)
++        self.assert_prepare_refused(
++            "flatpak", pins_text=self.flatpak_pins_text)
++
++
+ class ExtraTreeTests(unittest.TestCase):
+     def setUp(self):
+         temporary = tempfile.TemporaryDirectory()
+diff --git a/.github/release-drafts/test_linux_tarball_workflow.py b/.github/release-drafts/test_linux_tarball_workflow.py
+index 4bbdf0b6..cee0e655 100644
+--- a/.github/release-drafts/test_linux_tarball_workflow.py
++++ b/.github/release-drafts/test_linux_tarball_workflow.py
+@@ -216,6 +216,8 @@ class ConsumerFixture(unittest.TestCase):
+         self.approval_raw = encode(self.approval)
+         self.approval_zip = zip_bytes({"approval.json": self.approval_raw})
+         self.auxiliary_zip = zip_bytes(self.auxiliary)
++        self.predicted_tarball_sha = sha(b"predicted tarball")
++        self.arch_tool_raw = b"fixture arch zstd\n"
+         self.format_approvals = {}
+         self.format_approval_raws = {}
+         self.format_approval_zips = {}
+@@ -223,7 +225,13 @@ class ConsumerFixture(unittest.TestCase):
+             if kind == "tar":
+                 document = self.approval
+             elif kind == "arch":
+-                document = {"fixture": "arch-approval"}
++                document = {
++                    "format": "arch",
++                    "bindingSha256": sha(self.binding_raw),
++                    "tarballSha256": self.predicted_tarball_sha,
++                    "tools": {"zstd": sha(self.arch_tool_raw)},
++                    "dependencies": ["glibc"],
++                }
+             else:
+                 document = deepcopy(self.approval)
+                 document["kind"] = f"intcad-client-linux-{kind}-approval"
+@@ -237,7 +245,9 @@ class ConsumerFixture(unittest.TestCase):
+             self.format_approvals[kind] = document
+             self.format_approval_raws[kind] = raw
+             members = {"approval.json": raw}
+-            if kind in producer.FORMAT_TOOLS:
++            if kind == "arch":
++                members["zstd"] = self.arch_tool_raw
++            elif kind in producer.FORMAT_TOOLS:
+                 for name in producer.FORMAT_TOOLS[kind]:
+                     content = f"fixture tool {kind} {name}".encode()
+                     members[name] = content
+@@ -391,7 +401,7 @@ class ConsumerFixture(unittest.TestCase):
+                 "auxiliarySha256": members[inputs_workflow.AUXILIARY_MEMBER],
+                 "predictedTarball": {
+                     "name": f"intcad-{version}-linux-x86_64.tar.gz",
+-                    "sha256": sha(b"predicted tarball"),
++                    "sha256": self.predicted_tarball_sha,
+                     "bytes": 100,
+                 },
+             },
+diff --git a/.github/release-drafts/test_package_inputs_workflow.py b/.github/release-drafts/test_package_inputs_workflow.py
+index fd904532..9db71543 100644
+--- a/.github/release-drafts/test_package_inputs_workflow.py
++++ b/.github/release-drafts/test_package_inputs_workflow.py
+@@ -11,6 +11,7 @@ faked, and it is skipped only on a host without those exact programs.
+ """
+ 
+ from contextlib import redirect_stderr, redirect_stdout
++import copy
+ import io
+ import json
+ from pathlib import Path
+@@ -26,6 +27,7 @@ if SCRIPTS not in sys.path:
+     sys.path.append(SCRIPTS)
+ import agent_inputs  # noqa: E402
+ import native_package_workflow as native_workflow  # noqa: E402
++import package_assemble  # noqa: E402
+ import package_assemble_native as native_assemble  # noqa: E402
+ import package_inputs  # noqa: E402
+ import package_inputs_workflow as module  # noqa: E402
+@@ -205,7 +207,8 @@ class LocatorContractTests(PackageInputsWorkflowFixture):
+                          agent_inputs.AGENT_OUTPUT_NAMES)
+         self.assertEqual(frozenset(module.SMOKE_ENV),
+                          agent_inputs.SMOKE_OUTPUT_NAMES)
+-        self.assertEqual(frozenset(module.ARTIFACT_NAMES), {"linux", "msi", "dmg"})
++        self.assertEqual(frozenset(module.ARTIFACT_NAMES),
++                         {"linux", "msi", "dmg", "flatpak"})
+         env_names = (set(module.ADMISSION_ENV.values())
+                      | set(module.BUILD_ENV.values())
+                      | set(module.LINUX_ENV.values())
+@@ -1057,6 +1060,222 @@ class SharedPinsParserTests(PackageInputsWorkflowFixture):
+                 module.parse_input_pins(
+                     pins_text, "linux", context, self.tools_lock)
+ 
++    def _flatpak_upload(self):
++        import flatpak_git
++
++        def canonical_json(value):
++            return json.dumps(
++                value, sort_keys=True, separators=(",", ":"))
++
++        def zipped(members):
++            buffer = io.BytesIO()
++            with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
++                for name in sorted(members):
++                    archive.writestr(name, members[name])
++            return buffer.getvalue()
++
++        approval_raw = canonical_json({"fixture": "flatpak approval"}).encode()
++        approval_zip = zipped({"approval.json": approval_raw})
++        runtime_abi = canonical_json({"fixture": "runtimeAbi"}).encode()
++        toolchain = canonical_json({"fixture": "toolchain"}).encode()
++        members = {
++            "approval-flatpak.zip": approval_zip,
++            "evidence-flatpak-runtimeAbi.json": runtime_abi,
++            "evidence-flatpak-toolchain.json": toolchain,
++        }
++        outer = zipped(members)
++        artifact_id = 920010
++        artifact_name = module.ARTIFACT_NAMES["flatpak"]
++        self.replace(artifact_name, artifact_id, outer)
++        member_pins = {name: sha(raw) for name, raw in members.items()}
++        source_tool = self.tools_lock.tool(flatpak_git.SOURCE_TOOL)
++        digest = sha(b"fixture source identity")
++        pins = {
++            "schemaVersion": 1,
++            "kind": module.PINS_KIND,
++            "lane": "flatpak",
++            "run": {"id": RUN_ID, "attempt": 1,
++                    "workflowSha": self.head_sha},
++            "version": "0.1.4",
++            "bindingSha256": digest,
++            "source": {
++                "revision": "a" * 40, "tree": "b" * 40,
++                "lockSha256": digest,
++            },
++            "sourceDateEpoch": "1797316305",
++            "toolLockSha256": self.tools_lock.sha256,
++            "artifacts": {
++                label: {"name": f"intcad-{label}-artifact",
++                        "artifactId": 1, "digest": digest, "size": 1}
++                for label in ("admission", "payload", "receipt", "agentTree")
++            },
++            "agent": {
++                "lane": "linux",
++                "platform": package_assemble.LANE_PLATFORMS["linux"][0],
++                "target": package_assemble.LANE_PLATFORMS["linux"][1],
++                "treeSha256": digest, "recordSha256": digest,
++            },
++            "members": member_pins,
++            "formats": {"flatpak": {
++                "approvalMember": "approval-flatpak.zip",
++                "approvalArchiveSha256":
++                    member_pins["approval-flatpak.zip"],
++                "approvalSha256": sha(approval_raw),
++                "approvalArtifact": "intcad-flatpak-approval",
++                "evidence": {
++                    key: {
++                        "member": f"evidence-flatpak-{key}.json",
++                        "sha256": member_pins[
++                            f"evidence-flatpak-{key}.json"],
++                    }
++                    for key in ("runtimeAbi", "toolchain")
++                },
++            }},
++            "upload": {
++                "artifactName": artifact_name, "artifactId": artifact_id,
++                "digest": sha(outer),
++            },
++            "linux": {
++                "pinsSha256": digest,
++                "upload": {
++                    "artifactName": "intcad-package-inputs-linux",
++                    "artifactId": 920011, "digest": digest,
++                },
++                "stage": {
++                    "identity": digest,
++                    "auxiliaryMember": "auxiliary.zip",
++                    "auxiliarySha256": digest,
++                    "predictedTarball": {
++                        "name": "intcad-0.1.4-linux-x86_64.tar.gz",
++                        "sha256": digest, "bytes": 1,
++                    },
++                },
++            },
++            "runtimeCheck": {
++                "artifactName": "intcad-flatpak-runtime-check",
++                "artifactId": 920012, "digest": digest,
++                "members": {
++                    "runtime.json": digest,
++                    "extra.tar": sha(b"git tree"),
++                },
++            },
++            "gitSource": {
++                "tool": flatpak_git.SOURCE_TOOL,
++                "version": flatpak_git.GIT_VERSION,
++                "member": f"{flatpak_git.SOURCE_ROOT}.tar.xz",
++                "memberSha256": source_tool.sha256,
++                "bytes": source_tool.bytes,
++                "upload": {
++                    "artifactName": "intcad-git-source",
++                    "artifactId": 920013, "digest": digest,
++                },
++            },
++        }
++        text = canonical_json(pins)
++        context = {
++            "run_id": RUN_ID, "attempt": 1,
++            "workflow_sha": self.head_sha,
++        }
++        return text, pins, context, outer, artifact_id
++
++    def test_parse_and_verify_input_pins_support_flatpak_lane(self):
++        import flatpak_git
++
++        def canonical_json(value):
++            return json.dumps(
++                value, sort_keys=True, separators=(",", ":"))
++
++        text, pins, context, outer, artifact_id = self._flatpak_upload()
++        document, raw, digest = module.parse_input_pins(
++            text, "flatpak", context, self.tools_lock)
++        self.assertEqual(document, pins)
++        self.assertEqual(raw, text.encode("utf-8"))
++        self.assertEqual(digest, sha(raw))
++        self.assertEqual(
++            module.member_limits("flatpak"),
++            {"approval-flatpak.zip":
++                intake.MAX_APPROVAL_ARCHIVE_BYTES,
++             "evidence-flatpak-runtimeAbi.json": module.EVIDENCE_LIMIT,
++             "evidence-flatpak-toolchain.json": module.EVIDENCE_LIMIT})
++        actual = module.verify_input_upload(
++            FakeReader(self.routes()), context, document,
++            self.directory / "flatpak-outer.zip", now=NOW,
++            min_lifetime=package_inputs.MIN_LIFETIME)
++        self.assertEqual(actual.name, module.ARTIFACT_NAMES["flatpak"])
++        self.assertEqual(actual.artifact_id, artifact_id)
++        self.assertEqual(actual.digest, sha(outer))
++
++        mutations = {
++            "kind": lambda d: d.__setitem__("kind", module.PLACEHOLDER),
++            "lane": lambda d: d.__setitem__("lane", "linux"),
++            "schema": lambda d: d.__setitem__("schemaVersion", True),
++            "run": lambda d: d["run"].__setitem__("attempt", True),
++            "binding": lambda d: d.__setitem__("bindingSha256", "bad"),
++            "tool lock": lambda d: d.__setitem__(
++                "toolLockSha256", sha(b"another tool lock")),
++            "upload name": lambda d: d["upload"].__setitem__(
++                "artifactName", "intcad-package-inputs-linux"),
++            "upload id": lambda d: d["upload"].__setitem__(
++                "artifactId", True),
++            "upload digest": lambda d: d["upload"].__setitem__(
++                "digest", "bad"),
++            "approval json": lambda d: d["formats"]["flatpak"].__setitem__(
++                "approvalSha256", "bad"),
++            "member": lambda d: d["members"].__setitem__(
++                "approval-flatpak.zip", "bad"),
++            "runtime members": lambda d: d["runtimeCheck"]["members"].pop(
++                "extra.tar"),
++            "runtime name": lambda d: d["runtimeCheck"].__setitem__(
++                "artifactName", "other-runtime"),
++            "git source tool": lambda d: d["gitSource"].__setitem__(
++                "tool", "other"),
++            "git source version": lambda d: d["gitSource"].__setitem__(
++                "version", flatpak_git.GIT_VERSION + "0"),
++            "git source member": lambda d: d["gitSource"].__setitem__(
++                "member", "git-other.tar.xz"),
++            "git source digest": lambda d: d["gitSource"].__setitem__(
++                "memberSha256", sha(b"another source")),
++            "git source bytes": lambda d: d["gitSource"].__setitem__(
++                "bytes", d["gitSource"]["bytes"] + 1),
++            "git upload duplicate": lambda d: d["gitSource"]["upload"].__setitem__(
++                "artifactId", d["upload"]["artifactId"]),
++            "linux stage": lambda d: d["linux"]["stage"].__setitem__(
++                "auxiliarySha256", "bad"),
++        }
++        for label, mutate in mutations.items():
++            with self.subTest(label=label):
++                changed = copy.deepcopy(pins)
++                mutate(changed)
++                with self.refusal():
++                    module.parse_input_pins(
++                        canonical_json(changed), "flatpak", context,
++                        self.tools_lock)
++        with self.subTest(label="non-canonical"):
++            with self.refusal():
++                module.parse_input_pins(
++                    text + " ", "flatpak", context, self.tools_lock)
++
++        changed_pins = copy.deepcopy(pins)
++        # Replace one outer member while keeping honest outer metadata/digest
++        # and pinning the new outer upload digest: the member pin still refuses.
++        buffer = io.BytesIO()
++        with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
++            archive.writestr("approval-flatpak.zip", b"tampered approval")
++            archive.writestr("evidence-flatpak-runtimeAbi.json",
++                             b'{"fixture":"runtimeAbi"}')
++            archive.writestr("evidence-flatpak-toolchain.json",
++                             b'{"fixture":"toolchain"}')
++        bad_outer = buffer.getvalue()
++        self.replace(module.ARTIFACT_NAMES["flatpak"], artifact_id, bad_outer)
++        changed_pins["upload"]["digest"] = sha(bad_outer)
++        bad_doc, _, _ = module.parse_input_pins(
++            canonical_json(changed_pins), "flatpak", context, self.tools_lock)
++        with self.refusal():
++            module.verify_input_upload(
++                FakeReader(self.routes()), context, bad_doc,
++                self.directory / "flatpak-bad.zip", now=NOW,
++                min_lifetime=package_inputs.MIN_LIFETIME)
++
+     def test_verify_input_upload_checks_listing_expiry_before_download(self):
+         pins_text, pins, context, wrapped, artifact_id = self._msi_upload()
+         artifact_name = module.ARTIFACT_NAMES["msi"]
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index 21d0fe11..44618323 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -2786,10 +2786,10 @@ jobs:
+     name: Verify the installed tarball independently
+     # Independent readiness edge: only the verified same-run tar input and its
+     # separate protected binding. No DEB/RPM/AppImage, native lane, sibling
+-    # consumer or final exact-eight aggregate is a dependency. The shared
+-    # anchor keeps the three consumer gates line-for-line identical.
++    # consumer or final exact-eight aggregate is a dependency. Arch and
++    # Flatpak add their own inputs pins gate; all existing conditions stay.
+     needs: [linux_tar_input, release_admission]
+-    if: &fanout_gate >-
++    if: >-
+       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+       github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+       github.repository == 'intgral-ai/intcad-client' &&
+@@ -2925,13 +2925,40 @@ jobs:
+ 
+   linux_arch:
+     name: Produce and verify private Arch
+-    needs: [linux_tar_input, release_admission]
+-    if: *fanout_gate
++    needs: [linux_tar_input, release_admission, inputs_linux]
++    if: >-
++      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
++      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
++      github.repository == 'intgral-ai/intcad-client' &&
++      github.repository_id == '1472230509' &&
++      github.ref == 'refs/heads/main' && github.ref_protected &&
++      github.actor_id == '61653609' && github.run_attempt == '1' &&
++      needs.linux_tar_input.result == 'success' &&
++      needs.release_admission.result == 'success' &&
++      needs.linux_tar_input.outputs.verified == 'true' &&
++      needs.release_admission.outputs.approved == 'true' &&
++      needs.linux_tar_input.outputs.run_id == github.run_id &&
++      needs.linux_tar_input.outputs.run_attempt == github.run_attempt &&
++      needs.linux_tar_input.outputs.workflow_sha == github.workflow_sha &&
++      needs.release_admission.outputs.run_id == github.run_id &&
++      needs.release_admission.outputs.run_attempt == github.run_attempt &&
++      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
++      needs.linux_tar_input.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
++      needs.linux_tar_input.outputs.artifact_id != '' &&
++      needs.linux_tar_input.outputs.archive_sha256 != '' &&
++      needs.linux_tar_input.outputs.archive_bytes != '' &&
++      needs.linux_tar_input.outputs.tarball_name != '' &&
++      needs.linux_tar_input.outputs.tarball_sha256 != '' &&
++      needs.linux_tar_input.outputs.tarball_bytes != '' &&
++      needs.linux_tar_input.outputs.handoff_sha256 != '' &&
++      needs.linux_tar_input.outputs.handoff_bytes != '' &&
++      needs.release_admission.outputs.artifact_id != '' &&
++      needs.release_admission.outputs.artifact_digest != '' &&
++      needs.inputs_linux.result == 'success' &&
++      needs.inputs_linux.outputs.pins != ''
+     runs-on: ubuntu-22.04
+     env: *fanout_inputs
+     timeout-minutes: 35
+-    environment:
+-      name: intcad-linux-tarball-approval
+     permissions:
+       actions: read
+       contents: read
+@@ -2963,8 +2990,8 @@ jobs:
+         id: kit
+         env:
+           INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+-          FORMAT_PIN_NAME: INTCAD_LINUX_ARCH_ENVIRONMENT_PIN
+-          FORMAT_RUNTIME_PIN: ${{ secrets[env.FORMAT_PIN_NAME] }}
++          FORMAT_INPUT_PINS: ${{ needs.inputs_linux.outputs.pins }}
++          INTCAD_LINUX_TAR_GH_PATH: ${{ steps.provision_gh.outputs.path }}
+           FORMAT_ARTIFACT_TOKEN: ${{ github.token }}
+         run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/linux_tar_formats.py arch prepare
+ 
+@@ -3001,16 +3028,43 @@ jobs:
+ 
+   linux_flatpak:
+     name: Produce and verify private Flatpak
+-    needs: [linux_tar_input, release_admission]
+-    if: *fanout_gate
++    needs: [linux_tar_input, release_admission, inputs_flatpak]
++    if: >-
++      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
++      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
++      github.repository == 'intgral-ai/intcad-client' &&
++      github.repository_id == '1472230509' &&
++      github.ref == 'refs/heads/main' && github.ref_protected &&
++      github.actor_id == '61653609' && github.run_attempt == '1' &&
++      needs.linux_tar_input.result == 'success' &&
++      needs.release_admission.result == 'success' &&
++      needs.linux_tar_input.outputs.verified == 'true' &&
++      needs.release_admission.outputs.approved == 'true' &&
++      needs.linux_tar_input.outputs.run_id == github.run_id &&
++      needs.linux_tar_input.outputs.run_attempt == github.run_attempt &&
++      needs.linux_tar_input.outputs.workflow_sha == github.workflow_sha &&
++      needs.release_admission.outputs.run_id == github.run_id &&
++      needs.release_admission.outputs.run_attempt == github.run_attempt &&
++      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
++      needs.linux_tar_input.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
++      needs.linux_tar_input.outputs.artifact_id != '' &&
++      needs.linux_tar_input.outputs.archive_sha256 != '' &&
++      needs.linux_tar_input.outputs.archive_bytes != '' &&
++      needs.linux_tar_input.outputs.tarball_name != '' &&
++      needs.linux_tar_input.outputs.tarball_sha256 != '' &&
++      needs.linux_tar_input.outputs.tarball_bytes != '' &&
++      needs.linux_tar_input.outputs.handoff_sha256 != '' &&
++      needs.linux_tar_input.outputs.handoff_bytes != '' &&
++      needs.release_admission.outputs.artifact_id != '' &&
++      needs.release_admission.outputs.artifact_digest != '' &&
++      needs.inputs_flatpak.result == 'success' &&
++      needs.inputs_flatpak.outputs.pins != ''
+     runs-on: ubuntu-22.04
+     env: *fanout_inputs
+     # produce_flatpak's command limits add up to 33 minutes (build-bundle 900 s,
+     # six others 180 s each; linux_tar_formats.py), plus the downloads, the
+     # tarball install, the upload and its readback.
+     timeout-minutes: 60
+-    environment:
+-      name: intcad-linux-tarball-approval
+     permissions:
+       actions: read
+       contents: read
+@@ -3042,8 +3096,8 @@ jobs:
+         id: kit
+         env:
+           INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+-          FORMAT_PIN_NAME: INTCAD_LINUX_FLATPAK_ENVIRONMENT_PIN
+-          FORMAT_RUNTIME_PIN: ${{ secrets[env.FORMAT_PIN_NAME] }}
++          FORMAT_INPUT_PINS: ${{ needs.inputs_flatpak.outputs.pins }}
++          INTCAD_LINUX_TAR_GH_PATH: ${{ steps.provision_gh.outputs.path }}
+           FORMAT_ARTIFACT_TOKEN: ${{ github.token }}
+         run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/linux_tar_formats.py flatpak prepare
+ 

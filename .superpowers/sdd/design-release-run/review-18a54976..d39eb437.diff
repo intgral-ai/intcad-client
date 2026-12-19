@@ -1,0 +1,1307 @@
+diff --git a/.github/release-drafts/linux_appimage_producer.py b/.github/release-drafts/linux_appimage_producer.py
+index b4f46522..2441b35d 100644
+--- a/.github/release-drafts/linux_appimage_producer.py
++++ b/.github/release-drafts/linux_appimage_producer.py
+@@ -3,9 +3,13 @@
+ import os
+ from pathlib import Path, PurePosixPath
+ import shutil
++import struct
+ import subprocess
+ import tempfile
+ 
++from linux_build_payload import (
++    LinuxBuildPayloadError, _require_elf_x86_64_executable,
++)
+ from linux_deb_producer import _run
+ from linux_format_readback import (
+     APP_METAINFO, copy_pinned_tool, release_epoch, set_tree_times, verify_tree_times,
+@@ -17,6 +21,75 @@ from make_linux_tarball import (
+ 
+ APP_ID = "ai.intgral.intcad"
+ UPDATE_INFO = "gh-releases-zsync|intgral-ai|intcad-releases|latest|intcad-*-linux-x86_64.AppImage.zsync"
++# The AppImage runtime reserves a fixed 1024-byte update-information section.
++MAX_UPDATE_INFO_BYTES = 1024
++MAX_SHSTRTAB_BYTES = 1024 * 1024
++SHT_STRTAB = 3
++
++
++def _section_name(table, index, label):
++    if index >= len(table):
++        raise Refused(f"{label} has an invalid ELF section name")
++    end = table.find(b"\0", index)
++    if end < 0:
++        raise Refused(f"{label} has an invalid ELF section name")
++    return table[index:end]
++
++
++def read_update_info(raw):
++    """Return the verified ELF ``.upd_info`` value without executing the file.
++
++    The image must pass the shared x86_64 ELF executable structure checks.
++    Its ELF64 section header table is parsed with strict bounds checks; the
++    ``.upd_info`` section must occur exactly once, be no larger than the
++    runtime's fixed 1024-byte slot, and contain ``UPDATE_INFO`` followed only
++    by NUL padding. Any malformed, missing, duplicated, truncated or oversized
++    section is refused.
++    """
++    label = "AppImage"
++    try:
++        _require_elf_x86_64_executable(raw, label)
++    except LinuxBuildPayloadError as error:
++        raise Refused(str(error)) from error
++    (_e_type, _e_machine, _e_version, _e_entry, _e_phoff, e_shoff,
++     _e_flags, _e_ehsize, _e_phentsize, _e_phnum, e_shentsize, e_shnum,
++     e_shstrndx) = struct.unpack_from("<HHIQQQIHHHHHH", raw, 16)
++    _require(e_shentsize == 64 and e_shnum > 0 and e_shstrndx != 0xffff
++             and 0 < e_shstrndx < e_shnum,
++             f"{label} has invalid ELF section headers")
++    _require(e_shoff >= 64 and e_shoff <= len(raw)
++             and e_shnum <= (len(raw) - e_shoff) // e_shentsize,
++             f"{label} has truncated ELF section headers")
++
++    def header(index):
++        return struct.unpack_from("<IIQQQQIIQQ", raw, e_shoff + index * e_shentsize)
++
++    string_header = header(e_shstrndx)
++    _require(string_header[1] == SHT_STRTAB
++             and 0 < string_header[5] <= MAX_SHSTRTAB_BYTES
++             and string_header[4] <= len(raw)
++             and string_header[5] <= len(raw) - string_header[4],
++             f"{label} has an invalid ELF section string table")
++    names = raw[string_header[4]:string_header[4] + string_header[5]]
++    found = []
++    for index in range(e_shnum):
++        row = header(index)
++        if _section_name(names, row[0], label) == b".upd_info":
++            found.append(row)
++    _require(len(found) == 1, "AppImage has duplicate .upd_info sections"
++             if found else "AppImage has no .upd_info section")
++    row = found[0]
++    _require(row[4] <= len(raw) and row[5] <= len(raw) - row[4],
++             "AppImage .upd_info section is truncated")
++    _require(row[5] <= MAX_UPDATE_INFO_BYTES,
++             "AppImage .upd_info section is oversized")
++    expected = UPDATE_INFO.encode("ascii")
++    _require(row[5] >= len(expected) + 1,
++             "AppImage .upd_info section is truncated")
++    data = raw[row[4]:row[4] + row[5]]
++    _require(data[:len(expected)] == expected and not any(data[len(expected):]),
++             "AppImage .upd_info content differs from UPDATE_INFO")
++    return UPDATE_INFO
+ 
+ 
+ def check_image(path, runtime_size, epoch=None):
+diff --git a/.github/release-drafts/linux_appimage_zsync.py b/.github/release-drafts/linux_appimage_zsync.py
+new file mode 100644
+index 00000000..cb27c514
+--- /dev/null
++++ b/.github/release-drafts/linux_appimage_zsync.py
+@@ -0,0 +1,316 @@
++"""Control-only AppImage .upd_info reader and pinned .zsync production.
++
++The ``.zsync`` step runs after the uploaded AppImage bytes were read back by
++ID. It executes nothing from the AppImage: the ELF ``.upd_info`` section is
++parsed from the read-back bytes, the pinned ``zsyncmake`` from the tool lock is
++fetched and digest-checked, and it is run in a new private work directory with
++a minimal environment, ``-u`` set to the release file name, and the file time
++fixed to the admitted ``SOURCE_DATE_EPOCH``. The generated ``.zsync`` header
++is then parsed strictly and its checksum payload is bounded by the exact
++``Length``, ``Blocksize`` and ``Hash-Lengths`` formula. No token is read or
++passed to the tool.
++"""
++
++import datetime
++import hashlib
++import os
++from pathlib import Path
++import re
++import shutil
++import subprocess
++import tempfile
++import zipfile
++
++import linux_appimage_producer as appimage
++from linux_build_payload import MAX_ARCHIVE_BYTES
++from linux_format_readback import copy_pinned_tool
++from make_linux_tarball import Refused, _publish, _regular, _require
++import package_tools
++from verify_release_bytes import Blocked, check_zip_members
++
++
++ZSYNCMAEK_TOOL = "zsyncmake"
++MAX_APPIMAGE_BYTES = MAX_ARCHIVE_BYTES
++MAX_ZSYNC_HEADER_BYTES = 4096
++MAX_ZSYNC_BYTES = 16 * 1024 * 1024
++MAX_EPOCH = 253402300799  # 9999-12-31T23:59:59Z
++VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
++RELEASE_NAME = re.compile(
++    r"intcad-[0-9]+\.[0-9]+\.[0-9]+-linux-x86_64\.AppImage")
++SHA1 = re.compile(r"[0-9a-f]{40}")
++SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
++DECIMAL = re.compile(r"(?:0|[1-9][0-9]*)")
++HEADER_KEYS = frozenset({
++    "zsync", "Filename", "MTime", "Blocksize", "Length", "Hash-Lengths",
++    "URL", "SHA-1",
++})
++_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
++_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
++           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
++
++
++def release_name(version):
++    """Return the canonical release AppImage file name for one version."""
++    _require(type(version) is str and VERSION.fullmatch(version) is not None,
++             "invalid AppImage release version")
++    return f"intcad-{version}-linux-x86_64.AppImage"
++
++
++def _rfc2822(epoch):
++    if type(epoch) is not int or not 0 <= epoch <= MAX_EPOCH:
++        raise Refused("expected AppImage epoch as an integer")
++    stamp = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc) + \
++        datetime.timedelta(seconds=epoch)
++    return (f"{_WEEKDAYS[stamp.weekday()]}, {stamp.day:02d} "
++            f"{_MONTHS[stamp.month - 1]} {stamp.year:04d} "
++            f"{stamp.hour:02d}:{stamp.minute:02d}:{stamp.second:02d} +0000")
++
++
++def _decimal(text, field):
++    _require(DECIMAL.fullmatch(text) is not None,
++             f"AppImage zsync {field} is not a decimal integer")
++    return int(text)
++
++
++def verify_zsync(raw, *, name, length, sha1, epoch):
++    """Strictly parse one generated .zsync file for the read-back AppImage.
++
++    Returns the parsed header and payload facts. Only the exact eight header
++    keys are accepted. ``Length`` and ``SHA-1`` must equal the read-back image,
++    ``Filename`` and ``URL`` must equal the release file name, and ``MTime``
++    must be the epoch in RFC 2822 UTC. The header and checksum payload are
++    bounded and the payload length must equal
++    ``ceil(Length / Blocksize) * (weak_bytes + strong_bytes)`` exactly.
++    """
++    _require(type(raw) is bytes, "expected AppImage zsync bytes")
++    _require(type(name) is str and bool(name) and "\n" not in name and "\r" not in name,
++             "expected AppImage release file name")
++    _require(type(length) is int and 0 < length <= MAX_APPIMAGE_BYTES,
++             "expected positive AppImage length")
++    _require(type(sha1) is str and SHA1.fullmatch(sha1) is not None,
++             "expected lowercase AppImage SHA-1")
++    if type(epoch) is not int or not 0 <= epoch <= MAX_EPOCH:
++        raise Refused("expected AppImage epoch as an integer")
++
++    terminator = raw.find(b"\n\n", 0, MAX_ZSYNC_HEADER_BYTES + 1)
++    if terminator < 0:
++        if len(raw) > MAX_ZSYNC_HEADER_BYTES:
++            raise Refused("AppImage zsync header exceeds the size limit")
++        raise Refused("AppImage zsync header is not terminated")
++    header_end = terminator + 2
++    _require(header_end <= MAX_ZSYNC_HEADER_BYTES,
++             "AppImage zsync header exceeds the size limit")
++    try:
++        text = raw[:terminator].decode("ascii")
++    except UnicodeError:
++        raise Refused("AppImage zsync header is not ASCII") from None
++    lines = text.split("\n")
++    _require(bool(lines) and all(
++        line and all(0x20 <= ord(char) <= 0x7E for char in line)
++        for line in lines), "AppImage zsync header line syntax is invalid")
++    fields = {}
++    for line in lines:
++        key, separator, value = line.partition(": ")
++        _require(bool(separator) and bool(key) and bool(value)
++                 and value == value.strip()
++                 and re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*", key) is not None,
++                 "AppImage zsync header line syntax is invalid")
++        _require(key not in fields, "AppImage zsync header has a duplicate key")
++        _require(key in HEADER_KEYS, "AppImage zsync header keys are unexpected")
++        fields[key] = value
++    _require(set(fields) == HEADER_KEYS, "AppImage zsync header keys are incomplete")
++
++    _require(fields["zsync"] == "0.6.2",
++             "AppImage zsync header version is unsupported")
++    _require(fields["Filename"] == name,
++             "AppImage zsync Filename differs from the release file name")
++    _require(fields["URL"] == name,
++             "AppImage zsync URL differs from the release file name")
++    _require(fields["MTime"] == _rfc2822(epoch),
++             "AppImage zsync MTime differs from the release epoch")
++    blocksize = _decimal(fields["Blocksize"], "Blocksize")
++    _require(blocksize > 0, "AppImage zsync Blocksize must be positive")
++    header_length = _decimal(fields["Length"], "Length")
++    _require(header_length == length,
++             "AppImage zsync Length differs from the read-back AppImage")
++    hash_lengths = fields["Hash-Lengths"]
++    _require(re.fullmatch(
++        r"(?:0|[1-9][0-9]*),(?:0|[1-9][0-9]*),(?:0|[1-9][0-9]*)",
++        hash_lengths) is not None,
++        "AppImage zsync Hash-Lengths is malformed")
++    seq_matches, weak_bytes, strong_bytes = (
++        int(part) for part in hash_lengths.split(","))
++    _require(0 < seq_matches <= 16,
++             "AppImage zsync Hash-Lengths sequence count is out of range")
++    _require(0 < weak_bytes <= 4,
++             "AppImage zsync Hash-Lengths weak length is out of range")
++    _require(0 < strong_bytes <= 16,
++             "AppImage zsync Hash-Lengths strong length is out of range")
++    header_sha1 = fields["SHA-1"]
++    _require(SHA1.fullmatch(header_sha1) is not None and header_sha1 == sha1,
++             "AppImage zsync SHA-1 differs from the read-back AppImage")
++
++    blocks = (length + blocksize - 1) // blocksize
++    payload_bytes = blocks * (weak_bytes + strong_bytes)
++    _require(payload_bytes <= MAX_ZSYNC_BYTES,
++             "AppImage zsync checksum payload exceeds the size limit")
++    expected_total = header_end + payload_bytes
++    if len(raw) < expected_total:
++        raise Refused("AppImage zsync checksum payload is truncated")
++    if len(raw) > expected_total:
++        raise Refused("AppImage zsync checksum payload has unexpected bytes")
++    return {
++        "name": name,
++        "length": length,
++        "sha1": sha1,
++        "epoch": epoch,
++        "blocksize": blocksize,
++        "hash_lengths": (seq_matches, weak_bytes, strong_bytes),
++        "blocks": blocks,
++        "payload_bytes": payload_bytes,
++    }
++
++
++def extract_readback(archive_path, *, name, digest, size, directory):
++    """Store the one uploaded member as private read-back bytes after checks."""
++    _require(type(name) is str and RELEASE_NAME.fullmatch(name) is not None,
++             "invalid AppImage readback member name")
++    _require(type(digest) is str and SHA256.fullmatch(digest) is not None,
++             "invalid AppImage readback member digest")
++    _require(type(size) is int and 0 < size <= MAX_APPIMAGE_BYTES,
++             "invalid AppImage readback member size")
++    archive_path = Path(archive_path)
++    directory = Path(directory)
++    _require(directory.is_absolute() and not os.path.lexists(directory),
++             "AppImage readback directory must not exist")
++    try:
++        directory.mkdir(mode=0o700)
++    except OSError as error:
++        raise Refused("AppImage readback directory cannot be created") from error
++    try:
++        directory.chmod(0o700)
++        with open(archive_path, "rb") as stream:
++            check_zip_members(stream, {name: (digest, size)})
++        destination = directory / name
++        with zipfile.ZipFile(archive_path) as archive:
++            entries = archive.infolist()
++            _require(len(entries) == 1 and entries[0].filename == name,
++                     "uploaded package member differs from staged bytes")
++            measured = hashlib.sha256()
++            total = 0
++            with archive.open(entries[0]) as member, destination.open("xb") as output:
++                for block in iter(lambda: member.read(1024 * 1024), b""):
++                    total += len(block)
++                    _require(total <= size,
++                             "uploaded package member differs from staged bytes")
++                    measured.update(block)
++                    output.write(block)
++            _require(total == size and "sha256:" + measured.hexdigest() == digest,
++                     "uploaded package member differs from staged bytes")
++        destination.chmod(0o600)
++        return destination
++    except BaseException:
++        shutil.rmtree(directory, ignore_errors=True)
++        raise
++
++
++def _prepare_tool(lock, work, opener, *, image=None, zstd=None):
++    """Fetch, copy and digest-check the locked zsyncmake into private work."""
++    tool = lock.tool(ZSYNCMAEK_TOOL)
++    _require(tool.executable_path is not None and tool.executable_sha256 is not None,
++             "zsyncmake lock entry has no executable pin")
++    fetch_work = work / "fetch"
++    fetch_work.mkdir(mode=0o700)
++    root = package_tools.fetch_tool(
++        lock, ZSYNCMAEK_TOOL, fetch_work, opener, image=image, zstd=zstd)
++    program = package_tools.tool_executable(lock, ZSYNCMAEK_TOOL, root)
++    private = work / "zsyncmake"
++    return copy_pinned_tool(program, private, tool.executable_sha256, executable=True)
++
++
++def _run_zsyncmake(program, *, work, name, epoch):
++    input_path = work / name
++    os.utime(input_path, (epoch, epoch), follow_symlinks=False)
++    output_name = name + ".zsync"
++    environment = {
++        "HOME": str(work), "LC_ALL": "C", "TZ": "UTC", "PATH": "/usr/bin:/bin",
++    }
++    try:
++        subprocess.run(
++            [str(program), "-u", name, "-o", output_name, name],
++            cwd=work, env=environment, stdin=subprocess.DEVNULL,
++            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
++            timeout=180, check=True, umask=0o022,
++        )
++    except (OSError, subprocess.SubprocessError) as error:
++        raise Refused("AppImage zsyncmake failed") from error
++    try:
++        with _regular(work / output_name) as stream:
++            info = os.fstat(stream.fileno())
++            _require(info.st_nlink == 1,
++                     "AppImage zsync output is not a regular single-link file")
++            _require(0 < info.st_size <= MAX_ZSYNC_BYTES,
++                     "AppImage zsync output exceeds the size limit")
++            payload = stream.read(MAX_ZSYNC_BYTES + 1)
++            _require(len(payload) == info.st_size,
++                     "AppImage zsync output changed while reading")
++    except OSError as error:
++        raise Refused("AppImage zsync output is unreadable") from error
++    return payload
++
++
++def produce(*, source, output, version, epoch, lock, opener=None,
++            image=None, zstd=None):
++    """Generate and verify one .zsync from read-back AppImage bytes.
++
++    The output directory must be new and is published atomically with one
++    member; returns the published file path. The read-back bytes are parsed
++    for ``.upd_info`` before any tool is fetched, copied into a private work
++    directory at the release file name and given ``epoch`` as their mtime, and
++    the pinned tool's verified private copy is run with a minimal environment.
++    """
++    source = Path(source)
++    output = Path(output)
++    _require(source.is_absolute() and output.is_absolute(),
++             "need absolute AppImage source and output paths")
++    _require(not os.path.lexists(output), "output directory must not exist")
++    _rfc2822(epoch)
++    name = release_name(version)
++    zsync_name = name + ".zsync"
++    try:
++        with _regular(source) as stream:
++            info = os.fstat(stream.fileno())
++            _require(info.st_nlink == 1,
++                     "AppImage readback must be a regular single-link file")
++            _require(0 < info.st_size <= MAX_APPIMAGE_BYTES,
++                     "AppImage readback exceeds the size limit")
++            raw = stream.read(MAX_APPIMAGE_BYTES + 1)
++            _require(len(raw) == info.st_size,
++                     "AppImage readback changed while reading")
++    except OSError as error:
++        raise Refused("AppImage readback is unreadable") from error
++    appimage.read_update_info(raw)
++    sha1 = hashlib.sha1(raw).hexdigest()  # noqa: S324 - zsync header format
++    try:
++        with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
++            work = Path(temporary)
++            opener = package_tools.tool_opener() if opener is None else opener
++            program = _prepare_tool(
++                lock, work, opener, image=image, zstd=zstd)
++            input_path = work / name
++            with input_path.open("xb") as stream:
++                stream.write(raw)
++            input_path.chmod(0o600)
++            payload = _run_zsyncmake(program, work=work, name=name, epoch=epoch)
++            verify_zsync(payload, name=name, length=len(raw), sha1=sha1, epoch=epoch)
++            prepared = work / "result"
++            prepared.mkdir(mode=0o700)
++            with (prepared / zsync_name).open("xb") as stream:
++                stream.write(payload)
++            (prepared / zsync_name).chmod(0o600)
++            _publish(prepared, output)
++            return output / zsync_name
++    except Refused:
++        raise
++    except (OSError, UnicodeError, subprocess.SubprocessError) as error:
++        raise Refused("AppImage zsync production failed") from error
+diff --git a/.github/release-drafts/linux_deb_workflow.py b/.github/release-drafts/linux_deb_workflow.py
+index 75a079b2..0b245128 100644
+--- a/.github/release-drafts/linux_deb_workflow.py
++++ b/.github/release-drafts/linux_deb_workflow.py
+@@ -7,11 +7,15 @@ import sys
+ 
+ import linux_deb_producer as deb
+ import linux_appimage_producer as appimage
++import linux_appimage_zsync as appimage_zsync
+ import linux_tarball_workflow as intake
+ 
+ 
+ ARTIFACT = "intcad-client-linux-deb-x86_64"
+ REFUSED_MESSAGE = "Linux package refused."
++APPIMAGE_READBACK_DIR = "appimage-readback"
++APPIMAGE_NAME = re.compile(
++    r"intcad-([0-9]+\.[0-9]+\.[0-9]+)-linux-x86_64\.AppImage")
+ 
+ 
+ def stage(environ, format_name="deb"):
+@@ -52,20 +56,63 @@ def readback(environ, format_name="deb"):
+     archive = intake._environment_text(environ, f"{prefix}_ARTIFACT_SHA256", intake.SHA)
+     reader = intake.transport.make_reader(gh_path=environ.get("INTCAD_LINUX_TAR_GH_PATH"),
+                                           token=environ.get("INTCAD_LINUX_TAR_GH_TOKEN"))
+-    path = intake._work(environ, create=False) / f"{format_name}-readback.zip"
++    work = intake._work(environ, create=False)
++    path = work / f"{format_name}-readback.zip"
+     intake._download_artifact(reader, artifact, f"intcad-client-linux-{format_name}-x86_64", archive,
+                               intake.MAX_UPLOAD_ARCHIVE_BYTES, path, same_run=context)
+     try:
+-        with path.open("rb") as stream:
+-            intake.check_zip_members(stream, {name: (digest, size)})
+-    except intake.Blocked as error:
++        if format_name == "appimage":
++            appimage_zsync.extract_readback(
++                path, name=name, digest=digest, size=size,
++                directory=work / APPIMAGE_READBACK_DIR)
++        else:
++            with path.open("rb") as stream:
++                intake.check_zip_members(stream, {name: (digest, size)})
++    except intake.Refused:
++        raise
++    except Exception as error:
+         raise intake.Refused("uploaded package member differs from staged bytes") from error
+     intake._write_output(environ, {"verified": "true"})
+ 
+ 
++def zsync(environ):
++    """Make and verify the .zsync from the verified local AppImage read-back bytes."""
++    intake._load_policy(environ, require_enabled=True)
++    intake._current_context(environ)
++    work = intake._work(environ, create=False)
++    name = intake._environment_text(environ, "APPIMAGE_PACKAGE_NAME", APPIMAGE_NAME)
++    match = APPIMAGE_NAME.fullmatch(name)
++    digest = intake._environment_text(environ, "APPIMAGE_PACKAGE_SHA256", intake.SHA)
++    size = intake._environment_number(environ, "APPIMAGE_PACKAGE_BYTES")
++    epoch = intake._environment_number(environ, "APPIMAGE_SOURCE_DATE_EPOCH")
++    intake._require(epoch <= appimage_zsync.MAX_EPOCH,
++                    "invalid APPIMAGE_SOURCE_DATE_EPOCH")
++    readback = work / APPIMAGE_READBACK_DIR
++    intake._require(readback.is_dir() and not readback.is_symlink(),
++                    "AppImage readback is missing")
++    source = readback / name
++    try:
++        measured, actual = intake._hash_path(source)
++    except intake.Refused:
++        raise
++    except Exception:
++        raise intake.Refused("AppImage readback is unreadable") from None
++    intake._require(measured == size and actual == digest,
++                    "AppImage readback bytes differ from the staged package")
++    lock = intake._load_tool_lock(environ)
++    output = work / "appimage-zsync-result"
++    package = appimage_zsync.produce(
++        source=source, output=output, version=match.group(1), epoch=epoch, lock=lock)
++    record = intake._file_record(package)
++    values = {"package": str(package), "name": package.name,
++              "sha256": record["sha256"], "bytes": str(record["bytes"])}
++    intake._write_output(environ, values)
++    return values
++
++
+ def main():
+     parser = intake._RefusingArgumentParser(description=__doc__)
+-    parser.add_argument("mode", choices=("acquire", "stage", "readback"))
++    parser.add_argument("mode", choices=("acquire", "stage", "readback", "zsync"))
+     parser.add_argument("--format", choices=("deb", "rpm", "appimage"), default="deb")
+     try:
+         args = parser.parse_args()
+@@ -77,6 +124,10 @@ def main():
+             intake.acquire_from_environment(format_name=args.format)
+         elif args.mode == "stage":
+             stage(os.environ, args.format)
++        elif args.mode == "zsync":
++            if args.format != "appimage":
++                raise intake.Refused("invalid zsync format")
++            zsync(os.environ)
+         else:
+             readback(os.environ, args.format)
+     except Exception:
+diff --git a/.github/release-drafts/test_linux_appimage_producer.py b/.github/release-drafts/test_linux_appimage_producer.py
+index de2cd269..a40232cc 100644
+--- a/.github/release-drafts/test_linux_appimage_producer.py
++++ b/.github/release-drafts/test_linux_appimage_producer.py
+@@ -1,4 +1,5 @@
+ from pathlib import Path
++import struct
+ import tempfile
+ import unittest
+ 
+@@ -6,6 +7,54 @@ import linux_appimage_producer as appimage
+ from test_linux_format_readback import pin
+ 
+ 
++def synthetic_appimage(*, update_name=".upd_info", update_count=1,
++                       update_content=None, update_size=None,
++                       update_offset=None, extra_tail=1024,
++                       machine=62, elf_class=2):
++    """Build a small ELF64 x86_64 executable carrying .upd_info sections.
++
++    The program header and entry point satisfy the production executable
++    checks; the section header table is complete and bounds-checked.
++    """
++    if update_content is None:
++        encoded = appimage.UPDATE_INFO.encode("ascii")
++        update_content = encoded + b"\0" * (appimage.MAX_UPDATE_INFO_BYTES - len(encoded))
++    update_offset = 0x200 if update_offset is None else update_offset
++    update_size = len(update_content) if update_size is None else update_size
++    names = b"\0" + update_name.encode("ascii") + b"\0.shstrtab\0"
++    name_offset = 1
++    strtab_offset = (update_offset + len(update_content) + 7) & ~7
++    strtab_name_offset = 1 + len(update_name) + 1
++    shoff = (strtab_offset + len(names) + 7) & ~7
++    shnum = 2 + update_count
++    size = max(shoff + shnum * 64, update_offset + len(update_content) + extra_tail)
++    raw = bytearray(size)
++    raw[:16] = b"\x7fELF" + bytes([elf_class, 1, 1]) + bytes(9)
++    struct.pack_into("<HHIQQQIHHHHHH", raw, 16,
++                     2, machine, 1, 0x400000 + 64, 64, shoff, 0,
++                     64, 56, 1, 64, shnum, shnum - 1)
++    # One executable PT_LOAD covering the whole image.
++    struct.pack_into("<IIQQQQQQ", raw, 64,
++                     1, 5, 0, 0x400000, 0x400000, size, size, 0x1000)
++    raw[update_offset:update_offset + len(update_content)] = update_content
++    raw[strtab_offset:strtab_offset + len(names)] = names
++
++    def header(index, name, kind, offset, length):
++        struct.pack_into("<IIQQQQIIQQ", raw, shoff + index * 64,
++                         name, kind, 3 if kind == 1 else 0, 0,
++                         offset, length, 0, 0, 1, 0)
++
++    for index in range(1, 1 + update_count):
++        header(index, name_offset, 1, update_offset, update_size)
++    header(shnum - 1, strtab_name_offset, 3, strtab_offset, len(names))
++    return bytes(raw)
++
++
++def update_header_offset(raw, index=1, field=24):
++    shoff = struct.unpack_from("<Q", raw, 40)[0]
++    return shoff + index * 64 + field
++
++
+ class AppImageProducerTests(unittest.TestCase):
+     def test_readback_checks_exact_files_and_refuses_replaced_binary(self):
+         with tempfile.TemporaryDirectory() as temporary:
+@@ -36,3 +85,77 @@ class AppImageProducerTests(unittest.TestCase):
+                 appimage.check_image(candidate, len(runtime), epoch + 1)
+             with self.assertRaisesRegex(appimage.Refused, "SquashFS"):
+                 appimage.check_image(candidate, len(runtime) - 1)
++
++    def test_update_info_reader_accepts_nul_padded_section(self):
++        raw = synthetic_appimage()
++        self.assertEqual(appimage.read_update_info(raw), appimage.UPDATE_INFO)
++        # The smallest accepted section carries the text and one NUL terminator.
++        minimal = synthetic_appimage(
++            update_content=appimage.UPDATE_INFO.encode("ascii") + b"\0")
++        self.assertEqual(appimage.read_update_info(minimal), appimage.UPDATE_INFO)
++
++    def test_update_info_reader_refuses_section_shape_differences(self):
++        def expect(label, raw, pattern):
++            with self.subTest(label=label), self.assertRaisesRegex(appimage.Refused, pattern):
++                appimage.read_update_info(raw)
++
++        expect("missing", synthetic_appimage(update_name=".other_info"),
++               r"no \.upd_info section")
++        expect("zero", synthetic_appimage(update_count=0),
++               r"no \.upd_info section")
++        expect("duplicate", synthetic_appimage(update_count=2),
++               r"duplicate \.upd_info sections")
++        expect("oversized", synthetic_appimage(update_size=1025),
++               r"oversized")
++        raw = bytearray(synthetic_appimage())
++        struct.pack_into("<Q", raw, update_header_offset(raw, field=24), len(raw) - 8)
++        struct.pack_into("<Q", raw, update_header_offset(raw, field=32), 64)
++        expect("section beyond EOF", bytes(raw), r"truncated")
++        expect("no NUL terminator",
++               synthetic_appimage(update_content=appimage.UPDATE_INFO.encode("ascii")),
++               r"truncated")
++        expect("short content",
++               synthetic_appimage(update_content=appimage.UPDATE_INFO.encode("ascii")[:-1]),
++               r"truncated")
++        expect("wrong prefix",
++               synthetic_appimage(update_content=b"X" + appimage.UPDATE_INFO.encode("ascii")[1:] + b"\0" * 900),
++               r"content")
++        expect("non-NUL padding",
++               synthetic_appimage(
++                   update_content=appimage.UPDATE_INFO.encode("ascii") + b"\0" * 10 + b"X" + b"\0" * 889),
++               r"content")
++
++    def test_update_info_reader_refuses_malformed_elf(self):
++        def expect(label, raw, pattern):
++            with self.subTest(label=label), self.assertRaisesRegex(appimage.Refused, pattern):
++                appimage.read_update_info(raw)
++
++        raw = bytearray(synthetic_appimage())
++        raw[4] = 1
++        expect("wrong class", bytes(raw), r"ELF64")
++        raw = bytearray(synthetic_appimage())
++        struct.pack_into("<H", raw, 18, 3)
++        expect("wrong machine", bytes(raw), r"x86_64")
++        raw = bytearray(synthetic_appimage())
++        struct.pack_into("<Q", raw, 40, len(raw) + 64)
++        expect("section table beyond EOF", bytes(raw), r"section headers")
++        raw = bytearray(synthetic_appimage())
++        struct.pack_into("<H", raw, 58, 48)
++        expect("wrong section header size", bytes(raw), r"section headers")
++        raw = bytearray(synthetic_appimage())
++        struct.pack_into("<H", raw, 60, 0)
++        expect("no section headers", bytes(raw), r"section headers")
++        raw = bytearray(synthetic_appimage())
++        struct.pack_into("<H", raw, 62, 0xffff)
++        expect("extended shstrndx", bytes(raw), r"section headers")
++        # A shstrtab header that points out of bounds.
++        raw = bytearray(synthetic_appimage())
++        shoff = struct.unpack_from("<Q", raw, 40)[0]
++        shstrndx = struct.unpack_from("<H", raw, 62)[0]
++        struct.pack_into("<Q", raw, shoff + shstrndx * 64 + 24, len(raw))
++        expect("shstrtab beyond EOF", bytes(raw), r"section")
++        expect("not ELF", b"not an ELF image" * 20, r"ELF")
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/.github/release-drafts/test_linux_appimage_zsync.py b/.github/release-drafts/test_linux_appimage_zsync.py
+new file mode 100644
+index 00000000..466a900e
+--- /dev/null
++++ b/.github/release-drafts/test_linux_appimage_zsync.py
+@@ -0,0 +1,310 @@
++"""Synthetic and real-read tests for the AppImage .upd_info and .zsync path.
++
++No AppImage is executed. The R1-era AppImage test reads the local rehearsal
++file only when it is present and never copies or commits it.
++"""
++
++import datetime
++from email.utils import format_datetime
++import hashlib
++import json
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++import linux_appimage_producer as appimage
++import linux_appimage_zsync as zsync
++import package_tools
++import real_tools
++from test_linux_appimage_producer import synthetic_appimage
++
++HERE = Path(__file__).resolve().parent
++LOCK = package_tools.load_tool_lock(HERE / "package_tools.lock.json")
++EPOCH = 1700000000
++EPOCH_RFC = "Tue, 14 Nov 2023 22:13:20 +0000"
++NAME = "intcad-0.1.4-linux-x86_64.AppImage"
++DATA = bytes(range(256)) * 20
++SHA1 = hashlib.sha1(DATA).hexdigest()
++MAX_HEADER = 4096
++
++
++def rfc2822(epoch):
++    stamp = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc) + datetime.timedelta(
++        seconds=epoch)
++    return format_datetime(stamp, usegmt=False)
++
++
++def zsync_bytes(*, name=NAME, length=len(DATA), sha1=SHA1, epoch=EPOCH,
++                blocksize=2048, hash_lengths="2,2,4", url=NAME, mtime=None,
++                version="0.6.2", extra=(), omit=(), body=None):
++    lines = [
++        f"zsync: {version}",
++        f"Filename: {name}",
++        f"MTime: {rfc2822(epoch) if mtime is None else mtime}",
++        f"Blocksize: {blocksize}",
++        f"Length: {length}",
++        f"Hash-Lengths: {hash_lengths}",
++        f"URL: {url}",
++        f"SHA-1: {sha1}",
++    ]
++    fields = {line.split(": ", 1)[0]: line for line in lines}
++    chosen = [line for key, line in fields.items() if key not in omit]
++    chosen.extend(extra)
++    header = ("\n".join(chosen) + "\n\n").encode("ascii")
++    if body is None:
++        _, weak, strong = (int(part) for part in hash_lengths.split(",")) if (
++            hash_lengths.count(",") == 2 and all(part.isdigit() for part in hash_lengths.split(","))
++        ) else (1, 2, 4)
++        try:
++            blocks = (int(length) + int(blocksize) - 1) // int(blocksize) \
++                if int(blocksize) > 0 and int(length) >= 0 else 0
++        except ValueError:
++            blocks = 0
++        body = bytes(blocks * (weak + strong))
++    return header + body
++
++
++def write_fake_zsyncmake(path, marker, *, exit_code=0):
++    """A deterministic stand-in executable used only in synthetic unit tests."""
++    script = f"""#!{sys.executable}
++import datetime, hashlib, json, os, sys
++from email.utils import format_datetime
++argv = sys.argv[1:]
++out = argv[argv.index("-o") + 1]
++url = argv[argv.index("-u") + 1]
++source = argv[-1]
++with open(source, "rb") as stream:
++    raw = stream.read()
++blocksize = 2048
++blocks = (len(raw) + blocksize - 1) // blocksize
++weak, strong = 2, 3
++stamp = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc) + datetime.timedelta(
++    seconds=int(os.stat(source).st_mtime))
++mtime = format_datetime(stamp, usegmt=False)
++header = (
++    "zsync: 0.6.2\\n"
++    "Filename: %s\\n"
++    "MTime: %s\\n"
++    "Blocksize: %d\\n"
++    "Length: %d\\n"
++    "Hash-Lengths: 1,%d,%d\\n"
++    "URL: %s\\n"
++    "SHA-1: %s\\n\\n"
++) % (os.path.basename(source), mtime, blocksize, len(raw), weak, strong, url,
++     hashlib.sha1(raw).hexdigest())
++body = bytes(blocks * (weak + strong))
++with open(out, "wb") as sink:
++    sink.write(header.encode("ascii") + body)
++with open({str(marker)!r}, "w", encoding="utf-8") as sink:
++    json.dump({{
++        "env": dict(os.environ),
++        "argv": argv,
++        "cwd": os.getcwd(),
++        "mtime": int(os.stat(source).st_mtime),
++        "url": url,
++    }}, sink, sort_keys=True)
++sys.exit({exit_code})
++"""
++    path.write_text(script, encoding="utf-8")
++    path.chmod(0o755)
++    return path
++
++
++class ZsyncParserTests(unittest.TestCase):
++    def test_accepts_well_formed_zsync_and_returns_facts(self):
++        raw = zsync_bytes(length=5000, hash_lengths="1,2,3")
++        facts = zsync.verify_zsync(raw, name=NAME, length=5000, sha1=SHA1, epoch=EPOCH)
++        self.assertEqual(facts["name"], NAME)
++        self.assertEqual(facts["length"], 5000)
++        self.assertEqual(facts["sha1"], SHA1)
++        self.assertEqual(facts["epoch"], EPOCH)
++        self.assertEqual(facts["blocksize"], 2048)
++        self.assertEqual(facts["hash_lengths"], (1, 2, 3))
++        self.assertEqual(facts["blocks"], 3)
++        self.assertEqual(facts["payload_bytes"], 15)
++
++    def test_refuses_wrong_expected_facts_and_malformed_header_values(self):
++        cases = {
++            "wrong expected length": (dict(), dict(length=len(DATA) + 1), r"Length"),
++            "wrong expected sha1": (dict(), dict(sha1="0" * 40), r"SHA-1"),
++            "wrong filename": (dict(name="intcad-0.1.4-linux-x86_64-other.AppImage"), dict(), r"Filename"),
++            "wrong url": (dict(url="https://example.invalid/other"), dict(), r"URL"),
++            "wrong mtime epoch": (dict(epoch=EPOCH + 1), dict(), r"MTime"),
++            "mtime non UTC": (dict(mtime="Tue, 14 Nov 2023 22:13:20 +0100"), dict(), r"MTime"),
++            "mtime GMT spelling": (dict(mtime="Tue, 14 Nov 2023 22:13:20 GMT"), dict(), r"MTime"),
++            "wrong version": (dict(version="0.6.1"), dict(), r"zsync"),
++            "wrong header length": (dict(), dict(length=len(DATA) + 1), r"Length"),
++            "uppercase sha1": (dict(sha1=SHA1.upper()), dict(), r"SHA-1"),
++            "short sha1": (dict(sha1=SHA1[:-1]), dict(), r"SHA-1"),
++            "blocksize zero": (dict(blocksize=0), dict(), r"Blocksize"),
++            "blocksize non numeric": (dict(blocksize="2k"), dict(), r"Blocksize"),
++            "hash lengths missing part": (dict(hash_lengths="2,2"), dict(), r"Hash-Lengths"),
++            "hash lengths extra part": (dict(hash_lengths="2,2,4,4"), dict(), r"Hash-Lengths"),
++            "hash lengths zero weak": (dict(hash_lengths="2,0,4"), dict(), r"Hash-Lengths"),
++            "hash lengths oversized strong": (dict(hash_lengths="2,2,17"), dict(), r"Hash-Lengths"),
++            "hash lengths zero seq": (dict(hash_lengths="0,2,4"), dict(), r"Hash-Lengths"),
++            "hash lengths non numeric": (dict(hash_lengths="a,b,c"), dict(), r"Hash-Lengths"),
++        }
++        for label, (header, expected, pattern) in cases.items():
++            with self.subTest(label=label), self.assertRaisesRegex(zsync.Refused, pattern):
++                zsync.verify_zsync(zsync_bytes(**header), name=expected.get("name", NAME),
++                                   length=expected.get("length", len(DATA)),
++                                   sha1=expected.get("sha1", SHA1),
++                                   epoch=expected.get("epoch", EPOCH))
++
++    def test_refuses_extra_missing_and_duplicate_header_keys(self):
++        good = zsync_bytes()
++        extra = zsync_bytes(extra=["X-Extra: value"])
++        missing = zsync_bytes(omit=("URL",))
++        duplicate = zsync_bytes(extra=[f"SHA-1: {SHA1}"])
++        unknown = zsync_bytes(extra=["Hash-SHA1: " + SHA1])
++        for label, raw, pattern in (
++            ("extra", extra, r"header keys"),
++            ("missing", missing, r"header keys"),
++            ("duplicate", duplicate, r"duplicate"),
++            ("unknown", unknown, r"header keys"),
++        ):
++            with self.subTest(label=label), self.assertRaisesRegex(zsync.Refused, pattern):
++                zsync.verify_zsync(raw, name=NAME, length=len(DATA), sha1=SHA1, epoch=EPOCH)
++
++    def test_refuses_truncated_or_extended_checksum_payload(self):
++        raw = zsync_bytes()
++        with self.assertRaisesRegex(zsync.Refused, r"truncated"):
++            zsync.verify_zsync(raw[:-1], name=NAME, length=len(DATA), sha1=SHA1, epoch=EPOCH)
++        with self.assertRaisesRegex(zsync.Refused, r"payload"):
++            zsync.verify_zsync(raw + b"\0", name=NAME, length=len(DATA), sha1=SHA1, epoch=EPOCH)
++        # The block count is ceil(Length / Blocksize), not floor.
++        blocks = (5000 + 2047) // 2048
++        good = zsync_bytes(length=5000, hash_lengths="1,2,3",
++                           body=bytes(blocks * 5))
++        zsync.verify_zsync(good, name=NAME, length=5000, sha1=SHA1, epoch=EPOCH)
++        short = zsync_bytes(length=5000, hash_lengths="1,2,3",
++                            body=bytes((blocks - 1) * 5))
++        with self.assertRaisesRegex(zsync.Refused, r"truncated"):
++            zsync.verify_zsync(short, name=NAME, length=5000, sha1=SHA1, epoch=EPOCH)
++
++    def test_refuses_header_bounds_and_line_syntax(self):
++        raw = zsync_bytes()
++        no_terminator = raw.split(b"\n\n", 1)[0]
++        with self.assertRaisesRegex(zsync.Refused, r"header"):
++            zsync.verify_zsync(no_terminator, name=NAME, length=len(DATA), sha1=SHA1, epoch=EPOCH)
++        too_long = zsync_bytes(extra=["X-Extra: " + "a" * (MAX_HEADER + 10)])
++        with self.assertRaisesRegex(zsync.Refused, r"header exceeds"):
++            zsync.verify_zsync(too_long, name=NAME, length=len(DATA), sha1=SHA1, epoch=EPOCH)
++        crlf = raw.replace(b"\n", b"\r\n")
++        with self.assertRaisesRegex(zsync.Refused, r"header"):
++            zsync.verify_zsync(crlf, name=NAME, length=len(DATA), sha1=SHA1, epoch=EPOCH)
++        malformed = zsync_bytes().replace(b"SHA-1: ", b"SHA-1:", 1)
++        with self.assertRaisesRegex(zsync.Refused, r"header"):
++            zsync.verify_zsync(malformed, name=NAME, length=len(DATA), sha1=SHA1, epoch=EPOCH)
++        # Type strictness for Python callers as well as header fields.
++        with self.assertRaisesRegex(zsync.Refused, r"expected"):
++            zsync.verify_zsync(raw, name=NAME, length=True, sha1=SHA1, epoch=EPOCH)
++        with self.assertRaisesRegex(zsync.Refused, r"expected"):
++            zsync.verify_zsync(raw, name=NAME, length=len(DATA), sha1=SHA1, epoch="1700000000")
++
++
++class ZsyncProduceTests(unittest.TestCase):
++    def setUp(self):
++        temporary = tempfile.TemporaryDirectory()
++        self.addCleanup(temporary.cleanup)
++        self.root = Path(temporary.name)
++        self.source = self.root / NAME
++        self.source.write_bytes(synthetic_appimage())
++
++    def test_produce_uses_private_minimal_env_and_publishes_verified_member(self):
++        marker = self.root / "marker.json"
++        program = write_fake_zsyncmake(self.root / "fake-zsyncmake", marker)
++        output = self.root / "published"
++        with patch.object(zsync, "_prepare_tool", return_value=program) as prepare:
++            package = zsync.produce(
++                source=self.source, output=output, version="0.1.4", epoch=EPOCH,
++                lock=LOCK, opener=object())
++        self.assertEqual(package, output / (NAME + ".zsync"))
++        self.assertEqual(package.parent, output)
++        self.assertEqual(sorted(p.name for p in output.iterdir()), [NAME + ".zsync"])
++        prepare.assert_called_once()
++        facts = marker_facts = json.loads(marker.read_text(encoding="utf-8"))
++        self.assertEqual(facts["env"], {
++            "HOME": facts["cwd"], "LC_ALL": "C", "TZ": "UTC",
++            "PATH": "/usr/bin:/bin",
++        })
++        self.assertEqual(facts["argv"], ["-u", NAME, "-o", NAME + ".zsync", NAME])
++        self.assertEqual(facts["mtime"], EPOCH)
++        self.assertNotIn("TOKEN", json.dumps(marker_facts))
++        data = package.read_bytes()
++        parsed = zsync.verify_zsync(
++            data, name=NAME, length=self.source.stat().st_size,
++            sha1=hashlib.sha1(self.source.read_bytes()).hexdigest(), epoch=EPOCH)
++        self.assertEqual(parsed["name"], NAME)
++
++    def test_produce_verifies_update_info_before_preparing_or_running_a_tool(self):
++        self.source.write_bytes(synthetic_appimage(
++            update_content=b"X" + appimage.UPDATE_INFO.encode("ascii")[1:] + b"\0" * 900))
++        output = self.root / "published"
++        with patch.object(zsync, "_prepare_tool", side_effect=AssertionError("tool reached")):
++            with self.assertRaisesRegex(zsync.Refused, r"content"):
++                zsync.produce(source=self.source, output=output, version="0.1.4",
++                              epoch=EPOCH, lock=LOCK)
++        self.assertFalse(output.exists())
++
++    def test_produce_refuses_tool_failure_and_existing_output(self):
++        marker = self.root / "marker.json"
++        program = write_fake_zsyncmake(self.root / "fake-zsyncmake", marker, exit_code=3)
++        with patch.object(zsync, "_prepare_tool", return_value=program):
++            with self.assertRaisesRegex(zsync.Refused, r"zsync"):
++                zsync.produce(source=self.source, output=self.root / "published",
++                              version="0.1.4", epoch=EPOCH, lock=LOCK)
++        existing = self.root / "existing"
++        existing.mkdir()
++        with patch.object(zsync, "_prepare_tool", side_effect=AssertionError("tool reached")):
++            with self.assertRaisesRegex(zsync.Refused, r"output"):
++                zsync.produce(source=self.source, output=existing, version="0.1.4",
++                              epoch=EPOCH, lock=LOCK)
++
++    def test_prepare_tool_verifies_the_fetched_executable_digest(self):
++        work = self.root / "work"
++        work.mkdir()
++
++        def tampered(lock, name, fetch_work, opener, **kwargs):
++            self.assertEqual((lock, name, opener), (LOCK, "zsyncmake", "opener"))
++            self.assertTrue(Path(fetch_work).is_absolute())
++            root = Path(fetch_work) / "root"
++            program = root / "usr/bin/zsyncmake"
++            program.parent.mkdir(parents=True)
++            program.write_bytes(b"#!/bin/sh\nexit 0\n")
++            program.chmod(0o755)
++            return root
++
++        with patch.object(zsync.package_tools, "fetch_tool", side_effect=tampered):
++            with self.assertRaisesRegex(zsync.Refused, r"digest mismatch"):
++                zsync._prepare_tool(LOCK, work, "opener")
++
++
++class RealAppImageReadTests(unittest.TestCase):
++    REAL = Path(
++        "/home/hyjing/Code/intgral/.dev/release-builtin-agent/rehearsal/"
++        "9d647860361da0f3bded69f4e073897f864d9446/intcad-0.1.4-linux-x86_64.AppImage")
++
++    def test_real_r1_appimage_update_info_and_zsync_parser(self):
++        if not self.REAL.is_file():
++            real_tools.missing(
++                "needs the local R1-era rehearsal AppImage; it is not committed")
++        raw = self.REAL.read_bytes()
++        self.assertEqual(len(raw), 210557432)
++        self.assertEqual(appimage.read_update_info(raw), appimage.UPDATE_INFO)
++        sha1 = hashlib.sha1(raw).hexdigest()
++        blocks = (len(raw) + 4095) // 4096
++        payload = zsync_bytes(name=self.REAL.name, length=len(raw), sha1=sha1,
++                              epoch=EPOCH, blocksize=4096, hash_lengths="2,2,5",
++                              body=bytes(blocks * 7))
++        facts = zsync.verify_zsync(payload, name=self.REAL.name, length=len(raw),
++                                   sha1=sha1, epoch=EPOCH)
++        self.assertEqual(facts["length"], 210557432)
++        self.assertEqual(facts["blocks"], blocks)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/.github/release-drafts/test_linux_deb_producer.py b/.github/release-drafts/test_linux_deb_producer.py
+index 5688bfe9..b624115a 100644
+--- a/.github/release-drafts/test_linux_deb_producer.py
++++ b/.github/release-drafts/test_linux_deb_producer.py
+@@ -11,6 +11,7 @@ from zipfile import ZipFile
+ import linux_deb_producer as deb
+ import linux_deb_workflow as workflow
+ import linux_format_readback as readback
++from test_linux_appimage_zsync import synthetic_appimage
+ from test_linux_format_readback import (
+     EPOCH, METAINFO, RECIPE, SCRIPT, TRAILER, control_tar, deb_container, newc, pin,
+     rpm_answers,
+@@ -21,7 +22,9 @@ class DebProducerTests(unittest.TestCase):
+     def test_main_refusals_print_only_fixed_category(self):
+         sentinel = "intcad-deb-sentinel-token"
+         for argv in (["bogus"], ["acquire", "--format", "x"], ["-h"],
+-                     ["--help"], ["acquire", "--" + sentinel]):
++                     ["--help"], ["acquire", "--" + sentinel],
++                     ["zsync"], ["zsync", "--format", "deb"],
++                     ["readback", "--format", "x"]):
+             with self.subTest(argv=argv):
+                 stderr = io.StringIO()
+                 with patch.object(sys, "argv", ["linux_deb_workflow.py", *argv]), \
+@@ -40,6 +43,115 @@ class DebProducerTests(unittest.TestCase):
+         self.assertEqual(status, 1)
+         self.assertEqual(stderr.getvalue().strip(), workflow.REFUSED_MESSAGE)
+         self.assertNotIn(sentinel, stderr.getvalue())
++        stderr = io.StringIO()
++        with patch.object(sys, "argv", ["linux_deb_workflow.py", "zsync",
++                                        "--format", "appimage"]), \
++                patch.object(workflow, "zsync", side_effect=RuntimeError(sentinel)), \
++                redirect_stderr(stderr):
++            status = workflow.main()
++        self.assertEqual(status, 1)
++        self.assertEqual(stderr.getvalue().strip(), workflow.REFUSED_MESSAGE)
++        self.assertNotIn(sentinel, stderr.getvalue())
++
++    def test_appimage_readback_stores_only_verified_uploaded_member_bytes(self):
++        with tempfile.TemporaryDirectory() as temporary:
++            root = Path(temporary)
++            name = "intcad-0.1.4-linux-x86_64.AppImage"
++            raw = synthetic_appimage()
++            env = {"APPIMAGE_PACKAGE_NAME": name,
++                   "APPIMAGE_PACKAGE_SHA256": pin(raw),
++                   "APPIMAGE_PACKAGE_BYTES": str(len(raw)),
++                   "APPIMAGE_ARTIFACT_ID": "713",
++                   "APPIMAGE_ARTIFACT_SHA256": pin(b"provider zip")}
++            context = {"run_id": 123, "attempt": 1}
++            for index, content in enumerate((raw, raw + b"tampered")):
++                work = root / f"work-{index}"
++                work.mkdir()
++                def download(reader, artifact_id, label, digest, limit, path, *, same_run):
++                    self.assertEqual((artifact_id, label, digest, same_run),
++                                     (713, "intcad-client-linux-appimage-x86_64",
++                                      env["APPIMAGE_ARTIFACT_SHA256"], context))
++                    with ZipFile(path, "w") as archive:
++                        archive.writestr(name, content)
++
++                with patch.multiple(workflow.intake, _load_policy=lambda *_a, **_k: None,
++                                    _current_context=lambda _: context,
++                                    _work=lambda *_a, **_k: work, _download_artifact=download), \
++                        patch.object(workflow.intake.transport, "make_reader"), \
++                        patch.object(workflow.intake, "_write_output") as write:
++                    if content == raw:
++                        workflow.readback(env, "appimage")
++                        write.assert_called_once_with(env, {"verified": "true"})
++                        stored = work / workflow.APPIMAGE_READBACK_DIR / name
++                        self.assertEqual(stored.read_bytes(), raw)
++                    else:
++                        with self.assertRaisesRegex(workflow.intake.Refused, "differs"):
++                            workflow.readback(env, "appimage")
++                        write.assert_not_called()
++                        self.assertFalse((work / workflow.APPIMAGE_READBACK_DIR).exists())
++
++    def test_appimage_zsync_step_binds_readback_bytes_and_emits_member_outputs(self):
++        with tempfile.TemporaryDirectory() as temporary:
++            root = Path(temporary)
++            name = "intcad-0.1.4-linux-x86_64.AppImage"
++            raw = synthetic_appimage()
++            readback_dir = root / workflow.APPIMAGE_READBACK_DIR
++            readback_dir.mkdir()
++            source = readback_dir / name
++            source.write_bytes(raw)
++            env = {"APPIMAGE_PACKAGE_NAME": name,
++                   "APPIMAGE_PACKAGE_SHA256": pin(raw),
++                   "APPIMAGE_PACKAGE_BYTES": str(len(raw)),
++                   "APPIMAGE_SOURCE_DATE_EPOCH": str(1700000000)}
++            captured = {}
++
++            def produce(*, source, output, version, epoch, lock, **kwargs):
++                captured.update(source=source, output=output, version=version,
++                                epoch=epoch, lock=lock, kwargs=kwargs)
++                output.mkdir()
++                package = output / (name + ".zsync")
++                package.write_bytes(b"zsync member")
++                return package
++
++            with patch.multiple(workflow.intake, _load_policy=lambda *_a, **_k: None,
++                                _current_context=lambda _: {"run_id": 123, "attempt": 1},
++                                _work=lambda *_a, **_k: root,
++                                _load_tool_lock=lambda _: "tool-lock"), \
++                    patch.object(workflow.appimage_zsync, "produce", side_effect=produce), \
++                    patch.object(workflow.intake, "_write_output") as write:
++                workflow.zsync(env)
++            self.assertEqual(captured["source"], source)
++            self.assertEqual(captured["output"], root / "appimage-zsync-result")
++            self.assertEqual((captured["version"], captured["epoch"], captured["lock"]),
++                             ("0.1.4", 1700000000, "tool-lock"))
++            self.assertEqual(captured["kwargs"], {})
++            write.assert_called_once_with(env, {
++                "package": str(root / "appimage-zsync-result" / (name + ".zsync")),
++                "name": name + ".zsync",
++                "sha256": pin(b"zsync member"),
++                "bytes": str(len(b"zsync member")),
++            })
++
++            # A changed readback file or malformed identity is refused before
++            # any tool is prepared.
++            bad = dict(env)
++            bad["APPIMAGE_PACKAGE_SHA256"] = pin(b"other")
++            with patch.multiple(workflow.intake, _load_policy=lambda *_a, **_k: None,
++                                _current_context=lambda _: {"run_id": 123, "attempt": 1},
++                                _work=lambda *_a, **_k: root,
++                                _load_tool_lock=lambda _: "tool-lock"), \
++                    patch.object(workflow.appimage_zsync, "produce") as produce:
++                with self.assertRaisesRegex(workflow.intake.Refused, "readback"):
++                    workflow.zsync(bad)
++                produce.assert_not_called()
++            bad = dict(env)
++            bad["APPIMAGE_SOURCE_DATE_EPOCH"] = "+1700000000"
++            with patch.multiple(workflow.intake, _load_policy=lambda *_a, **_k: None,
++                                _current_context=lambda _: {"run_id": 123, "attempt": 1},
++                                _work=lambda *_a, **_k: root,
++                                _load_tool_lock=lambda _: "tool-lock"):
++                with self.assertRaises(workflow.intake.Refused):
++                    workflow.zsync(bad)
+ 
+     def test_uploaded_deb_readback_binds_same_run_id_and_exact_member(self):
+         with tempfile.TemporaryDirectory() as temporary:
+diff --git a/.github/release-drafts/test_linux_real_tools.py b/.github/release-drafts/test_linux_real_tools.py
+index afebb321..0fc6273f 100644
+--- a/.github/release-drafts/test_linux_real_tools.py
++++ b/.github/release-drafts/test_linux_real_tools.py
+@@ -1,7 +1,7 @@
+ """The DEB, RPM and AppImage lanes with the real pinned packaging programs.
+ 
+ Every other test of these lanes uses stand-ins for nfpm, dpkg-deb, rpm,
+-rpm2cpio, appimagetool and unsquashfs. These run the real chain on a small
++rpm2cpio, appimagetool, unsquashfs and zsyncmake. These run the real chain on a small
+ synthetic tree, and only with the exact programs ``package_tools.lock.json``
+ pins: a program is looked for as ``$INTCAD_PINNED_TOOLS/<kit member>`` and
+ then ``/usr/bin/<kit member>``, and is used only if its SHA-256 is the lock's.
+@@ -19,6 +19,7 @@ import hashlib
+ import io
+ import os
+ from pathlib import Path
++import shutil
+ import struct
+ import subprocess
+ import tarfile
+@@ -28,12 +29,14 @@ from unittest.mock import patch
+ import zlib
+ 
+ import linux_appimage_producer as appimage
++import linux_appimage_zsync as appimage_zsync
+ import linux_deb_producer as deb
+ import linux_tar_formats as formats
+ import package_assemble_fanout as fanout
+ import package_tools
+ import linux_format_readback as readback
+ import real_tools
++from test_linux_appimage_producer import synthetic_appimage
+ from test_linux_format_readback import METAINFO, RECIPE, SCRIPT
+ 
+ HERE = Path(__file__).resolve().parent
+@@ -42,6 +45,7 @@ LOCK = package_tools.load_tool_lock(HERE / "package_tools.lock.json")
+ MEMBERS = {"nfpm": "nfpm", "dpkg-deb": "dpkg-deb", "rpm": "rpm",
+            "rpm2cpio": "rpm2cpio", "appimagetool": "appimagetool",
+            "runtime": "type2-runtime", "unsquashfs": "unsquashfs",
++           "zsyncmake": "zsyncmake",
+            "zstd": "zstd", "flatpak": "flatpak", "ostree": "ostree"}
+ APP = "ai.intgral.intcad"
+ # The candidate recipe's own contents: two programs and two trees.
+@@ -229,6 +233,39 @@ class RealToolTests(unittest.TestCase):
+             appimage.produce(assets=assets, output=self.root / "changed", inputs={})
+         self.assertFalse((self.root / "changed").exists())
+ 
++    def test_zsync_through_the_pinned_zsyncmake_is_deterministic(self):
++        program = pinned("zsyncmake")
++        name = "intcad-0.1.4-linux-x86_64.AppImage"
++        source = self.root / name
++        source.write_bytes(synthetic_appimage())
++        lock = package_tools.load_tool_lock(HERE / "package_tools.lock.json")
++
++        def fetched(lock_arg, tool_name, work, opener, **kwargs):
++            self.assertEqual((lock_arg, tool_name), (lock, "zsyncmake"))
++            self.assertTrue(Path(work).is_absolute())
++            root = Path(work) / "root"
++            destination = root / "usr/bin/zsyncmake"
++            destination.parent.mkdir(parents=True)
++            shutil.copyfile(program, destination)
++            destination.chmod(0o755)
++            return root
++
++        packages = []
++        with patch.object(appimage_zsync.package_tools, "fetch_tool", side_effect=fetched):
++            for output in ("out", "again"):
++                packages.append(appimage_zsync.produce(
++                    source=source, output=self.root / output, version="0.1.4",
++                    epoch=1700000000, lock=lock))
++        self.assertEqual(packages[0].name, name + ".zsync")
++        self.assertEqual(packages[0].read_bytes(), packages[1].read_bytes(),
++                         "two zsyncmake runs on the same read-back bytes differ")
++        facts = appimage_zsync.verify_zsync(
++            packages[0].read_bytes(), name=name, length=source.stat().st_size,
++            sha1=hashlib.sha1(source.read_bytes()).hexdigest(), epoch=1700000000)
++        self.assertEqual(facts["name"], name)
++        self.assertEqual(facts["epoch"], 1700000000)
++        self.assertIn(b"Hash-Lengths: ", packages[0].read_bytes())
++
+     def tree(self, name, moment):
+         """Write the fixture tree, as the installed tarball, with given times."""
+         root = self.root / name
+diff --git a/.github/release-drafts/test_linux_tarball_workflow.py b/.github/release-drafts/test_linux_tarball_workflow.py
+index 314c7f1a..c6ef24e4 100644
+--- a/.github/release-drafts/test_linux_tarball_workflow.py
++++ b/.github/release-drafts/test_linux_tarball_workflow.py
+@@ -1803,6 +1803,60 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
+         self.assertNotIn("github.token", stage)
+         self.assertNotIn("cargo", job)
+ 
++    def test_appimage_zsync_follows_readback_and_keeps_the_token_out(self):
++        job = JOBS["linux_appimage"]
++        names = ("Read back the uploaded AppImage bytes by ID",
++                 "Make and verify the AppImage .zsync",
++                 "Upload only the private AppImage .zsync")
++        positions = [job.index(f"      - name: {name}\n") for name in names]
++        self.assertEqual(positions, sorted(positions))
++        self.assertEqual(len(set(positions)), len(names))
++        readback = step_block("linux_appimage", names[0])
++        zsync = step_block("linux_appimage", names[1])
++        upload = step_block("linux_appimage", names[2])
++        self.assertIn("id: zsync\n", zsync)
++        self.assertIn("if: steps.readback.outputs.verified == 'true'", zsync)
++        self.assertIn("linux_deb_workflow.py zsync --format appimage", zsync)
++        for env_line in (
++            "          INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json",
++            "          APPIMAGE_PACKAGE_NAME: ${{ steps.stage.outputs.name }}",
++            "          APPIMAGE_PACKAGE_SHA256: ${{ steps.stage.outputs.sha256 }}",
++            "          APPIMAGE_PACKAGE_BYTES: ${{ steps.stage.outputs.bytes }}",
++            "          APPIMAGE_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}",
++        ):
++            self.assertIn(env_line, zsync)
++        for forbidden in ("github.token", "INTCAD_LINUX_TAR_GH_TOKEN",
++                          "INTCAD_LINUX_TAR_GH_PATH", "secrets.", "secrets[",
++                          "needs.inputs_linux.outputs.pins"):
++            self.assertNotIn(forbidden, zsync)
++        self.assertNotIn("${{", zsync.split("run:", 1)[1])
++        self.assertEqual(job.count("github.token"), 2)
++        self.assertEqual(job.count("INTCAD_LINUX_TAR_GH_TOKEN"), 2)
++        self.assertEqual(job.count("INTCAD_LINUX_TAR_GH_PATH"), 2)
++        for token in ("github.token", "INTCAD_LINUX_TAR_GH_TOKEN",
++                      "INTCAD_LINUX_TAR_GH_PATH"):
++            self.assertIn(token, readback)
++            self.assertNotIn(token, upload)
++        self.assertIn("id: zsync_upload\n", upload)
++        self.assertIn("uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", upload)
++        self.assertIn("name: intcad-linux-appimage-zsync", upload)
++        self.assertIn("path: ${{ steps.zsync.outputs.package }}", upload)
++        self.assertIn("retention-days: 90", upload)
++        self.assertIn("compression-level: 0", upload)
++        self.assertIn("if-no-files-found: error", upload)
++        for output in ("verified", "artifact_id", "archive_sha256",
++                       "package_sha256", "package_bytes", "binding_sha256"):
++            self.assertIn(f"      {output}:", job)
++        self.assertIn("      zsync_artifact_id: ${{ steps.zsync_upload.outputs.artifact-id }}", job)
++        self.assertIn(
++            "      zsync_archive_sha256: ${{ format('sha256:{0}', "
++            "steps.zsync_upload.outputs.artifact-digest) }}", job)
++        self.assertIn("      zsync_sha256: ${{ steps.zsync.outputs.sha256 }}", job)
++        self.assertEqual(gate_conditions("linux_appimage"), self.LINUX_CONSUMER_GATE)
++        self.assertNotIn("environment:", job)
++        self.assertNotIn("secrets.", job)
++        self.assertNotIn("secrets[", job)
++
+     def test_policy_job_is_default_closed_and_has_no_environment_or_secret(self):
+         self.assertIn("linux_tar_policy", JOBS)
+         policy = JOBS["linux_tar_policy"]
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index a6105af1..bfb8cc1b 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -2678,6 +2678,9 @@ jobs:
+       package_sha256: ${{ steps.stage.outputs.sha256 }}
+       package_bytes: ${{ steps.stage.outputs.bytes }}
+       binding_sha256: ${{ needs.release_admission.outputs.binding_sha256 }}
++      zsync_artifact_id: ${{ steps.zsync_upload.outputs.artifact-id }}
++      zsync_archive_sha256: ${{ format('sha256:{0}', steps.zsync_upload.outputs.artifact-digest) }}
++      zsync_sha256: ${{ steps.zsync.outputs.sha256 }}
+     steps:
+       - *control
+ 
+@@ -2786,6 +2789,29 @@ jobs:
+           INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
+           python3 -B control/.github/release-drafts/linux_deb_workflow.py readback --format appimage
+ 
++      - name: Make and verify the AppImage .zsync
++        id: zsync
++        if: steps.readback.outputs.verified == 'true'
++        env:
++          INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
++          APPIMAGE_PACKAGE_NAME: ${{ steps.stage.outputs.name }}
++          APPIMAGE_PACKAGE_SHA256: ${{ steps.stage.outputs.sha256 }}
++          APPIMAGE_PACKAGE_BYTES: ${{ steps.stage.outputs.bytes }}
++          APPIMAGE_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
++        run: |
++          INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
++          python3 -B control/.github/release-drafts/linux_deb_workflow.py zsync --format appimage
++
++      - name: Upload only the private AppImage .zsync
++        id: zsync_upload
++        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
++        with:
++          name: intcad-linux-appimage-zsync
++          path: ${{ steps.zsync.outputs.package }}
++          retention-days: 90
++          compression-level: 0
++          if-no-files-found: error
++
+   linux_tar:
+     name: Verify the installed tarball independently
+     # Independent readiness edge: only the verified same-run tar input and its

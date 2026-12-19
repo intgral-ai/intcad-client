@@ -1,0 +1,356 @@
+diff --git a/.github/release-drafts/linux_appimage_producer.py b/.github/release-drafts/linux_appimage_producer.py
+index 2441b35d..6b576cc2 100644
+--- a/.github/release-drafts/linux_appimage_producer.py
++++ b/.github/release-drafts/linux_appimage_producer.py
+@@ -24,6 +24,7 @@ UPDATE_INFO = "gh-releases-zsync|intgral-ai|intcad-releases|latest|intcad-*-linu
+ # The AppImage runtime reserves a fixed 1024-byte update-information section.
+ MAX_UPDATE_INFO_BYTES = 1024
+ MAX_SHSTRTAB_BYTES = 1024 * 1024
++SHT_PROGBITS = 1
+ SHT_STRTAB = 3
+ 
+ 
+@@ -41,10 +42,10 @@ def read_update_info(raw):
+ 
+     The image must pass the shared x86_64 ELF executable structure checks.
+     Its ELF64 section header table is parsed with strict bounds checks; the
+-    ``.upd_info`` section must occur exactly once, be no larger than the
+-    runtime's fixed 1024-byte slot, and contain ``UPDATE_INFO`` followed only
+-    by NUL padding. Any malformed, missing, duplicated, truncated or oversized
+-    section is refused.
++    ``.upd_info`` section must occur exactly once, be a ``SHT_PROGBITS``
++    section, be no larger than the runtime's fixed 1024-byte slot, and contain
++    ``UPDATE_INFO`` followed only by NUL padding. Any malformed, missing,
++    duplicated, truncated, oversized or wrong-type section is refused.
+     """
+     label = "AppImage"
+     try:
+@@ -79,6 +80,8 @@ def read_update_info(raw):
+     _require(len(found) == 1, "AppImage has duplicate .upd_info sections"
+              if found else "AppImage has no .upd_info section")
+     row = found[0]
++    _require(row[1] == SHT_PROGBITS,
++             "AppImage .upd_info section is not SHT_PROGBITS")
+     _require(row[4] <= len(raw) and row[5] <= len(raw) - row[4],
+              "AppImage .upd_info section is truncated")
+     _require(row[5] <= MAX_UPDATE_INFO_BYTES,
+diff --git a/.github/release-drafts/linux_appimage_zsync.py b/.github/release-drafts/linux_appimage_zsync.py
+index cb27c514..f4ae9757 100644
+--- a/.github/release-drafts/linux_appimage_zsync.py
++++ b/.github/release-drafts/linux_appimage_zsync.py
+@@ -40,10 +40,14 @@ RELEASE_NAME = re.compile(
+ SHA1 = re.compile(r"[0-9a-f]{40}")
+ SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
+ DECIMAL = re.compile(r"(?:0|[1-9][0-9]*)")
+-HEADER_KEYS = frozenset({
++# The locked zsyncmake 0.6.2 writes these keys in this exact order.
++HEADER_KEYS = (
+     "zsync", "Filename", "MTime", "Blocksize", "Length", "Hash-Lengths",
+     "URL", "SHA-1",
+-})
++)
++HEADER_KEY_SET = frozenset(HEADER_KEYS)
++MIN_ZSYNC_BLOCKSIZE = 1024
++MAX_ZSYNC_BLOCKSIZE = 1048576
+ _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+@@ -76,10 +80,13 @@ def verify_zsync(raw, *, name, length, sha1, epoch):
+     """Strictly parse one generated .zsync file for the read-back AppImage.
+ 
+     Returns the parsed header and payload facts. Only the exact eight header
+-    keys are accepted. ``Length`` and ``SHA-1`` must equal the read-back image,
+-    ``Filename`` and ``URL`` must equal the release file name, and ``MTime``
+-    must be the epoch in RFC 2822 UTC. The header and checksum payload are
+-    bounded and the payload length must equal
++    keys in the locked zsyncmake 0.6.2 order are accepted. ``Length`` and
++    ``SHA-1`` must equal the read-back image, ``Filename`` and ``URL`` must
++    equal the release file name, and ``MTime`` must be the epoch in RFC 2822
++    UTC. ``Blocksize`` must be a power of two in the allowed range and
++    ``Hash-Lengths`` must name 1 or 2 sequence matches, 1-4 weak and 3-16
++    strong bytes. The header and checksum payload are bounded and the payload
++    length must equal
+     ``ceil(Length / Blocksize) * (weak_bytes + strong_bytes)`` exactly.
+     """
+     _require(type(raw) is bytes, "expected AppImage zsync bytes")
+@@ -109,6 +116,7 @@ def verify_zsync(raw, *, name, length, sha1, epoch):
+         line and all(0x20 <= ord(char) <= 0x7E for char in line)
+         for line in lines), "AppImage zsync header line syntax is invalid")
+     fields = {}
++    order = []
+     for line in lines:
+         key, separator, value = line.partition(": ")
+         _require(bool(separator) and bool(key) and bool(value)
+@@ -116,9 +124,12 @@ def verify_zsync(raw, *, name, length, sha1, epoch):
+                  and re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*", key) is not None,
+                  "AppImage zsync header line syntax is invalid")
+         _require(key not in fields, "AppImage zsync header has a duplicate key")
+-        _require(key in HEADER_KEYS, "AppImage zsync header keys are unexpected")
++        _require(key in HEADER_KEY_SET, "AppImage zsync header keys are unexpected")
+         fields[key] = value
+-    _require(set(fields) == HEADER_KEYS, "AppImage zsync header keys are incomplete")
++        order.append(key)
++    _require(set(fields) == HEADER_KEY_SET, "AppImage zsync header keys are incomplete")
++    _require(tuple(order) == HEADER_KEYS,
++             "AppImage zsync header keys are out of order")
+ 
+     _require(fields["zsync"] == "0.6.2",
+              "AppImage zsync header version is unsupported")
+@@ -129,7 +140,9 @@ def verify_zsync(raw, *, name, length, sha1, epoch):
+     _require(fields["MTime"] == _rfc2822(epoch),
+              "AppImage zsync MTime differs from the release epoch")
+     blocksize = _decimal(fields["Blocksize"], "Blocksize")
+-    _require(blocksize > 0, "AppImage zsync Blocksize must be positive")
++    _require(MIN_ZSYNC_BLOCKSIZE <= blocksize <= MAX_ZSYNC_BLOCKSIZE
++             and (blocksize & (blocksize - 1)) == 0,
++             "AppImage zsync Blocksize must be a power of two in range")
+     header_length = _decimal(fields["Length"], "Length")
+     _require(header_length == length,
+              "AppImage zsync Length differs from the read-back AppImage")
+@@ -140,11 +153,11 @@ def verify_zsync(raw, *, name, length, sha1, epoch):
+         "AppImage zsync Hash-Lengths is malformed")
+     seq_matches, weak_bytes, strong_bytes = (
+         int(part) for part in hash_lengths.split(","))
+-    _require(0 < seq_matches <= 16,
++    _require(seq_matches in (1, 2),
+              "AppImage zsync Hash-Lengths sequence count is out of range")
+-    _require(0 < weak_bytes <= 4,
++    _require(1 <= weak_bytes <= 4,
+              "AppImage zsync Hash-Lengths weak length is out of range")
+-    _require(0 < strong_bytes <= 16,
++    _require(3 <= strong_bytes <= 16,
+              "AppImage zsync Hash-Lengths strong length is out of range")
+     header_sha1 = fields["SHA-1"]
+     _require(SHA1.fullmatch(header_sha1) is not None and header_sha1 == sha1,
+diff --git a/.github/release-drafts/test_linux_appimage_producer.py b/.github/release-drafts/test_linux_appimage_producer.py
+index a40232cc..86807b1a 100644
+--- a/.github/release-drafts/test_linux_appimage_producer.py
++++ b/.github/release-drafts/test_linux_appimage_producer.py
+@@ -10,7 +10,7 @@ from test_linux_format_readback import pin
+ def synthetic_appimage(*, update_name=".upd_info", update_count=1,
+                        update_content=None, update_size=None,
+                        update_offset=None, extra_tail=1024,
+-                       machine=62, elf_class=2):
++                       machine=62, elf_class=2, update_type=1):
+     """Build a small ELF64 x86_64 executable carrying .upd_info sections.
+ 
+     The program header and entry point satisfy the production executable
+@@ -45,7 +45,7 @@ def synthetic_appimage(*, update_name=".upd_info", update_count=1,
+                          offset, length, 0, 0, 1, 0)
+ 
+     for index in range(1, 1 + update_count):
+-        header(index, name_offset, 1, update_offset, update_size)
++        header(index, name_offset, update_type, update_offset, update_size)
+     header(shnum - 1, strtab_name_offset, 3, strtab_offset, len(names))
+     return bytes(raw)
+ 
+@@ -125,6 +125,12 @@ class AppImageProducerTests(unittest.TestCase):
+                    update_content=appimage.UPDATE_INFO.encode("ascii") + b"\0" * 10 + b"X" + b"\0" * 889),
+                r"content")
+ 
++    def test_update_info_reader_requires_a_progbits_section(self):
++        for label, kind in (("nobits", 8), ("null", 0), ("strtab", 3)):
++            with self.subTest(label=label), self.assertRaisesRegex(
++                    appimage.Refused, r"PROGBITS"):
++                appimage.read_update_info(synthetic_appimage(update_type=kind))
++
+     def test_update_info_reader_refuses_malformed_elf(self):
+         def expect(label, raw, pattern):
+             with self.subTest(label=label), self.assertRaisesRegex(appimage.Refused, pattern):
+diff --git a/.github/release-drafts/test_linux_appimage_zsync.py b/.github/release-drafts/test_linux_appimage_zsync.py
+index 466a900e..d1c88a15 100644
+--- a/.github/release-drafts/test_linux_appimage_zsync.py
++++ b/.github/release-drafts/test_linux_appimage_zsync.py
+@@ -8,7 +8,10 @@ import datetime
+ from email.utils import format_datetime
+ import hashlib
+ import json
++import os
+ from pathlib import Path
++import re
++import shutil
+ import sys
+ import tempfile
+ import unittest
+@@ -17,7 +20,6 @@ from unittest.mock import patch
+ import linux_appimage_producer as appimage
+ import linux_appimage_zsync as zsync
+ import package_tools
+-import real_tools
+ from test_linux_appimage_producer import synthetic_appimage
+ 
+ HERE = Path(__file__).resolve().parent
+@@ -124,6 +126,13 @@ class ZsyncParserTests(unittest.TestCase):
+         self.assertEqual(facts["hash_lengths"], (1, 2, 3))
+         self.assertEqual(facts["blocks"], 3)
+         self.assertEqual(facts["payload_bytes"], 15)
++        for blocksize in (1024, 2048, 4096, 1048576):
++            with self.subTest(blocksize=blocksize):
++                raw = zsync_bytes(length=5000, blocksize=blocksize,
++                                  hash_lengths="1,2,3")
++                facts = zsync.verify_zsync(raw, name=NAME, length=5000,
++                                           sha1=SHA1, epoch=EPOCH)
++                self.assertEqual(facts["blocksize"], blocksize)
+ 
+     def test_refuses_wrong_expected_facts_and_malformed_header_values(self):
+         cases = {
+@@ -146,6 +155,13 @@ class ZsyncParserTests(unittest.TestCase):
+             "hash lengths oversized strong": (dict(hash_lengths="2,2,17"), dict(), r"Hash-Lengths"),
+             "hash lengths zero seq": (dict(hash_lengths="0,2,4"), dict(), r"Hash-Lengths"),
+             "hash lengths non numeric": (dict(hash_lengths="a,b,c"), dict(), r"Hash-Lengths"),
++            "blocksize not power of two": (dict(blocksize=3), dict(), r"Blocksize"),
++            "blocksize below range": (dict(blocksize=512), dict(), r"Blocksize"),
++            "blocksize above range": (dict(blocksize=2097152), dict(), r"Blocksize"),
++            "hash lengths seq 16 weak 1 checksum 1": (dict(hash_lengths="16,1,1"), dict(), r"Hash-Lengths"),
++            "hash lengths seq 3": (dict(hash_lengths="3,2,4"), dict(), r"Hash-Lengths"),
++            "hash lengths rsum 5": (dict(hash_lengths="2,5,4"), dict(), r"Hash-Lengths"),
++            "hash lengths checksum 2": (dict(hash_lengths="2,2,2"), dict(), r"Hash-Lengths"),
+         }
+         for label, (header, expected, pattern) in cases.items():
+             with self.subTest(label=label), self.assertRaisesRegex(zsync.Refused, pattern):
+@@ -169,6 +185,20 @@ class ZsyncParserTests(unittest.TestCase):
+             with self.subTest(label=label), self.assertRaisesRegex(zsync.Refused, pattern):
+                 zsync.verify_zsync(raw, name=NAME, length=len(DATA), sha1=SHA1, epoch=EPOCH)
+ 
++    def test_refuses_reordered_header_keys(self):
++        raw = zsync_bytes()
++        header, body = raw.split(b"\n\n", 1)
++        lines = header.split(b"\n")
++        reordered = b"\n".join([lines[1], lines[0], *lines[2:]]) + b"\n\n" + body
++        with self.assertRaisesRegex(zsync.Refused, r"order|keys"):
++            zsync.verify_zsync(reordered, name=NAME, length=len(DATA),
++                               sha1=SHA1, epoch=EPOCH)
++        # Displacing only the last two keys is also refused.
++        swapped = b"\n".join([*lines[:-2], lines[-1], lines[-2]]) + b"\n\n" + body
++        with self.assertRaisesRegex(zsync.Refused, r"order|keys"):
++            zsync.verify_zsync(swapped, name=NAME, length=len(DATA),
++                               sha1=SHA1, epoch=EPOCH)
++
+     def test_refuses_truncated_or_extended_checksum_payload(self):
+         raw = zsync_bytes()
+         with self.assertRaisesRegex(zsync.Refused, r"truncated"):
+@@ -283,28 +313,100 @@ class ZsyncProduceTests(unittest.TestCase):
+                 zsync._prepare_tool(LOCK, work, "opener")
+ 
+ 
+-class RealAppImageReadTests(unittest.TestCase):
+-    REAL = Path(
+-        "/home/hyjing/Code/intgral/.dev/release-builtin-agent/rehearsal/"
+-        "9d647860361da0f3bded69f4e073897f864d9446/intcad-0.1.4-linux-x86_64.AppImage")
++def local_real_appimage():
++    """Return the configured optional AppImage path and bytes, or skip."""
++    value = os.environ.get("INTCAD_REAL_APPIMAGE")
++    if not value:
++        raise unittest.SkipTest(
++            "optional real AppImage test requires INTCAD_REAL_APPIMAGE; "
++            "set it to a local read-only AppImage")
++    path = Path(value)
++    if not path.is_file():
++        raise unittest.SkipTest(
++            "optional real AppImage test requires an existing INTCAD_REAL_APPIMAGE file")
++    raw = path.read_bytes()
++    expected = os.environ.get("INTCAD_REAL_APPIMAGE_SHA256")
++    if expected is not None:
++        expected = expected.strip().lower()
++        if hashlib.sha256(raw).hexdigest() != expected:
++            raise AssertionError(
++                "INTCAD_REAL_APPIMAGE_SHA256 does not match the configured AppImage")
++    return path, raw
++
++
++def local_pinned_zsyncmake():
++    """Return the configured locked zsyncmake path, or skip."""
++    value = os.environ.get("INTCAD_PINNED_TOOLS")
++    if not value:
++        raise unittest.SkipTest(
++            "optional real AppImage test requires INTCAD_PINNED_TOOLS; "
++            "set it to a directory containing the locked zsyncmake")
++    path = Path(value) / "zsyncmake"
++    if not path.is_file():
++        raise unittest.SkipTest(
++            "optional real AppImage test requires INTCAD_PINNED_TOOLS to contain zsyncmake")
++    return path
++
+ 
++class RealAppImageReadTests(unittest.TestCase):
+     def test_real_r1_appimage_update_info_and_zsync_parser(self):
+-        if not self.REAL.is_file():
+-            real_tools.missing(
+-                "needs the local R1-era rehearsal AppImage; it is not committed")
+-        raw = self.REAL.read_bytes()
+-        self.assertEqual(len(raw), 210557432)
++        path, raw = local_real_appimage()
+         self.assertEqual(appimage.read_update_info(raw), appimage.UPDATE_INFO)
+         sha1 = hashlib.sha1(raw).hexdigest()
+         blocks = (len(raw) + 4095) // 4096
+-        payload = zsync_bytes(name=self.REAL.name, length=len(raw), sha1=sha1,
++        payload = zsync_bytes(name=path.name, length=len(raw), sha1=sha1,
+                               epoch=EPOCH, blocksize=4096, hash_lengths="2,2,5",
+                               body=bytes(blocks * 7))
+-        facts = zsync.verify_zsync(payload, name=self.REAL.name, length=len(raw),
++        facts = zsync.verify_zsync(payload, name=path.name, length=len(raw),
+                                    sha1=sha1, epoch=EPOCH)
+-        self.assertEqual(facts["length"], 210557432)
++        self.assertEqual(facts["length"], len(raw))
+         self.assertEqual(facts["blocks"], blocks)
+ 
+ 
++class RealAppImageEndToEndTests(unittest.TestCase):
++    def test_real_appimage_produces_identical_verified_zsync_twice(self):
++        path, raw = local_real_appimage()
++        program = local_pinned_zsyncmake()
++        lock = package_tools.load_tool_lock(HERE / "package_tools.lock.json")
++        tool = lock.tool("zsyncmake")
++        self.assertEqual(
++            "sha256:" + hashlib.sha256(program.read_bytes()).hexdigest(),
++            tool.executable_sha256)
++        match = re.fullmatch(
++            r"intcad-([0-9]+\.[0-9]+\.[0-9]+)-linux-x86_64\.AppImage", path.name)
++        self.assertIsNotNone(match)
++        version = match.group(1)
++        name = zsync.release_name(version)
++        self.assertEqual(path.name, name)
++        self.assertEqual(appimage.read_update_info(raw), appimage.UPDATE_INFO)
++
++        def fetched(lock_arg, tool_name, work, opener, **kwargs):
++            self.assertEqual((lock_arg, tool_name), (lock, "zsyncmake"))
++            root = Path(work) / "root"
++            destination = root / "usr/bin/zsyncmake"
++            destination.parent.mkdir(parents=True)
++            shutil.copyfile(program, destination)
++            destination.chmod(0o755)
++            return root
++
++        with tempfile.TemporaryDirectory() as temporary:
++            outputs = []
++            with patch.object(zsync.package_tools, "fetch_tool", side_effect=fetched):
++                for label in ("out", "again"):
++                    outputs.append(zsync.produce(
++                        source=path, output=Path(temporary) / label,
++                        version=version, epoch=EPOCH, lock=lock))
++            first, second = (path.read_bytes() for path in outputs)
++        self.assertEqual(first, second)
++        fact_map = zsync.verify_zsync(
++            first, name=name, length=len(raw),
++            sha1=hashlib.sha1(raw).hexdigest(), epoch=EPOCH)
++        self.assertEqual(
++            (fact_map["name"], fact_map["length"], fact_map["sha1"], fact_map["epoch"]),
++            (name, len(raw), hashlib.sha1(raw).hexdigest(), EPOCH))
++        self.assertEqual(
++            fact_map["blocks"],
++            (len(raw) + fact_map["blocksize"] - 1) // fact_map["blocksize"])
++
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/.github/release-drafts/test_real_tools.py b/.github/release-drafts/test_real_tools.py
+index dadaaa6f..ebfccd18 100644
+--- a/.github/release-drafts/test_real_tools.py
++++ b/.github/release-drafts/test_real_tools.py
+@@ -30,6 +30,7 @@ OTHER_SKIPS = {
+     "test_package_assemble_fanout.py": "needs INTCAD_REAL_AGENT and INTCAD_FLATPAK_RUNTIME_HOME",
+     "test_flatpak_git.py": "needs INTCAD_FLATPAK_RUNTIME_HOME",
+     "test_native_package_readback.py": "this file system takes no user extended attributes",
++    "test_linux_appimage_zsync.py": "optional real AppImage test requires ",
+ }
+ 
+ 

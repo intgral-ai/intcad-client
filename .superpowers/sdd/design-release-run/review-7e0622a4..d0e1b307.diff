@@ -1,0 +1,998 @@
+diff --git a/.github/release-drafts/linux_tarball_workflow.py b/.github/release-drafts/linux_tarball_workflow.py
+index 4f614b02..a80a3181 100644
+--- a/.github/release-drafts/linux_tarball_workflow.py
++++ b/.github/release-drafts/linux_tarball_workflow.py
+@@ -644,10 +644,14 @@ def _hash_stream(stream):
+ 
+ 
+ def _hash_path(path):
+-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
++    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
++             | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
++    descriptor = os.open(path, flags)
+     try:
+         info = os.fstat(descriptor)
+-        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
++        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
++                 and not (getattr(info, "st_file_attributes", 0)
++                          & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)),
+                  "tarball byte source must be a regular single-link file")
+         with os.fdopen(descriptor, "rb", closefd=False) as stream:
+             measured, digest = _hash_stream(stream)
+diff --git a/.github/release-drafts/native_package_workflow.py b/.github/release-drafts/native_package_workflow.py
+index 124d752b..01ee73e7 100644
+--- a/.github/release-drafts/native_package_workflow.py
++++ b/.github/release-drafts/native_package_workflow.py
+@@ -28,6 +28,13 @@ EMPTY_SHA256 = intake._sha(b"")
+ # The DMG kit: Apple's hdiutil builds the image, and codesign seals the
+ # approved bundle ad hoc before it (native_package_readback.seal_app_bundle).
+ DMG_KIT = {"hdiutil", "codesign"}
++INPUT_PINS_ENV = "NATIVE_INPUT_PINS"
++# package_inputs.MAX_ARTIFACT_PAGE_BYTES; not imported here to avoid a cycle.
++_LISTING_BYTES = 4 * 1024 * 1024
++_LISTING_ROUTE = re.compile(
++    r"repos/intgral-ai/intcad-client/actions/runs/[1-9][0-9]{0,19}/"
++    r"artifacts\?per_page=100&page=[1-5]"
++)
+ 
+ 
+ class ClientArtifactRedirect(HTTPRedirectHandler):
+@@ -51,8 +58,13 @@ class Reader:
+         self.opener = build_opener(ProxyHandler({}), ClientArtifactRedirect())
+ 
+     def _read(self, path, limit, sink):
+-        intake._require(re.fullmatch(r"repos/intgral-ai/intcad-client/actions/artifacts/[1-9][0-9]*(?:/zip)?",
+-                                     path), "invalid native artifact route")
++        intake._require(
++            re.fullmatch(
++                r"repos/intgral-ai/intcad-client/actions/artifacts/"
++                r"[1-9][0-9]*(?:/zip)?", path) is not None
++            or (_LISTING_ROUTE.fullmatch(path) is not None
++                and limit == _LISTING_BYTES),
++            "invalid native artifact route")
+         request = Request("https://api.github.com/" + path, headers={
+             "Authorization": "Bearer " + self.token, "User-Agent": "IntCAD-private-packaging",
+         })
+@@ -168,7 +180,68 @@ def extract_materials(path, approval_digest, binding, kind, stage, kit):
+     return approval
+ 
+ 
+-def prepare(kind, env, work, context):
++def _prepare_msi(env, work, context, *, now=None):
++    import package_inputs
++    import package_inputs_workflow as inputs_workflow
++
++    tools_lock = intake._load_tool_lock(env)
++    pins, pins_raw, pins_sha = inputs_workflow.parse_input_pins(
++        env.get(INPUT_PINS_ENV), "msi", context, tools_lock)
++    binding_sha256 = intake._environment_text(
++        env, "RELEASE_BINDING_SHA256", intake.SHA)
++    intake._require(pins["bindingSha256"] == binding_sha256,
++                    "MSI inputs pins binding differs from the release admission")
++    admission_id = intake._environment_number(env, "ADMISSION_ID")
++    admission_digest = intake._environment_text(
++        env, "ADMISSION_SHA256", intake.SHA)
++    payload_id = intake._environment_number(env, "PAYLOAD_ID")
++    payload_digest = intake._environment_text(
++        env, "PAYLOAD_SHA256", intake.SHA)
++    admission = pins["artifacts"]["admission"]
++    payload = pins["artifacts"]["payload"]
++    intake._require(
++        admission["artifactId"] == admission_id
++        and admission["digest"] == admission_digest
++        and admission["name"] == intake.ADMISSION_ARTIFACT_NAME,
++        "MSI inputs pins admission differs from the release admission")
++    payload_name = "intcad-native-package-payload-" + LANES["msi"][0]
++    intake._require(
++        payload["artifactId"] == payload_id
++        and payload["digest"] == payload_digest
++        and payload["name"] == payload_name,
++        "MSI inputs pins payload differs from the windows job outputs")
++    work.mkdir(mode=0o700)
++    reader = Reader(env["NATIVE_ARTIFACT_TOKEN"])
++    sampled, min_lifetime = package_inputs._sampled_time(
++        now, package_inputs.MIN_LIFETIME)
++    outer = work / "inputs-upload.zip"
++    inputs_workflow.verify_input_upload(
++        reader, context, pins, outer, now=sampled, min_lifetime=min_lifetime)
++    limits = inputs_workflow.member_limits("msi")
++    record = pins["formats"]["msi"]
++    member = record["approvalMember"]
++    archive = work / "approval.zip"
++    intake._extract_outer_member(
++        outer, member, record["approvalArchiveSha256"], limits[member],
++        archive)
++    raw = intake._read_zip_member(
++        archive, "approval.json", inputs_workflow.MSI_APPROVAL_BYTES)
++    intake._require(intake._sha(raw) == record["approvalSha256"],
++                    "MSI approval JSON digest mismatch")
++    for identifier, name, digest, filename in (
++        (admission["artifactId"], admission["name"], admission["digest"],
++         "admission.zip"),
++        (payload["artifactId"], payload["name"], payload["digest"],
++         "payload.zip"),
++    ):
++        download(reader, identifier, name, digest, work / filename,
++                 same_run=context)
++    intake._write_output(env, {"approval_sha256": record["approvalSha256"]})
++
++
++def prepare(kind, env, work, context, *, now=None):
++    if kind == "msi":
++        return _prepare_msi(env, work, context, now=now)
+     pin = select_approval(env["NATIVE_APPROVAL_PIN"].encode(), kind, context, env["RELEASE_BINDING_SHA256"])
+     reader = Reader(env["NATIVE_ARTIFACT_TOKEN"])
+     work.mkdir(mode=0o700)
+diff --git a/.github/release-drafts/package_inputs_workflow.py b/.github/release-drafts/package_inputs_workflow.py
+index 3a8ab48f..e178ef34 100644
+--- a/.github/release-drafts/package_inputs_workflow.py
++++ b/.github/release-drafts/package_inputs_workflow.py
+@@ -364,6 +364,7 @@ def _validate_flatpak_pins(document, tools_lock):
+                  "upload"}
+              and git_source["tool"] == flatpak_git.SOURCE_TOOL
+              and git_source["version"] == flatpak_git.GIT_VERSION
++             and git_source["version"] == source_tool.version
+              and git_source["member"]
+              == f"{flatpak_git.SOURCE_ROOT}.tar.xz"
+              and git_source["memberSha256"] == source_tool.sha256
+diff --git a/.github/release-drafts/test_linux_fanout_consumers.py b/.github/release-drafts/test_linux_fanout_consumers.py
+index 729b3aa6..892e098e 100644
+--- a/.github/release-drafts/test_linux_fanout_consumers.py
++++ b/.github/release-drafts/test_linux_fanout_consumers.py
+@@ -617,13 +617,57 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
+                     self.assertIn(
+                         "needs.inputs_flatpak.outputs.pins != ''", body)
+ 
++    FANOUT_COMMON_PREFIX = (
++        "(github.event_name == 'workflow_dispatch' || "
++        "github.event_name == 'workflow_call')",
++        "github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/"
++        "desktop-release.yml@refs/heads/main'",
++        "github.repository == 'intgral-ai/intcad-client'",
++        "github.repository_id == '1472230509'",
++        "github.ref == 'refs/heads/main' && github.ref_protected",
++        "github.actor_id == '61653609' && github.run_attempt == '1'",
++        "needs.linux_tar_input.result == 'success'",
++        "needs.release_admission.result == 'success'",
++        "needs.linux_tar_input.outputs.verified == 'true'",
++        "needs.release_admission.outputs.approved == 'true'",
++        "needs.linux_tar_input.outputs.run_id == github.run_id",
++        "needs.linux_tar_input.outputs.run_attempt == github.run_attempt",
++        "needs.linux_tar_input.outputs.workflow_sha == "
++        "github.workflow_sha",
++        "needs.release_admission.outputs.run_id == github.run_id",
++        "needs.release_admission.outputs.run_attempt == "
++        "github.run_attempt",
++        "needs.release_admission.outputs.workflow_sha == "
++        "github.workflow_sha",
++        "needs.linux_tar_input.outputs.binding_sha256 == "
++        "needs.release_admission.outputs.binding_sha256",
++        "needs.linux_tar_input.outputs.artifact_id != ''",
++        "needs.linux_tar_input.outputs.archive_sha256 != ''",
++        "needs.linux_tar_input.outputs.archive_bytes != ''",
++        "needs.linux_tar_input.outputs.tarball_name != ''",
++        "needs.linux_tar_input.outputs.tarball_sha256 != ''",
++        "needs.linux_tar_input.outputs.tarball_bytes != ''",
++        "needs.linux_tar_input.outputs.handoff_sha256 != ''",
++        "needs.linux_tar_input.outputs.handoff_bytes != ''",
++        "needs.release_admission.outputs.artifact_id != ''",
++        "needs.release_admission.outputs.artifact_digest != ''",
++    )
++
++    def fanout_gate(self, inputs_name):
++        return self.FANOUT_COMMON_PREFIX + (
++            f"needs.{inputs_name}.result == 'success'",
++            f"needs.{inputs_name}.outputs.pins != ''",
++        )
++
+     def test_arch_and_flatpak_have_no_environment_or_secrets_and_explicit_pins(self):
+         for job, inputs_name in (("linux_arch", "inputs_linux"),
+                                  ("linux_flatpak", "inputs_flatpak")):
+             with self.subTest(job=job):
+                 body = JOBS[job]
++                self.assertEqual(base.gate_conditions(job),
++                                 self.fanout_gate(inputs_name))
+                 for forbidden in (
+-                    "environment:", "secrets.", "FORMAT_PIN_NAME",
++                    "environment:", "secrets.", "secrets[", "FORMAT_PIN_NAME",
+                     "FORMAT_RUNTIME_PIN", "ENVIRONMENT_PIN",
+                     "ENVIRONMENT_SECRET", "RUNTIME_PIN", "toJSON(needs)",
+                 ):
+@@ -740,7 +784,8 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
+                 track = base.step_block(job, "Verify the installed tar offline" if job == "linux_tar"
+                                         else "Produce and verify from the same Linux tar")
+                 for forbidden in ("github.token", "INTCAD_LINUX_TAR_GH_TOKEN",
+-                                  "INTCAD_LINUX_TAR_GH_PATH", "secrets."):
++                                  "INTCAD_LINUX_TAR_GH_PATH",
++                                  "secrets.", "secrets["):
+                     self.assertNotIn(forbidden, track)
+                 self.assertIn("linux_tarball_workflow.py smoke" if job == "linux_tar"
+                               else "linux_tar_formats.py " + job[6:] + " build", track)
+@@ -776,7 +821,8 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
+                         "linux_tar_smoke_host.py provision\n",
+                         host,
+                     )
+-                    for forbidden in ("github.token", "secrets.", "GH_TOKEN",
++                    for forbidden in ("github.token", "secrets.", "secrets[",
++                                      "GH_TOKEN",
+                                       "candidate", "steps."):
+                         self.assertNotIn(forbidden, host)
+                     self.assertLess(body.index(host), body.index(intake))
+@@ -792,7 +838,8 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
+                 for forbidden in ("qualified:", "eligible:", "evidence_sha256:"):
+                     self.assertNotIn(forbidden, body)
+                 self.assertNotIn("environment:", body)
+-                self.assertNotIn("secrets.", body)
++                for forbidden in ("secrets.", "secrets["):
++                    self.assertNotIn(forbidden, body)
+                 self.assertEqual(
+                     "linux_tarball_policy.json" in body, job != "linux_tar")
+ 
+diff --git a/.github/release-drafts/test_linux_tarball_workflow.py b/.github/release-drafts/test_linux_tarball_workflow.py
+index cee0e655..a5a1cc2d 100644
+--- a/.github/release-drafts/test_linux_tarball_workflow.py
++++ b/.github/release-drafts/test_linux_tarball_workflow.py
+@@ -124,6 +124,20 @@ def step_block(job, name):
+     return JOBS[job][start:] if end == -1 else JOBS[job][start:end]
+ 
+ 
++def gate_conditions(job):
++    """Return every condition of a block ``if: >-`` gate, in order."""
++    match = re.search(r"^    if: >-\n((?:      .+\n)+)", JOBS[job], re.M)
++    if match is None:
++        raise AssertionError(f"{job} has no block gate")
++    conditions = []
++    for line in match.group(1).splitlines():
++        condition = line.strip()
++        if condition.endswith(" &&"):
++            condition = condition[:-2].strip()
++        conditions.append(condition)
++    return tuple(conditions)
++
++
+ def read_output_for(case, environment):
+     values = {}
+     output = Path(environment["INTCAD_LINUX_TAR_OUTPUT"])
+@@ -1628,14 +1642,54 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
+         "Select the same-run Linux inputs pins for this protected attempt")
+     FOUR_JOBS = ("linux_tar_input", "linux_deb", "linux_rpm",
+                  "linux_appimage")
++    LINUX_CONSUMER_GATE = (
++        "needs.linux_tar_policy.result == 'success'",
++        "needs.linux_tar_policy.outputs.enabled == 'true'",
++        "(github.event_name == 'workflow_dispatch' || "
++        "github.event_name == 'workflow_call')",
++        "github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/"
++        "desktop-release.yml@refs/heads/main'",
++        "github.repository == 'intgral-ai/intcad-client'",
++        "github.repository_id == '1472230509'",
++        "github.ref == 'refs/heads/main' && github.ref_protected",
++        "github.actor_id == '61653609'",
++        "github.run_attempt == '1'",
++        "needs.linux_build_payload.result == 'success'",
++        "needs.release_admission.result == 'success'",
++        "needs.linux_build_payload.outputs.verified == 'true'",
++        "needs.release_admission.outputs.approved == 'true'",
++        "needs.linux_build_payload.outputs.run_id == github.run_id",
++        "needs.linux_build_payload.outputs.run_attempt == "
++        "github.run_attempt",
++        "needs.release_admission.outputs.run_id == github.run_id",
++        "needs.release_admission.outputs.run_attempt == "
++        "github.run_attempt",
++        "needs.linux_build_payload.outputs.binding_sha256 == "
++        "needs.release_admission.outputs.binding_sha256",
++        "needs.linux_build_payload.outputs.qualification_sha256 == "
++        "needs.release_admission.outputs.qualification_sha256",
++        "needs.linux_build_payload.outputs.artifact_id != ''",
++        "needs.linux_build_payload.outputs.archive_sha256 != ''",
++        "needs.linux_build_payload.outputs.archive_bytes != ''",
++        "needs.linux_build_payload.outputs.inventory_sha256 != ''",
++        "needs.linux_build_payload.outputs.inventory_bytes != ''",
++        "needs.linux_build_payload.outputs.intcad_sha256 != ''",
++        "needs.linux_build_payload.outputs.intcad_bytes != ''",
++        "needs.linux_build_payload.outputs.intcad_cli_sha256 != ''",
++        "needs.linux_build_payload.outputs.intcad_cli_bytes != ''",
++        "needs.release_admission.outputs.artifact_id != ''",
++        "needs.release_admission.outputs.artifact_digest != ''",
++        "needs.inputs_linux.result == 'success'",
++        "needs.inputs_linux.outputs.pins != ''",
++    )
+ 
+     def assert_pins_and_gate(self, name):
+         job = JOBS[name]
+         self.assertIn("inputs_linux", needs(name))
+-        self.assertIn("needs.inputs_linux.result == 'success'", job)
+-        self.assertIn("needs.inputs_linux.outputs.pins != ''", job)
++        self.assertEqual(gate_conditions(name), self.LINUX_CONSUMER_GATE)
+         for forbidden in (
+-            "environment:", "secrets.", "INTCAD_LINUX_TAR_ENVIRONMENT_SECRET",
++            "environment:", "secrets.", "secrets[",
++            "INTCAD_LINUX_TAR_ENVIRONMENT_SECRET",
+             "INTCAD_LINUX_TAR_ENVIRONMENT_PIN", "INTCAD_LINUX_TAR_RUNTIME_PIN",
+             "RUNTIME_PIN", "toJSON(needs)", "toJSON(job)",
+         ):
+@@ -1718,7 +1772,8 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
+         self.assertIn("linux_tar_policy", JOBS)
+         policy = JOBS["linux_tar_policy"]
+         self.assertNotIn("environment:", policy)
+-        self.assertNotIn("secrets.", policy)
++        for forbidden in ("secrets.", "secrets["):
++            self.assertNotIn(forbidden, policy)
+         self.assertNotIn("github.token", policy)
+         self.assertNotIn("actions: read", policy)
+         # Native formats must be able to use this gate without waiting for Linux.
+@@ -1763,11 +1818,14 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
+             with self.subTest(job=job_name):
+                 job = JOBS[job_name]
+                 self.assertNotIn("environment:", job)
+-                self.assertNotIn("secrets.", job)
++                for forbidden in ("secrets.", "secrets["):
++                    self.assertNotIn(forbidden, job)
+                 self.assertNotIn("INTCAD_LINUX_TAR_ENVIRONMENT_SECRET", job)
+                 self.assertNotIn("INTCAD_LINUX_TAR_ENVIRONMENT_PIN", job)
+                 self.assertNotIn("RUNTIME_PIN", job)
+                 self.assertIn("inputs_linux", needs(job_name))
++                self.assertEqual(gate_conditions(job_name),
++                                 self.LINUX_CONSUMER_GATE)
+ 
+     def test_one_linux_compile_and_no_new_registered_entry(self):
+         text = WORKFLOW.read_text(encoding="utf-8")
+@@ -1782,7 +1840,8 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
+ 
+     def test_token_and_pins_boundaries_are_explicit(self):
+         policy = step_block("linux_tar_policy", "Read the default-closed tarball policy")
+-        for forbidden in ("github.token", "INTCAD_LINUX_TAR_GH_TOKEN", "secrets."):
++        for forbidden in ("github.token", "INTCAD_LINUX_TAR_GH_TOKEN",
++                          "secrets.", "secrets["):
+             self.assertNotIn(forbidden, policy)
+ 
+         job = JOBS["linux_tar_input"]
+diff --git a/.github/release-drafts/test_native_package_readback.py b/.github/release-drafts/test_native_package_readback.py
+index 05c1f7a0..5b6a84d5 100644
+--- a/.github/release-drafts/test_native_package_readback.py
++++ b/.github/release-drafts/test_native_package_readback.py
+@@ -130,6 +130,42 @@ class NativeInstallerReadbackTests(unittest.TestCase):
+             redirects.redirect_request(request, None, 302, "", {},
+                                        "https://productionresultssa30.blob.core.windows.net.example/signed")
+ 
++    def test_native_reader_accepts_run_listing_and_rejects_other_routes(self):
++        class Response:
++            def __enter__(self):
++                return self
++
++            def __exit__(self, *args):
++                return False
++
++            def read(self, size):
++                return b""
++
++        class Opener:
++            def __init__(self):
++                self.urls = []
++
++            def open(self, request, timeout):
++                self.urls.append(request.full_url)
++                return Response()
++
++        opener = Opener()
++        reader = workflow.Reader("fixture-token")
++        reader.opener = opener
++        listing = ("repos/intgral-ai/intcad-client/actions/runs/17/artifacts"
++                   "?per_page=100&page=1")
++        self.assertEqual(reader.fetch(listing, 4 * 1024 * 1024), b"")
++        self.assertEqual(opener.urls, ["https://api.github.com/" + listing])
++        for path, limit in (
++                (listing, 1024),
++                ("repos/intgral-ai/intcad-client/actions/runs/17/artifacts"
++                 "?per_page=100&page=6", 4 * 1024 * 1024),
++                ("repos/intgral-ai/intcad-client/actions/artifacts/0", 1024),
++                ("repos/intgral-ai/intcad-client/actions/runs/17", 1024)):
++            with self.subTest(path=path, limit=limit):
++                with self.assertRaises(workflow.intake.Refused):
++                    reader.fetch(path, limit)
++
+     def test_frozen_msi_recipe_has_required_inputs_and_retains_upgrade_identity(self):
+         kit, stage = Path("/kit"), Path("/stage")
+         args = native.msi_recipe_arguments(kit, stage, {"mastra-agent/agent.json": {}}, "0.1.4")
+diff --git a/.github/release-drafts/test_package_inputs_workflow.py b/.github/release-drafts/test_package_inputs_workflow.py
+index 9db71543..0dd51605 100644
+--- a/.github/release-drafts/test_package_inputs_workflow.py
++++ b/.github/release-drafts/test_package_inputs_workflow.py
+@@ -14,13 +14,14 @@ from contextlib import redirect_stderr, redirect_stdout
+ import copy
+ import io
+ import json
++import os
+ from pathlib import Path
+ import shutil
+ import subprocess
+ import sys
+ import unittest
+ from unittest.mock import patch
+-from zipfile import ZIP_DEFLATED, ZipFile
++from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
+ 
+ SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
+ if SCRIPTS not in sys.path:
+@@ -38,9 +39,10 @@ import test_package_inputs as base  # noqa: E402
+ from test_package_assemble import TOOL_BYTES  # noqa: E402
+ from test_package_assemble_same_run import SameRunAssemblyFixture  # noqa: E402
+ from test_package_inputs import (  # noqa: E402
+-    ADMISSION_ARTIFACT, DMG_PAYLOAD_ARTIFACT, DMG_RECEIPT_ARTIFACT,
+-    FakeReader, LINUX_ARTIFACT, LINUX_RECEIPT_ARTIFACT, MSI_PAYLOAD_ARTIFACT,
+-    MSI_RECEIPT_ARTIFACT, NOW, REPOSITORY_ID, RUN_ID, encode, sha,
++    ADMISSION_ARTIFACT, ADMISSION_NAME, DMG_PAYLOAD_ARTIFACT,
++    DMG_RECEIPT_ARTIFACT, FakeReader, LINUX_ARTIFACT, LINUX_RECEIPT_ARTIFACT,
++    MSI_PAYLOAD_ARTIFACT, MSI_PAYLOAD_NAME, MSI_RECEIPT_ARTIFACT, NOW,
++    REPOSITORY_ID, RUN_ID, encode, sha,
+ )
+ from test_package_tools import (  # noqa: E402
+     FAKE_ZSTD, JAMMY, Opener, deb_bytes, entry, tar_bytes,
+@@ -62,6 +64,11 @@ JAMMY_READY = all(
+     and sha(Path(f"/usr/bin/{name}").read_bytes()) == digest
+     for name, digest in producer.JAMMY_TOOLS.items())
+ SENTINEL = "intcad-package-inputs-test-sentinel"
++NATIVE_INPUT_PINS_ENV = "NATIVE_INPUT_PINS"
++
++
++def canonical_json(value):
++    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+ 
+ 
+ class _Stop(Exception):
+@@ -78,6 +85,26 @@ def read_outputs(path):
+ 
+ 
+ class PackageInputsWorkflowFixture(SameRunAssemblyFixture):
++    def setUp(self):
++        original = same_run.lock_entries
++
++        def lock_entries():
++            rows, bodies = original()
++            bodies = dict(bodies)
++            for row in rows:
++                if row["name"] == "git-source":
++                    old = row["url"]
++                    row["version"] = "2.56.1"
++                    row["url"] = (
++                        "https://www.kernel.org/pub/software/scm/git/"
++                        "git-2.56.1.tar.xz")
++                    if old in bodies:
++                        bodies[row["url"]] = bodies.pop(old)
++            return rows, bodies
++
++        with patch.object(same_run, "lock_entries", lock_entries):
++            super().setUp()
++
+     def next_serial(self, label):
+         self._serial_count = getattr(self, "_serial_count", 0) + 1
+         return self.directory / f"{label}-{self._serial_count}"
+@@ -192,6 +219,23 @@ class PackageInputsWorkflowFixture(SameRunAssemblyFixture):
+     def refusal(self):
+         return self.assertRaises(package_inputs.Refused)
+ 
++    def _msi_upload(self):
++        """Assemble real MSI inputs, wrap the seven members, and emit pins."""
++        handoff, env, outputs, runner, output = self.assemble("msi")
++        publish = Path(outputs["publish"])
++        buffer = io.BytesIO()
++        with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
++            for path in sorted(publish.iterdir(), key=lambda item: item.name):
++                archive.writestr(path.name, path.read_bytes())
++        wrapped = buffer.getvalue()
++        artifact_name = module.ARTIFACT_NAMES["msi"]
++        artifact_id = 920001
++        self.replace(artifact_name, artifact_id, wrapped)
++        pins_text, pins = self.emit(
++            env, upload_id=str(artifact_id), digest=sha(wrapped))
++        context = module._trusted_context(env)
++        return pins_text, pins, context, wrapped, artifact_id
++
+ 
+ class LocatorContractTests(PackageInputsWorkflowFixture):
+     def test_environment_field_names_match_the_exact_upstream_output_sets(self):
+@@ -977,22 +1021,6 @@ class HandoffBindingTests(PackageInputsWorkflowFixture):
+ 
+ 
+ class SharedPinsParserTests(PackageInputsWorkflowFixture):
+-    def _msi_upload(self):
+-        handoff, env, outputs, runner, output = self.assemble("msi")
+-        publish = Path(outputs["publish"])
+-        buffer = io.BytesIO()
+-        with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
+-            for path in sorted(publish.iterdir(), key=lambda item: item.name):
+-                archive.writestr(path.name, path.read_bytes())
+-        wrapped = buffer.getvalue()
+-        artifact_name = module.ARTIFACT_NAMES["msi"]
+-        artifact_id = 920001
+-        self.replace(artifact_name, artifact_id, wrapped)
+-        pins_text, pins = self.emit(
+-            env, upload_id=str(artifact_id), digest=sha(wrapped))
+-        context = module._trusted_context(env)
+-        return pins_text, pins, context, wrapped, artifact_id
+-
+     def test_parse_input_pins_checks_canonical_fields_kind_run_and_upload(self):
+         pins_text, pins, context, _, _ = self._msi_upload()
+         document, raw, digest = module.parse_input_pins(
+@@ -1276,6 +1304,29 @@ class SharedPinsParserTests(PackageInputsWorkflowFixture):
+                 self.directory / "flatpak-bad.zip", now=NOW,
+                 min_lifetime=package_inputs.MIN_LIFETIME)
+ 
++    def test_flatpak_git_source_version_must_match_the_tool_lock(self):
++        import flatpak_git
++
++        text, pins, context, _, _ = self._flatpak_upload()
++        lock = json.loads(self.lock_raw)
++        row = next(row for row in lock["tools"]
++                   if row["name"] == flatpak_git.SOURCE_TOOL)
++        row["version"] = flatpak_git.GIT_VERSION + ".drift"
++        drifted_raw = canonical_json(lock).encode("utf-8") + b"\n"
++        path = self.directory / "drifted-package-lock.json"
++        path.write_bytes(drifted_raw)
++        drifted_lock = tools.load_tool_lock(path)
++        # Keep the lock digest honest: only the git-source tool version drifts
++        # from the code constant and from the pins document.
++        changed = copy.deepcopy(pins)
++        changed["toolLockSha256"] = sha(drifted_raw)
++        with self.refusal():
++            module.parse_input_pins(
++                canonical_json(changed), "flatpak", context, drifted_lock)
++        # The unchanged pins still bind the original lock, not the drifted one.
++        with self.refusal():
++            module.parse_input_pins(text, "flatpak", context, drifted_lock)
++
+     def test_verify_input_upload_checks_listing_expiry_before_download(self):
+         pins_text, pins, context, wrapped, artifact_id = self._msi_upload()
+         artifact_name = module.ARTIFACT_NAMES["msi"]
+@@ -1380,6 +1431,317 @@ class SharedPinsParserTests(PackageInputsWorkflowFixture):
+                         min_lifetime=package_inputs.MIN_LIFETIME)
+ 
+ 
++class MsiNativePrepareTests(PackageInputsWorkflowFixture):
++    """windows_msi prepare consumes one explicit same-run MSI pins document."""
++
++    def setUp(self):
++        super().setUp()
++        self.policy_path = self.make_policy(enabled=True)
++        (self.native_pins_text, self.native_pins, self.native_context,
++         self.native_wrapped, self.native_artifact_id) = self._msi_upload()
++        with ZipFile(io.BytesIO(self.native_wrapped)) as archive:
++            self.native_outer_members = {
++                name: archive.read(name) for name in archive.namelist()}
++        self.assertEqual(set(self.native_outer_members),
++                         module.member_set("msi"))
++        with ZipFile(io.BytesIO(
++                self.native_outer_members["approval-msi.zip"])) as archive:
++            self.native_approval_raw = archive.read("approval.json")
++
++    def make_policy(self, *, enabled, lock_raw=None):
++        directory = self.next_serial("native-policy")
++        directory.mkdir()
++        policy = directory / "linux_tarball_policy.json"
++        policy.write_bytes(json.dumps({
++            "schemaVersion": intake.POLICY_SCHEMA_VERSION,
++            "kind": intake.POLICY_KIND,
++            "enabled": enabled,
++        }, sort_keys=True).encode("utf-8"))
++        (directory / intake.TOOL_LOCK_NAME).write_bytes(
++            self.lock_raw if lock_raw is None else lock_raw)
++        return policy
++
++    def prepare_environment(self, pins_text=None, *, policy=None, **changes):
++        pins = self.native_pins
++        admission = pins["artifacts"]["admission"]
++        payload = pins["artifacts"]["payload"]
++        env, _, _ = self.make_env("msi")
++        env.update({
++            NATIVE_INPUT_PINS_ENV: (
++                self.native_pins_text if pins_text is None else pins_text),
++            "INTCAD_LINUX_TAR_POLICY": str(policy or self.policy_path),
++            "RELEASE_BINDING_SHA256": pins["bindingSha256"],
++            "ADMISSION_ID": str(admission["artifactId"]),
++            "ADMISSION_SHA256": admission["digest"],
++            "PAYLOAD_ID": str(payload["artifactId"]),
++            "PAYLOAD_SHA256": payload["digest"],
++            "NATIVE_ARTIFACT_TOKEN": "synthetic-native-read-token",
++            "INTCAD_LINUX_TAR_OUTPUT": str(
++                self.next_serial("native-output")),
++        })
++        env.update(changes)
++        return env
++
++    def target_requests(self):
++        prefix = f"repos/{payload.REPOSITORY}/actions"
++        return (
++            f"{prefix}/runs/{RUN_ID}/artifacts?per_page=100&page=1",
++            f"{prefix}/artifacts/{self.native_artifact_id}",
++            f"{prefix}/artifacts/{self.native_artifact_id}/zip",
++            f"{prefix}/artifacts/{ADMISSION_ARTIFACT}",
++            f"{prefix}/artifacts/{ADMISSION_ARTIFACT}/zip",
++            f"{prefix}/artifacts/{MSI_PAYLOAD_ARTIFACT}",
++            f"{prefix}/artifacts/{MSI_PAYLOAD_ARTIFACT}/zip",
++        )
++
++    def read_output(self, env):
++        path = Path(env["INTCAD_LINUX_TAR_OUTPUT"])
++        if not path.exists():
++            return {}
++        values = {}
++        for line in path.read_text(encoding="utf-8").splitlines():
++            key, _, value = line.partition("=")
++            values[key] = value
++        return values
++
++    def run_prepare(self, env, context=None, *, now=NOW):
++        context = self.native_context if context is None else context
++        work = self.next_serial("native-msi")
++        reader = FakeReader(self.routes())
++        with patch.object(native_workflow, "Reader", return_value=reader):
++            native_workflow.prepare("msi", env, work, context, now=now)
++        return work, env, reader
++
++    def refuse_without_reader(self, env, context=None):
++        context = self.native_context if context is None else context
++        work = self.next_serial("native-msi-refused")
++        with patch.object(native_workflow, "Reader",
++                          side_effect=AssertionError(
++                              "artifact reader created before pins check")):
++            with self.assertRaises(intake.Refused):
++                native_workflow.prepare("msi", env, work, context, now=NOW)
++        self.assertEqual(self.read_output(env), {})
++
++    def refuse_after_reader(self, env, context=None):
++        context = self.native_context if context is None else context
++        work = self.next_serial("native-msi-refused")
++        reader = FakeReader(self.routes())
++        with patch.object(native_workflow, "Reader", return_value=reader):
++            with self.assertRaises(intake.Refused):
++                native_workflow.prepare("msi", env, work, context, now=NOW)
++        self.assertEqual(self.read_output(env), {})
++        return work, reader
++
++    def replace_outer(self, members):
++        buffer = io.BytesIO()
++        with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
++            for name in sorted(members):
++                archive.writestr(name, members[name])
++        raw = buffer.getvalue()
++        self.replace(module.ARTIFACT_NAMES["msi"], self.native_artifact_id,
++                     raw)
++        changed = copy.deepcopy(self.native_pins)
++        changed["upload"]["digest"] = sha(raw)
++        return canonical_json(changed)
++
++    def test_msi_prepare_measures_outer_once_and_keeps_original_approval(self):
++        self.assertEqual(native_workflow.INPUT_PINS_ENV, NATIVE_INPUT_PINS_ENV)
++        env = self.prepare_environment()
++        work, env, reader = self.run_prepare(env)
++        values = self.read_output(env)
++        self.assertEqual(values, {
++            "approval_sha256":
++                self.native_pins["formats"]["msi"]["approvalSha256"]})
++        self.assertEqual(reader.requests, list(self.target_requests()))
++        self.assertEqual((work / "inputs-upload.zip").read_bytes(),
++                         self.native_wrapped)
++        self.assertEqual(
++            (work / "approval.zip").read_bytes(),
++            self.native_outer_members["approval-msi.zip"])
++        self.assertEqual((work / "admission.zip").read_bytes(),
++                         self.blobs[ADMISSION_NAME])
++        self.assertEqual((work / "payload.zip").read_bytes(),
++                         self.blobs[MSI_PAYLOAD_NAME])
++
++    def test_msi_prepare_main_reads_explicit_pins_and_writes_output(self):
++        env = self.prepare_environment()
++        reader = FakeReader(self.routes())
++        with patch.object(sys, "argv",
++                          ["native_package_workflow.py", "msi", "prepare"]), \
++                patch.dict(os.environ, env, clear=True), \
++                patch.object(native_workflow, "Reader", return_value=reader), \
++                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
++            self.assertEqual(native_workflow.main(), 0)
++        self.assertEqual(self.read_output(env), {
++            "approval_sha256":
++                self.native_pins["formats"]["msi"]["approvalSha256"]})
++        self.assertEqual(reader.requests, list(self.target_requests()))
++
++    def test_msi_prepare_absent_malformed_and_mismatched_pins_refused(self):
++        cases = {}
++        for label, mutate in (
++                ("wrong run", lambda d: d["run"].__setitem__(
++                    "id", RUN_ID + 1)),
++                ("wrong attempt", lambda d: d["run"].__setitem__(
++                    "attempt", 2)),
++                ("wrong workflow", lambda d: d["run"].__setitem__(
++                    "workflowSha", "d" * 40)),
++                ("wrong lane", lambda d: d.__setitem__("lane", "dmg")),
++                ("wrong binding", lambda d: d.__setitem__(
++                    "bindingSha256", sha(b"another binding"))),
++                ("wrong tool lock", lambda d: d.__setitem__(
++                    "toolLockSha256", sha(b"another tool lock"))),
++                ("wrong payload id", lambda d: d["artifacts"]["payload"]
++                    .__setitem__("artifactId", MSI_PAYLOAD_ARTIFACT + 1)),
++                ("wrong payload digest", lambda d: d["artifacts"]["payload"]
++                    .__setitem__("digest", sha(b"another payload"))),
++                ("wrong admission id", lambda d: d["artifacts"]["admission"]
++                    .__setitem__("artifactId", ADMISSION_ARTIFACT + 1)),
++                ("wrong upload id", lambda d: d["upload"].__setitem__(
++                    "artifactId", True)),
++        ):
++            changed = copy.deepcopy(self.native_pins)
++            mutate(changed)
++            cases[label] = canonical_json(changed)
++        tests = [
++            ("absent", self.prepare_environment(None)),
++            ("empty", self.prepare_environment("")),
++            ("non-canonical",
++             self.prepare_environment(self.native_pins_text + " ")),
++        ]
++        for label, pins_text in cases.items():
++            tests.append((label, self.prepare_environment(pins_text)))
++        tests.extend((
++            ("env binding",
++             self.prepare_environment(RELEASE_BINDING_SHA256=sha(b"other"))),
++            ("env payload id",
++             self.prepare_environment(PAYLOAD_ID=str(
++                 MSI_PAYLOAD_ARTIFACT + 1))),
++            ("env payload digest",
++             self.prepare_environment(PAYLOAD_SHA256=sha(b"other payload"))),
++            ("env admission id",
++             self.prepare_environment(ADMISSION_ID=str(
++                 ADMISSION_ARTIFACT + 1))),
++            ("env admission digest",
++             self.prepare_environment(ADMISSION_SHA256=sha(b"other"))),
++        ))
++        for label, env in tests:
++            with self.subTest(label=label):
++                env = dict(env)
++                if label == "absent":
++                    env.pop(NATIVE_INPUT_PINS_ENV, None)
++                self.refuse_without_reader(env)
++
++    def test_msi_prepare_wrong_upload_and_members_are_refused(self):
++        for label, mutate in (
++                ("upload id", lambda d: d["upload"].__setitem__(
++                    "artifactId", self.native_artifact_id + 1)),
++                ("upload digest", lambda d: d["upload"].__setitem__(
++                    "digest", sha(b"other outer upload"))),
++        ):
++            with self.subTest(label=label):
++                changed = copy.deepcopy(self.native_pins)
++                mutate(changed)
++                env = self.prepare_environment(canonical_json(changed))
++                work, reader = self.refuse_after_reader(env)
++                self.assertTrue(reader.requests)
++                self.assertNotIn(
++                    f"repos/{payload.REPOSITORY}/actions/artifacts/"
++                    f"{self.native_artifact_id}/zip", reader.requests)
++                self.assertFalse((work / "inputs-upload.zip").exists())
++
++        for label in ("missing", "extra"):
++            with self.subTest(label=label):
++                if label == "missing":
++                    members = {name: raw for name, raw in
++                               self.native_outer_members.items()
++                               if name != "inventory-msi.json"}
++                else:
++                    members = self.native_outer_members | {
++                        "extra.json": b"{}"}
++                try:
++                    changed = self.replace_outer(members)
++                    env = self.prepare_environment(changed)
++                    self.refuse_after_reader(env)
++                finally:
++                    self.replace(module.ARTIFACT_NAMES["msi"],
++                                 self.native_artifact_id, self.native_wrapped)
++
++        with self.subTest(label="inner approval digest"):
++            members = dict(self.native_outer_members)
++            members["approval-msi.zip"] = b"tampered approval archive"
++            try:
++                env = self.prepare_environment(self.replace_outer(members))
++                self.refuse_after_reader(env)
++            finally:
++                self.replace(module.ARTIFACT_NAMES["msi"],
++                             self.native_artifact_id, self.native_wrapped)
++
++        with self.subTest(label="approval json digest"):
++            changed = copy.deepcopy(self.native_pins)
++            changed["formats"]["msi"]["approvalSha256"] = sha(
++                b"another approval json")
++            env = self.prepare_environment(canonical_json(changed))
++            work = self.next_serial("native-msi-refused")
++            reader = FakeReader(self.routes())
++            with patch.object(native_workflow, "Reader", return_value=reader):
++                with self.assertRaisesRegex(intake.Refused,
++                                            "approval JSON digest"):
++                    native_workflow.prepare(
++                        "msi", env, work, self.native_context, now=NOW)
++            self.assertEqual(self.read_output(env), {})
++
++    def test_msi_prepare_streams_approval_archive_past_json_limit(self):
++        self.assertEqual(module.MSI_APPROVAL_BYTES, 16 * 1024 * 1024)
++        self.assertEqual(
++            module.member_limits("msi")["approval-msi.zip"],
++            native_workflow.ZIP_LIMIT)
++        self.assertEqual(native_workflow.ZIP_LIMIT, 2 * 1024 * 1024 * 1024)
++        large = b"\xa5" * (module.MSI_APPROVAL_BYTES + 1024)
++        buffer = io.BytesIO()
++        with ZipFile(buffer, "w", compression=ZIP_STORED) as archive:
++            archive.writestr("approval.json", self.native_approval_raw)
++            archive.writestr("files/large.bin", large)
++        approval_archive = buffer.getvalue()
++        self.assertGreater(len(approval_archive), module.MSI_APPROVAL_BYTES)
++        members = dict(self.native_outer_members)
++        members["approval-msi.zip"] = approval_archive
++        changed = copy.deepcopy(self.native_pins)
++        changed["members"]["approval-msi.zip"] = sha(approval_archive)
++        changed["formats"]["msi"]["approvalArchiveSha256"] = sha(
++            approval_archive)
++        pins_text = self.replace_outer(members)
++        pins_document = json.loads(pins_text)
++        pins_document["members"] = changed["members"]
++        pins_document["formats"] = changed["formats"]
++        try:
++            env = self.prepare_environment(canonical_json(pins_document))
++            work, env, _ = self.run_prepare(env)
++            self.assertEqual((work / "approval.zip").read_bytes(),
++                             approval_archive)
++            self.assertEqual(self.read_output(env), {
++                "approval_sha256": changed["formats"]["msi"]
++                ["approvalSha256"]})
++        finally:
++            self.replace(module.ARTIFACT_NAMES["msi"],
++                         self.native_artifact_id, self.native_wrapped)
++
++    def test_msi_prepare_refuses_a_disabled_policy(self):
++        disabled = self.make_policy(enabled=False)
++        env = self.prepare_environment(policy=disabled)
++        with patch.object(sys, "argv",
++                          ["native_package_workflow.py", "msi", "prepare"]), \
++                patch.dict(os.environ, env, clear=True), \
++                patch.object(native_workflow, "Reader",
++                             side_effect=AssertionError(
++                                 "reader created for disabled policy")), \
++                redirect_stdout(io.StringIO()) as out, \
++                redirect_stderr(io.StringIO()) as err:
++            self.assertEqual(native_workflow.main(), 1)
++        self.assertEqual(self.read_output(env), {})
++        self.assertIn("Native package step refused", err.getvalue())
++
++
+ class ZstdDebWorkflowFixture(PackageInputsWorkflowFixture):
+     """A Linux fixture whose dpkg-deb tool archive uses data.tar.zst."""
+ 
+diff --git a/.github/scripts/test_desktop_release_caller.py b/.github/scripts/test_desktop_release_caller.py
+index 39c71c39..52afd016 100644
+--- a/.github/scripts/test_desktop_release_caller.py
++++ b/.github/scripts/test_desktop_release_caller.py
+@@ -359,13 +359,81 @@ class ProtectedBuildGateTests(unittest.TestCase):
+         for name in formats:
+             self.assertFalse(set(needs(self.jobs[name])) & formats)
+ 
++    MSI_GATE = (
++        "needs.linux_tar_policy.result == 'success'",
++        "needs.linux_tar_policy.outputs.enabled == 'true'",
++        "needs.release_admission.result == 'success'",
++        "needs.release_admission.outputs.approved == 'true'",
++        "needs.release_admission.outputs.run_id == github.run_id",
++        "needs.release_admission.outputs.run_attempt == github.run_attempt",
++        "needs.release_admission.outputs.workflow_sha == github.workflow_sha",
++        "needs.release_admission.outputs.source_date_epoch != ''",
++        "needs.windows.result == 'success'",
++        "needs.windows.outputs.package_payload_id != ''",
++        "needs.windows.outputs.package_binary_pins != ''",
++        "needs.inputs_windows.result == 'success'",
++        "needs.inputs_windows.outputs.pins != ''",
++    )
++
++    def test_windows_msi_consumes_inputs_windows_without_environment_or_secrets(self):
++        job = self.jobs["windows_msi"]
++        self.assertEqual(gate_value(self.jobs, "windows_msi"),
++                         " && ".join(self.MSI_GATE))
++        for forbidden in (
++            "environment:", "NATIVE_PIN_NAME", "NATIVE_APPROVAL_PIN",
++            "secrets.", "secrets[", "toJSON(needs)", "RUNTIME_PIN",
++            "INTCAD_MSI_ENVIRONMENT_PIN",
++        ):
++            with self.subTest(forbidden=forbidden):
++                self.assertNotIn(forbidden, job)
++        self.assertEqual(job.count("needs.inputs_windows.outputs.pins"), 2)
++        for line in job.splitlines():
++            if "needs.inputs_windows.outputs.pins" in line:
++                self.assertTrue(
++                    re.fullmatch(
++                        r"\s+NATIVE_INPUT_PINS: "
++                        r"\$\{\{ needs\.inputs_windows\.outputs\.pins \}\}",
++                        line)
++                    or re.fullmatch(
++                        r"\s+needs\.inputs_windows\.outputs\.pins != ''(?: &&)?",
++                        line),
++                    line,
++                )
++        prepare = step_block(job, "prepare")
++        self.assertIn(
++            "          NATIVE_INPUT_PINS: "
++            "${{ needs.inputs_windows.outputs.pins }}", prepare)
++        self.assertEqual(prepare.count("needs.inputs_windows.outputs.pins"), 1)
++        self.assertNotIn(
++            "needs.inputs_windows.outputs.pins",
++            prepare.split("        run:", 1)[1])
++        self.assertIn(
++            "          NATIVE_ARTIFACT_TOKEN: ${{ github.token }}", prepare)
++        self.assertNotIn("INTCAD_LINUX_TAR_INPUT_PINS", job)
++        readback = step_block(job, "readback")
++        self.assertIn(
++            "          NATIVE_ARTIFACT_TOKEN: ${{ github.token }}", readback)
++        for step_id in ("stage", "upload"):
++            self.assertNotIn("github.token", step_block(job, step_id))
++        self.assertEqual(job.count("github.token"), 2)
++        self.assertIn("inputs_windows", needs(job))
++
+     def test_native_installer_jobs_only_wait_for_their_own_build(self):
+-        for name, build, kind in (("windows_msi", "windows", "msi"), ("macos_dmg", "macos", "dmg")):
++        for name, build, kind, dependencies in (
++                ("windows_msi", "windows", "msi",
++                 ["linux_tar_policy", "release_admission", "windows",
++                  "inputs_windows"]),
++                ("macos_dmg", "macos", "dmg",
++                 ["linux_tar_policy", "release_admission", "macos"])):
+             job = self.jobs[name]
+-            self.assertEqual(needs(job), ["linux_tar_policy", "release_admission", build])
++            self.assertEqual(needs(job), dependencies)
+             self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", gate_value(self.jobs, name))
+             self.assertIn(f"PAYLOAD_ID: ${{{{ needs.{build}.outputs.package_payload_id }}}}", job)
+-            self.assertIn(f"NATIVE_PIN_NAME: INTCAD_{kind.upper()}_ENVIRONMENT_PIN", job)
++            if kind == "msi":
++                self.assertNotIn("NATIVE_PIN_NAME", job)
++                self.assertNotIn("NATIVE_APPROVAL_PIN", job)
++            else:
++                self.assertIn(f"NATIVE_PIN_NAME: INTCAD_{kind.upper()}_ENVIRONMENT_PIN", job)
+             self.assertIn(f"native_package_workflow.py {kind} readback", job)
+             self.assertNotIn("github.token", step_block(job, "stage"))
+             self.assertNotIn("cargo", job)
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index 44618323..6198f5e9 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -3134,7 +3134,7 @@ jobs:
+ 
+   windows_msi:
+     name: Produce and verify private MSI
+-    needs: [linux_tar_policy, release_admission, windows]
++    needs: [linux_tar_policy, release_admission, windows, inputs_windows]
+     if: >-
+       needs.linux_tar_policy.result == 'success' &&
+       needs.linux_tar_policy.outputs.enabled == 'true' &&
+@@ -3146,11 +3146,11 @@ jobs:
+       needs.release_admission.outputs.source_date_epoch != '' &&
+       needs.windows.result == 'success' &&
+       needs.windows.outputs.package_payload_id != '' &&
+-      needs.windows.outputs.package_binary_pins != ''
++      needs.windows.outputs.package_binary_pins != '' &&
++      needs.inputs_windows.result == 'success' &&
++      needs.inputs_windows.outputs.pins != ''
+     runs-on: windows-2025
+     timeout-minutes: 35
+-    environment:
+-      name: intcad-linux-tarball-approval
+     permissions:
+       contents: read
+       actions: read
+@@ -3164,7 +3164,6 @@ jobs:
+       PAYLOAD_BINARY_PINS: ${{ needs.windows.outputs.package_binary_pins }}
+       # The staged desktop program must carry this release's build-info record.
+       RELEASE_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
+-      NATIVE_PIN_NAME: INTCAD_MSI_ENVIRONMENT_PIN
+     outputs:
+       verified: ${{ steps.readback.outputs.verified }}
+       artifact_id: ${{ steps.upload.outputs.artifact-id }}
+@@ -3178,7 +3177,7 @@ jobs:
+         id: prepare
+         shell: bash
+         env:
+-          NATIVE_APPROVAL_PIN: ${{ secrets[env.NATIVE_PIN_NAME] }}
++          NATIVE_INPUT_PINS: ${{ needs.inputs_windows.outputs.pins }}
+           NATIVE_ARTIFACT_TOKEN: ${{ github.token }}
+         run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python -B control/.github/release-drafts/native_package_workflow.py msi prepare
+       - name: Package approved bytes and verify the private installer

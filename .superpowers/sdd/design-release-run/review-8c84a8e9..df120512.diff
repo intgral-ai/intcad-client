@@ -1,0 +1,109 @@
+diff --git a/.github/release-drafts/package_inputs.py b/.github/release-drafts/package_inputs.py
+index 52b340e6..6a272258 100644
+--- a/.github/release-drafts/package_inputs.py
++++ b/.github/release-drafts/package_inputs.py
+@@ -991,7 +991,8 @@ def _remaining_lifetime(record, name, now, min_lifetime):
+ 
+ def _download_checked(reader, record, name, limit, destination, context, *,
+                       now, min_lifetime):
+-    """Re-read the by-ID record, then download and measure the exact archive."""
++    """Validate the listing record, re-read the by-ID record, then download."""
++    _remaining_lifetime(record, name, now, min_lifetime)
+     actual, _ = intake._download_artifact(
+         reader, record["id"], name, record["digest"], limit, destination,
+         same_run=context, expected_size=record["size_in_bytes"],
+diff --git a/.github/release-drafts/test_linux_tarball_workflow.py b/.github/release-drafts/test_linux_tarball_workflow.py
+index 96b6e42b..d11dcd6e 100644
+--- a/.github/release-drafts/test_linux_tarball_workflow.py
++++ b/.github/release-drafts/test_linux_tarball_workflow.py
+@@ -29,6 +29,7 @@ import linux_tarball_workflow as consumer
+ import make_linux_tarball as producer
+ import real_tools
+ import test_make_linux_tarball as tarball_fixture
++import verify_release_bytes
+ 
+ 
+ WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "desktop-build.yml"
+@@ -1105,6 +1106,13 @@ class MeasureZipEntriesTests(unittest.TestCase):
+         raw = bytes(data)
+         with ZipFile(io.BytesIO(raw)) as archive:
+             self.assertEqual(archive.read("member"), b"zip64 payload")
++        with ZipFile(io.BytesIO(raw)) as archive:
++            row = archive.getinfo("member")
++            with io.BytesIO(raw) as stream:
++                with self.assertRaisesRegex(
++                        verify_release_bytes.Blocked,
++                        "unsupported ZIP64 transport member"):
++                    verify_release_bytes.read_local_header(stream, row)
+         with self.assertRaisesRegex(consumer.Refused, "ZIP64 zip is invalid"):
+             self.measure(raw, label="ZIP64 zip")
+ 
+diff --git a/.github/release-drafts/test_package_inputs.py b/.github/release-drafts/test_package_inputs.py
+index 3dae5658..0e6a72e6 100644
+--- a/.github/release-drafts/test_package_inputs.py
++++ b/.github/release-drafts/test_package_inputs.py
+@@ -1710,6 +1710,25 @@ class LoadInputsTests(SameRunFixture):
+                 with self.refusal():
+                     self.load_inputs(lane, locators=locators)
+ 
++    def test_listing_artifact_expiry_is_checked_while_by_id_metadata_is_valid(self):
++        cases = {
++            "missing": lambda record: record.pop("expires_at"),
++            "malformed": lambda record: record.__setitem__(
++                "expires_at", "2026-12-20"),
++            "expired": lambda record: record.__setitem__(
++                "expires_at", "2026-12-14T11:00:00Z"),
++            "too soon": lambda record: record.__setitem__(
++                "expires_at", "2026-12-16T12:00:00Z"),
++        }
++        for label, mutate in cases.items():
++            with self.subTest(label=label):
++                self.setUp()
++                self.metadata_overrides[LINUX_NAME] = dict(
++                    self.records[LINUX_NAME])
++                mutate(self.records[LINUX_NAME])
++                with self.refusal():
++                    self.load_inputs("linux")
++
+     def test_by_id_metadata_and_downloaded_bytes_are_checked(self):
+         self.metadata_overrides[LINUX_NAME] = deepcopy(
+             self.records[LINUX_NAME]) | {"id": LINUX_ARTIFACT + 1}
+diff --git a/.github/release-drafts/test_package_inputs_workflow.py b/.github/release-drafts/test_package_inputs_workflow.py
+index 6f4c4be3..fd904532 100644
+--- a/.github/release-drafts/test_package_inputs_workflow.py
++++ b/.github/release-drafts/test_package_inputs_workflow.py
+@@ -1057,6 +1057,34 @@ class SharedPinsParserTests(PackageInputsWorkflowFixture):
+                 module.parse_input_pins(
+                     pins_text, "linux", context, self.tools_lock)
+ 
++    def test_verify_input_upload_checks_listing_expiry_before_download(self):
++        pins_text, pins, context, wrapped, artifact_id = self._msi_upload()
++        artifact_name = module.ARTIFACT_NAMES["msi"]
++        cases = {
++            "missing": lambda record: record.pop("expires_at"),
++            "malformed": lambda record: record.__setitem__(
++                "expires_at", "2026-12-20"),
++            "expired": lambda record: record.__setitem__(
++                "expires_at", "2026-12-14T11:00:00Z"),
++            "too soon": lambda record: record.__setitem__(
++                "expires_at", "2026-12-16T12:00:00Z"),
++        }
++        for label, mutate in cases.items():
++            with self.subTest(label=label):
++                original = dict(self.records[artifact_name])
++                self.metadata_overrides[artifact_name] = dict(original)
++                try:
++                    mutate(self.records[artifact_name])
++                    with self.refusal():
++                        module.verify_input_upload(
++                            FakeReader(self.routes()), context, pins,
++                            self.directory / f"listing-{label}.zip",
++                            now=NOW,
++                            min_lifetime=package_inputs.MIN_LIFETIME)
++                finally:
++                    self.records[artifact_name] = original
++                    self.metadata_overrides.pop(artifact_name, None)
++
+     def test_verify_input_upload_measures_by_id_and_matches_members(self):
+         pins_text, pins, context, wrapped, artifact_id = self._msi_upload()
+         destination = self.directory / "shared-msi-outer.zip"
