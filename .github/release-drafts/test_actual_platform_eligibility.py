@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 FIXTURES = HERE / "fixtures"
 RECORD = FIXTURES / "platform-release-eligibility-50209702960.json"
 ARCHIVE = FIXTURES / "platform-release-eligibility-50209702960.zip"
-CLIENT_LOCK = FIXTURES / "client-5c0b918-desktop-Cargo.lock"
+CLIENT_LOCK = FIXTURES / "client-ff380df-desktop-Cargo.lock"
 
 CONTROL = "caf589440c2c6bdaab3a5d473dd3fb181123252d"
 RUN = 50209702960
@@ -36,8 +36,8 @@ SOURCE = "e8c576e144d40e69d2875eac7c4b4da5d28adede"
 TREE = "2efa85c766d2f8210b43e6c76f1912c423da881c"
 PLATFORM_LOCK = "194a99fa3929a15b8bad1bd14f38192df0d9954fdaeba5d174c720e88263e0e1"
 
-CLIENT_SHA = "5c0b918c38f4e80178428c346d3126b9ce8318a3"
-CLIENT_TREE = "7dfe2d0609261e96f7fc02038f04d6a96ae7dc37"
+CLIENT_SHA = "ff380df29064d454d11f83c052d12ffd19aba783"
+CLIENT_TREE = "a6f16730571ac3179c71ed8ef1a50aa1aa249294"
 CLIENT_REF = "refs/heads/release-candidate/0.1.4"
 CLIENT_LOCK_SHA = "sha256:070424355744486e9e0b0de34f245f0f97a1e024534ba64d404c6abddbf6e18e"
 ENGINE_URL = "git+https://github.com/intgral-ai/intcad-platform"
