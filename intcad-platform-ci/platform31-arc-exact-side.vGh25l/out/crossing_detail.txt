@@ -1,0 +1,34 @@
+### post-face-classify-live exact-real 1e-11 P= 0.29822547782447435634067549 0.99999999999999990000000000
+  E13 span[0,0.03026180499] root s in [3.169554937e-16,3.169563407e-16] u=0.29822547782447435118 u>pu=False dV sign=-1
+   E13 oriented contribution 0
+   E17 oriented contribution 0
+   E10 oriented contribution 0
+  E14 span[0,1] root s in [1.000000000,1.000000000] u=0.70177452217552560576 u>pu=True dV sign=1
+   E14 oriented contribution 1
+   E0 oriented contribution 0
+  total winding 1
+### post-face-classify-live rounded 1e-11 (u=alo,v=1ulp) P= 0.29822547782447433872832221 0.99999999999999988897769754
+  E13 span[0,0.03026180499] root s in [3.518913676e-16,3.518922146e-16] u=0.29822547782447435255 u>pu=True dV sign=-1
+   E13 oriented contribution -1
+   E17 oriented contribution 0
+   E10 oriented contribution 0
+  E14 span[0,1] root s in [1.000000000,1.000000000] u=0.70177452217552560576 u>pu=True dV sign=1
+   E14 oriented contribution 1
+   E0 oriented contribution 0
+  total winding 0
+### pre-trim exact-real 1e-11 P= 0.29822547782447435634067549 0.99999999999999990000000000
+  E13 span[0,0.03026180499] root s in [3.169554937e-16,3.169563407e-16] u=0.29822547782447435118 u>pu=False dV sign=-1
+   E13 oriented contribution 0
+   E17 oriented contribution 0
+  E21 span[0.1287497363,0.1312341642] root s in [1.000000000,1.000000000] u=0.30095136640800231773 u>pu=True dV sign=1
+   E21 oriented contribution 1
+   E20 oriented contribution 0
+  total winding 1
+### pre-trim rounded 1e-11 (u=alo,v=1ulp) P= 0.29822547782447433872832221 0.99999999999999988897769754
+  E13 span[0,0.03026180499] root s in [3.518913676e-16,3.518922146e-16] u=0.29822547782447435255 u>pu=True dV sign=-1
+   E13 oriented contribution -1
+   E17 oriented contribution 0
+  E21 span[0.1287497363,0.1312341642] root s in [1.000000000,1.000000000] u=0.30095136640800232007 u>pu=True dV sign=1
+   E21 oriented contribution 1
+   E20 oriented contribution 0
+  total winding 0

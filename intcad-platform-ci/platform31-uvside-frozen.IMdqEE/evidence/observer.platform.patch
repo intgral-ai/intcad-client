@@ -1,0 +1,75 @@
+diff --git a/crates/smlib/src/core/blend.rs b/crates/smlib/src/core/blend.rs
+index c5339d0ff0d9161a17cdb21afc30a9adc70ea526..8f0db4605be27308be9c9fe53496650281e8e77e 100644
+--- a/crates/smlib/src/core/blend.rs
++++ b/crates/smlib/src/core/blend.rs
+@@ -448,6 +448,33 @@ fn blend_edges_stopping(
+     overflow_first: Option<OverflowFirst<'_>>,
+ ) -> solidcore::Result<std::result::Result<(), std::result::Result<usize, Error>>> {
+     let before = face_set(b)?;
++    let p31_scope = if std::thread::current().name()
++        == Some("blend::corner_tests::corner_blends_hold_at_any_scale")
++        && matches!(section, Section::Round(_)) && law.is_none() && setbacks.is_empty()
++        && before.len() == 7 && b.edge_list().len() == 15
++        && let ([edge], [radius]) = (edges, sizes)
++        && (*radius == 2.0 || *radius == 0.02)
++        && super::history::p31_origin(b, EntityRef::Edge(*edge), (0, 11))
++        && let Ok(samples) = super::history::samples(k, b, *edge)
++        && samples.len() == 5
++        && {
++            let on = |idx: usize, x| samples[idx].distance(Point3::new(x, 0.0, 5.0 * radius))
++                < 1e-8 * radius;
++            (on(0, 26.39291757350991 * radius) && on(1, 0.0)
++                || on(1, 26.39291757350991 * radius) && on(0, 0.0))
++                && on(3, 13.196458786754955 * radius)
++        }
++        && let Some(face) = before.iter().copied()
++            .find(|f| super::history::p31_origin(b, EntityRef::Face(*f), (0, 6)))
++        && let Some(arc) = b.edge_list().iter().copied()
++            .find(|e| super::history::p31_origin(b, EntityRef::Edge(*e), (0, 0)))
++    {
++        let arc_side = before.iter().copied()
++            .find(|f| super::history::p31_origin(b, EntityRef::Face(*f), (0, 0)));
++        Some(solidcore::p31_observer::Scope::new(
++            *radius, face, arc, arc_side, super::history::p31_live_origins,
++        ))
++    } else { None };
+     // The edge a sized refusal names ([`blend_failure`]), read after the session lets `b` go.
+     let mut fit_edge = None;
+     let done = {
+@@ -496,7 +523,12 @@ fn blend_edges_stopping(
+         s.set_mark_corner_patches(patches.is_some());
+         match step {
+             // The marks go with the session: read them before it drops.
+-            Ok(Ok(set_back)) => match s.do_filleting(k, None) {
++            Ok(Ok(set_back)) => match {
++                k.p31_observer.set(p31_scope);
++                let result = s.do_filleting(k, None);
++                k.p31_observer.set(None);
++                result
++            } {
+                 Ok(()) => s.corner_patch_faces().map(|marked| Ok((set_back, marked))),
+                 Err(e) => {
+                     if matches!(section, Section::Chamfer(_, true)) {
+diff --git a/crates/smlib/src/core/history.rs b/crates/smlib/src/core/history.rs
+index ba61e2feee10f379cfd8c8cb00ac47b13a0c5460..b666ccce2e6e60250aa3fa3c1465d3b45a535acf 100644
+--- a/crates/smlib/src/core/history.rs
++++ b/crates/smlib/src/core/history.rs
+@@ -143,7 +143,17 @@ fn set_on(b: &mut Brep, e: EntityRef, o: Origin, edges: BTreeSet<i64>, at: Vec<P
+ 
+ /// `samples`: points along `e`, its two ends, then three between, evenly in its parameter. Empty
+ /// where it can't be evaluated.
+-fn samples(k: &Kernel, b: &Brep, e: EdgeId) -> std::result::Result<Vec<Point3>, SolidError> {
++pub(super) fn p31_origin(b: &Brep, e: EntityRef, origin: Origin) -> bool {
++    tag_on(b, e).is_some_and(|tag| tag.origins.contains(&origin))
++}
++
++pub(super) fn p31_live_origins(a: &solidcore::geom::attribute::Attribute) -> Vec<Origin> {
++    if a.attribute_id() != TAG_ID { return Vec::new(); }
++    a.application_value::<Tag>()
++        .map(|tag| tag.origins.iter().copied().collect()).unwrap_or_default()
++}
++
++pub(super) fn samples(k: &Kernel, b: &Brep, e: EdgeId) -> std::result::Result<Vec<Point3>, SolidError> {
+     let edge = b.edge(e)?;
+     let Some(curve) = edge.curve.as_ref() else { return Ok(Vec::new()) };
+     let (lo, hi) = (edge.interval.min(), edge.interval.max());

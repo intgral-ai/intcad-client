@@ -1,0 +1,17 @@
+/home/hyjing/.cache/intcad-platform-ci/platform31-uvwitness.CI7T6A/native
+origin	https://github.com/intgral-ai/solidcore (fetch)
+origin	https://github.com/intgral-ai/solidcore (push)
+b8847093a112c576a5da026969be3a409e37cc39 6122ae3dec673d392b16722a1653ce0acf8f9628 Intcad: overlapping sphere/cylinder union passes the normal result checks
+## HEAD (no branch)
+M  crates/solidcore/src/blend/fillet_executive/session/insertion/live.rs
+M  crates/solidcore/src/blend/fillet_geom/p6.rs
+M  crates/solidcore/src/boolean/merge/p4/kernel_adapter.rs
+M  crates/solidcore/src/curve/curve/p8.rs
+M  crates/solidcore/src/intersect/curve_class/p9.rs
+M  crates/solidcore/src/intersect/point_class.rs
+M  crates/solidcore/src/kernel.rs
+M  crates/solidcore/src/lib.rs
+A  crates/solidcore/src/p31_observer.rs
+M  crates/solidcore/src/query/face/p2.rs
+M  crates/solidcore/src/query/loop.rs
+M  crates/solidcore/src/topology/topology_traverser.rs

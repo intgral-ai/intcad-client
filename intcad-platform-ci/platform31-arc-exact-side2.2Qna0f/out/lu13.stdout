@@ -1,0 +1,45 @@
+== LU13 = reverse traversal of the same stored nets ==
+phase post-face-classify-live
+  E0: FU12 EU2 orient=Opposite hash=15297158640231594473 | FU13 EU3 orient=Same hash=15297158640231594473 | same net=True opposite=True
+  E14: FU12 EU59 orient=Same hash=14626138740870261004 | FU13 EU58 orient=Opposite hash=14626138740870261004 | same net=True opposite=True
+  E10: FU12 EU43 orient=Same hash=3167147412750159684 | FU13 EU42 orient=Opposite hash=3167147412750159684 | same net=True opposite=True
+  E17: FU12 EU71 orient=Same hash=2343451480365266177 | FU13 EU70 orient=Opposite hash=2343451480365266177 | same net=True opposite=True
+  E13: FU12 EU55 orient=Same hash=10362203033749117603 | FU13 EU54 orient=Opposite hash=10362203033749117603 | same net=True opposite=True
+  area12=0.3425124765331567018655 area13=-0.3425124765331567018655 area13==-area12 ? True
+phase pre-trim
+  E20: FU12 EU82 orient=Opposite hash=44025150086063539 | FU13 EU83 orient=Same hash=44025150086063539 | same net=True opposite=True
+  E21: FU12 EU84 orient=Same hash=12180513662009707845 | FU13 EU85 orient=Opposite hash=12180513662009707845 | same net=True opposite=True
+  E17: FU12 EU71 orient=Same hash=18079316928145809857 | FU13 EU70 orient=Opposite hash=18079316928145809857 | same net=True opposite=True
+  E13: FU12 EU55 orient=Same hash=10362203033749117603 | FU13 EU54 orient=Opposite hash=10362203033749117603 | same net=True opposite=True
+  area12=0.02430412599498230912680 area13=-0.02430412599498230912680 area13==-area12 ? True
+
+== winding and side reversal at tested points ==
+post-face-classify-live lambda=1e-11: w12=1 w13=-1 w13==-w12 ? True
+   E13: cross12=+ cross13=- (flip=True)
+post-face-classify-live lambda=1e-8: w12=1 w13=-1 w13==-w12 ? True
+   E13: cross12=+ cross13=- (flip=True)
+post-face-classify-live lambda=1e-6: w12=1 w13=-1 w13==-w12 ? True
+   E13: cross12=+ cross13=- (flip=True)
+post-face-classify-live lambda=1: w12=1 w13=-1 w13==-w12 ? True
+   E13: cross12=+ cross13=- (flip=True)
+pre-trim lambda=1e-11: w12=1 w13=-1 w13==-w12 ? True
+   E13: cross12=+ cross13=- (flip=True)
+pre-trim lambda=1e-8: w12=1 w13=-1 w13==-w12 ? True
+   E13: cross12=+ cross13=- (flip=True)
+pre-trim lambda=1e-6: w12=1 w13=-1 w13==-w12 ? True
+   E13: cross12=+ cross13=- (flip=True)
+pre-trim lambda=1: w12=1 w13=-1 w13==-w12 ? True
+   E13: cross12=+ cross13=- (flip=True)
+
+== what the stored native data does and does not say for FU13 ==
+- FU13 edgeuse rows at both phases carry the same edge hashes and opposite eu_orientation;
+  the nets are the same slot nets (own/mate hashes identical), so the exact-real geometry
+  and the geometric interior are identical; only traversal/direction flips.
+- Native offset controls exist for E13/EU54 and E21/EU85 at merge-before/after: sign=- ->
+  side=Ok(true), sign=+ -> side=Ok(false), same raw boolean convention as EU55/EU84.
+- At the witness phases the archived side-eu rows all carry interior=None and the side rows
+  are Err(within-tol); there is no native FU13 composed interior fact at pre-trim/pre-merge.
+- A native FU13 witness-side fact, or the composed interior_of(true/false, Opposite, Same)
+  result per sample, would need separate data (a side/side-eu run at those phases).
+- If a phase had a different mate slot or a different pcurve range on the FU13 side, separate
+  nets/ranges would be needed; here the hashes and edge ranges match the FU12 data.

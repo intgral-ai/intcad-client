@@ -1,0 +1,8 @@
+The original successful `replay.log` in this archive was overwritten on
+2026-12-08 when its COMMANDS.sh was invoked incidentally to reuse the archived
+lower-level two-point driver. `replay.log` now holds that overwritten run (kept
+also as `archived-binding-tail.log` in
+`platform31-native-uv-excursion.0K3pqo`); it fails only at the final
+reduced-helper applicability assertion, which is outside the driver. Its
+sha256 therefore differs from the recorded manifest. `replay.exit`, `fmt.exit`
+and `fmt.log` were restored to their recorded contents (hashes now match).

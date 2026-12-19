@@ -1,0 +1,41 @@
+### post-face-classify-live exact-real 1e-11 P=(0.29822547782447435634067549,0.99999999999999990000000000)
+  E17: no crossings
+  E10: no crossings
+  E14: net-cross dir=1 bracket=span
+  E0: no crossings
+  C_bot: no crossings
+  C_top: no crossings
+  TOTAL certified +u winding = 1 ; on_curve=False
+### post-face-classify-live stored-rounded 1e-11 P=(0.29822547782447433872832221,0.99999999999999988897769754)
+  E13: net-cross dir=-1 bracket=span
+  E17: no crossings
+  E10: no crossings
+  E14: net-cross dir=1 bracket=span
+  E0: no crossings
+  C_bot: no crossings
+  C_top: no crossings
+  TOTAL certified +u winding = 0 ; on_curve=False
+### post-face-classify-live exact-real 1 P=(0.29822723905980228881278111,0.99998999999999999999918197)
+  E17: no crossings
+  E10: no crossings
+  E14: net-cross dir=1 bracket=span
+  E0: no crossings
+  C_bot: no crossings
+  C_top: no crossings
+  TOTAL certified +u winding = 1 ; on_curve=False
+### pre-trim exact-real 1e-11 P=(0.29822547782447435634067549,0.99999999999999990000000000)
+  E17: no crossings
+  E21: net-cross dir=1 bracket=span
+  E20: no crossings
+  TOTAL certified +u winding = 1 ; on_curve=False
+### pre-trim stored-rounded 1e-11 P=(0.29822547782447433872832221,0.99999999999999988897769754)
+  E13: net-cross dir=-1 bracket=span
+  E17: no crossings
+  E21: net-cross dir=1 bracket=span
+  E20: no crossings
+  TOTAL certified +u winding = 0 ; on_curve=False
+### pre-trim exact-real 1 P=(0.29822723905980228881278111,0.99998999999999999999918197)
+  E17: no crossings
+  E21: net-cross dir=1 bracket=span
+  E20: no crossings
+  TOTAL certified +u winding = 1 ; on_curve=False

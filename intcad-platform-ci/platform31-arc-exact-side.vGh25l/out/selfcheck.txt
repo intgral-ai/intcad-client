@@ -1,0 +1,3 @@
+checked 288 span-point pairs; mismatches 0
+post-face-classify-live exact-area 0.34251247653315670187 control-polygon shoelace 0.34246336046848564009
+pre-trim exact-area 0.024304125994982309127 control-polygon shoelace 0.024303878711207275030

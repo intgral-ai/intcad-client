@@ -1,0 +1,2 @@
+origin	/home/hyjing/.cache/intcad-platform-ci/c8e43bb-tangency-dedee58.vBJjzI/solidcore (fetch)
+origin	/home/hyjing/.cache/intcad-platform-ci/c8e43bb-tangency-dedee58.vBJjzI/solidcore (push)

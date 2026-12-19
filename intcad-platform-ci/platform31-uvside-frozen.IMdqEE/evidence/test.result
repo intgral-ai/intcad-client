@@ -1,0 +1,4 @@
+running 1 test
+at 0.01x: [[Vec3 { x: 47.31742426174917, y: -6.150757595082503, z: 10.0 }], [Vec3 { x: 30.0, y: 0.0, z: 10.0 }]]: the operation failed: SMLib fillet: operation: SMLib's result is not a closed solid (a picked edge continues tangentially into the edge at (0.575, 0.000, 0.093), which is not blended with it, and the blend cannot end there: with tangent propagation on, tangent_chain: true, its tangent chain is blended as one)
+test blend::corner_tests::corner_blends_hold_at_any_scale ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 828 filtered out; finished in 8.30s

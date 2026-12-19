@@ -1,0 +1,7 @@
+/home/hyjing/.cache/intcad-platform-ci/platform31-uvwitness.CI7T6A/platform
+origin	https://github.com/intgral-ai/intcad-platform.git (fetch)
+origin	https://github.com/intgral-ai/intcad-platform.git (push)
+764435cc61758ad89d38c46ae6faaf14e82cc5ed e6e6448c639ea297b71a8ecaa99d4823a1cf2a90 Revert "Preserve certified boss fillets as torus faces on export"
+## HEAD (no branch)
+M  crates/smlib/src/core/blend.rs
+M  crates/smlib/src/core/history.rs

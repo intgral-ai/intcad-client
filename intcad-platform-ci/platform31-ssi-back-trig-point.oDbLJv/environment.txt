@@ -1,0 +1,22 @@
+# Environment (Rust/Cargo 1.99.1, locked/offline, idle SSI target)
+Worktree: /tmp/opencode/platform31-native-red.tgdMzJ/solidcore
+HEAD: b8847093a112c576a5da026969be3a409e37cc39
+Full 8-file diff before and after: 555eeb08a8042b92d78b8cf64d2c7445153c056ab3fb212629471bc32ef7de6a
+p1.rs before and after: 7d9e5a6ebc9413559de422a27cae2d7ad9dcfa357fecc3efab21f599d059f673
+Cargo.lock: 1182973fcb3a5348814042dbe8de563d4fae2ee2cc27202278a843d10c5ad379
+Durable diff backup: /home/hyjing/.cache/intcad-platform-ci/platform31-ssi-worktree-backup.eJu78t/full-555eeb08.diff
+Durable diff backup sha256: 555eeb08a8042b92d78b8cf64d2c7445153c056ab3fb212629471bc32ef7de6a
+Prior rigor seal (read-only): /home/hyjing/.cache/intcad-platform-ci/platform31-ssi-back-trig-rigor.oUzxX6
+
+RUST=/nix/store/cvbcq06h2vh5x7dnqchs02sqfwgn5rgp-rust-default-1.99.1
+GCC=/nix/store/ifybrwbk9v444cbc1nw2w40l7dfkxpjd-gcc-wrapper-16.2.0
+CARGO_HOME=/tmp/opencode/platform31-native-red.tgdMzJ/cargo-home
+CARGO_TARGET_DIR=/tmp/opencode/platform31-native-red.tgdMzJ/target-rigor
+CARGO_NET_OFFLINE=true
+RUSTC_WRAPPER unset
+
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+cargo 1.99.1 (5f94df478 2026-08-27)
+rustfmt 1.10.0-stable (58cf8f9c35 2026-10-13)
+clippy 0.1.99 (58cf8f9c35 2026-10-13)
+os: NixOS 27.5.0 (axolotl) [64-bit]

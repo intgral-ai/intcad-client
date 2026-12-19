@@ -1,0 +1,146 @@
+== TRIMS ==
+post-face-classify-live EU2 E0 role=own owner=EU2 degree=3 ctrl=49 knotspans=16 domain=[0.2982254778244743387283222,0.7017745221755253837159216] orient=Opposite hash=15297158640231594473 weight_bits=['3ff0000000000000'] z_bits=['7fefffffffffffff']
+  endpoints bits min=['3fd316205085c40b', '3ff0000000000000'] max=['3fe674efd7bd1df7', '3ff0000000000000']
+post-face-classify-live EU43 E10 role=own owner=EU43 degree=3 ctrl=25 knotspans=8 domain=[0.4540255714912422857487684,0.7017745221755256057605266] orient=Same hash=3167147412750159684 weight_bits=['3ff0000000000000'] z_bits=['7fefffffffffffff']
+  endpoints bits min=['3fdd14ac3afe2dce', '0000000000000000'] max=['3fe674efd7bd1df9', '0000000000000000']
+post-face-classify-live EU55 E13 role=own owner=EU55 degree=3 ctrl=16 knotspans=5 domain=[0,0.09620188434401052979261237] orient=Same hash=10362203033749117603 weight_bits=['3ff0000000000000'] z_bits=['7fefffffffffffff']
+  endpoints bits min=['3fd316205085c40b', '3ff0000000000000'] max=['3fda3de13b4607be', '0000000000000000']
+post-face-classify-live EU59 E14 role=own owner=EU59 degree=1 ctrl=2 knotspans=1 domain=[0,1] orient=Same hash=14626138740870261004 weight_bits=['3ff0000000000000'] z_bits=['7fefffffffffffff']
+  endpoints bits min=['3fe674efd7bd1dfa', '0000000000000000'] max=['3fe674efd7bd1dfa', '3ff0000000000000']
+post-face-classify-live EU71 E17 role=own owner=EU71 degree=3 ctrl=7 knotspans=2 domain=[0.4093143792919676227093362,0.4540255714912422857487684] orient=Same hash=2343451480365266177 weight_bits=['3ff0000000000000'] z_bits=['7fefffffffffffff']
+  endpoints bits min=['3fda3de13b4607be', '0000000000000000'] max=['3fdd14ac3afe2dce', '0000000000000000']
+pre-trim EU55 E13 role=own owner=EU55 degree=3 ctrl=16 knotspans=5 domain=[0,0.09620188434401052979261237] orient=Same hash=10362203033749117603 weight_bits=['3ff0000000000000'] z_bits=['7fefffffffffffff']
+  endpoints bits min=['3fd316205085c40b', '3ff0000000000000'] max=['3fda3de13b4607be', '0000000000000000']
+pre-trim EU71 E17 role=own owner=EU71 degree=3 ctrl=7 knotspans=2 domain=[0.4093143792919676227093362,0.4540255714912422857487684] orient=Same hash=18079316928145809857 weight_bits=['3ff0000000000000'] z_bits=['7fefffffffffffff']
+  endpoints bits min=['3fda3de13b4607be', '0000000000000000'] max=['3fdd14ac3afe2c0e', '0000000000000000']
+pre-trim EU82 E20 role=mate owner=EU83 degree=3 ctrl=4 knotspans=1 domain=[0.2982254778244743387283222,0.3007471815663561032216933] orient=Opposite hash=44025150086063539 weight_bits=['3ff0000000000000'] z_bits=['7fefffffffffffff']
+  endpoints bits min=['3fd316205085c40b', '3ff0000000000000'] max=['3fd342c9851a2b23', '3ff0000000000000']
+pre-trim EU84 E21 role=own owner=EU84 degree=3 ctrl=25 knotspans=8 domain=[0,0.1312341641811164139053147] orient=Same hash=12180513662009707845 weight_bits=['ffefffffffffffff'] z_bits=['0000000000000000']
+  endpoints bits min=['3fdd14ac3afe2c0e', '0000000000000000'] max=['3fd342c9851a2b23', '3ff0000000000000']
+
+== LOOP JOINS (FU12/LU12) ==
+phase post-face-classify-live: E13(EU55) -> E17(EU71) -> E10(EU43) -> E14(EU59) -> E0(EU2)
+  E13(EU55) -> E17(EU71): end=(0.4100268439143482934739,0) start=(0.4100268439143482934739,0) du=0 dv=0
+  E17(EU71) -> E10(EU43): end=(0.4543867660620123372084,0) start=(0.4543867660620123372084,0) du=0 dv=0
+  E10(EU43) -> E14(EU59): end=(0.7017745221755254947382,0) start=(0.7017745221755256057605,0) du=1 ULP dv=0
+  E14(EU59) -> E0(EU2): end=(0.7017745221755256057605,1) start=(0.7017745221755252726936,1) du=3 ULP dv=0
+  E0(EU2) -> E13(EU55): end=(0.2982254778244743387283,1) start=(0.2982254778244743387283,1) du=0 dv=0
+phase pre-trim: E13(EU55) -> E17(EU71) -> E21(EU84) -> E20(EU82)
+  E13(EU55) -> E17(EU71): end=(0.4100268439143482934739,0) start=(0.4100268439143482934739,0) du=0 dv=0
+  E17(EU71) -> E21(EU84): end=(0.4543867660619874682126,0) start=(0.4543867660619874682126,0) du=0 dv=0
+  E21(EU84) -> E20(EU82): end=(0.3009513664080022965486,1) start=(0.3009513664080022965486,1) du=0 dv=0
+  E20(EU82) -> E13(EU55): end=(0.2982254778244743387283,1) start=(0.2982254778244743387283,1) du=0 dv=0
+
+== ORIENTATION ==
+phase post-face-classify-live: signed area (exact) = 0.3425124765331567018655041621 ; sign=1 => CCW (interior left)
+phase pre-trim: signed area (exact) = 0.02430412599498230912680291668 ; sign=1 => CCW (interior left)
+
+== EXACT-REAL CANDIDATE ==
+alo=0.2982254778244743387283222091 ahi=0.7017745221755256057605265596 s0=0.0000043643650074362921629 D=0.000010000000000000000818
+du=0.000001761235327950084458896434375 dv=-0.000010000000000000000818 |d|=0.00001015391303293560112397279
+X(0)=(0.2982254778244743387283222091,1)
+X(1)=(0.2982272390598022888127811056,0.9999899999999999999991819695)
+
+== NON-CROSSING: LINE vs TRIM (0<lambda<=1) ==
+post-face-classify-live E13 (EU55): line-intersection roots=1 (candidate param at root [('E13', '0')]) hull_dist2=0 horizontal_y1=False candidate_u_inside_horizontal_trim=False
+post-face-classify-live E17 (EU71): line-intersection roots=0 (candidate param at root []) hull_dist2=1.012479151745632626570402 horizontal_y1=False candidate_u_inside_horizontal_trim=False
+post-face-classify-live E10 (EU43): line-intersection roots=1 (candidate param at root [('E10', '100000.000000')]) hull_dist2=1.024365797973553969222579 horizontal_y1=False candidate_u_inside_horizontal_trim=False
+post-face-classify-live E14 (EU59): line-intersection roots=0 (candidate param at root []) hull_dist2=0.1628504097100817492814129 horizontal_y1=False candidate_u_inside_horizontal_trim=False
+post-face-classify-live E0 (EU2): line-intersection roots=1 (candidate param at root [('E0', '0')]) hull_dist2=0 horizontal_y1=True candidate_u_inside_horizontal_trim=True
+pre-trim E13 (EU55): line-intersection roots=1 (candidate param at root [('E13', '0')]) hull_dist2=0 horizontal_y1=False candidate_u_inside_horizontal_trim=False
+pre-trim E17 (EU71): line-intersection roots=0 (candidate param at root []) hull_dist2=1.012479151745632626570402 horizontal_y1=False candidate_u_inside_horizontal_trim=False
+pre-trim E21 (EU84): line-intersection roots=1 (candidate param at root [('E21', '57855.0604959')]) hull_dist2=0.000007420969809211206189825756 horizontal_y1=False candidate_u_inside_horizontal_trim=False
+pre-trim E20 (EU82): line-intersection roots=1 (candidate param at root [('E20', '0')]) hull_dist2=0 horizontal_y1=True candidate_u_inside_horizontal_trim=True
+
+== POINT FACTS ==
+post-face-classify-live lambda=0: EXACT X=(0.29822547782447433872832221,1) winding=0 OnBoundary(v0) | ROUNDED uv=(0.29822547782447433872832221,1) winding=0 OnBoundary(v0) | rounding delta=(0 ULP u, 0 ULP v)
+post-face-classify-live lambda=1e-11: EXACT X=(0.29822547782447435634067549,0.99999999999999990000000000) winding=1 Inside | ROUNDED uv=(0.29822547782447433872832221,0.99999999999999988897769754) winding=0 Outside(w=0, off-boundary) | rounding delta=(0.3173 ULP u, 0.09928 ULP v)
+post-face-classify-live lambda=1e-8: EXACT X=(0.29822547782449195108160171,0.99999999999990000000000000) winding=1 Inside | ROUNDED uv=(0.29822547782449193576326252,0.99999999999989996890548127) winding=1 Inside | rounding delta=(0.2760 ULP u, 0.2801 ULP v)
+post-face-classify-live lambda=1e-6: EXACT X=(0.29822547782623557405627229,0.99999999999000000000000000) winding=1 Inside | ROUNDED uv=(0.29822547782623559653458756,0.99999999998999999917259629) winding=1 Inside | rounding delta=(0.4049 ULP u, 0.007453 ULP v)
+post-face-classify-live lambda=band(bits): EXACT X=(0.29822547782465046226108265,0.99999999999900000000019626) winding=1 Inside | ROUNDED uv=(0.29822547782465047561117899,0.99999999999900002212172012) winding=1 Inside | rounding delta=(0.2405 ULP u, 0.1993 ULP v)
+post-face-classify-live lambda=0.25: EXACT X=(0.29822591813330632624943693,0.99999749999999999999979549) winding=1 Inside | ROUNDED uv=(0.29822591813330634469281222,0.99999749999999998362198994) winding=1 Inside | rounding delta=(0.3322 ULP u, 0.1475 ULP v)
+post-face-classify-live lambda=0.5: EXACT X=(0.29822635844213831377055166,0.99999499999999999999959098) winding=1 Inside | ROUNDED uv=(0.29822635844213829514615099,0.99999499999999996724397988) winding=1 Inside | rounding delta=(0.3355 ULP u, 0.2950 ULP v)
+post-face-classify-live lambda=0.75: EXACT X=(0.29822679875097030129166638,0.99999249999999999999938648) winding=1 Inside | ROUNDED uv=(0.29822679875097030111064100,0.99999249999999995086596982) winding=1 Inside | rounding delta=(0.003261 ULP u, 0.4426 ULP v)
+post-face-classify-live lambda=1: EXACT X=(0.29822723905980228881278111,0.99998999999999999999918197) winding=1 Inside | ROUNDED uv=(0.29822723905980230707513101,0.99999000000000004551026223) winding=1 Inside | rounding delta=(0.3290 ULP u, 0.4099 ULP v)
+pre-trim lambda=0: EXACT X=(0.29822547782447433872832221,1) winding=0 OnBoundary(v0) | ROUNDED uv=(0.29822547782447433872832221,1) winding=0 OnBoundary(v0) | rounding delta=(0 ULP u, 0 ULP v)
+pre-trim lambda=1e-11: EXACT X=(0.29822547782447435634067549,0.99999999999999990000000000) winding=1 Inside | ROUNDED uv=(0.29822547782447433872832221,0.99999999999999988897769754) winding=0 Outside(w=0, off-boundary) | rounding delta=(0.3173 ULP u, 0.09928 ULP v)
+pre-trim lambda=1e-8: EXACT X=(0.29822547782449195108160171,0.99999999999990000000000000) winding=1 Inside | ROUNDED uv=(0.29822547782449193576326252,0.99999999999989996890548127) winding=1 Inside | rounding delta=(0.2760 ULP u, 0.2801 ULP v)
+pre-trim lambda=1e-6: EXACT X=(0.29822547782623557405627229,0.99999999999000000000000000) winding=1 Inside | ROUNDED uv=(0.29822547782623559653458756,0.99999999998999999917259629) winding=1 Inside | rounding delta=(0.4049 ULP u, 0.007453 ULP v)
+pre-trim lambda=band(bits): EXACT X=(0.29822547782465046226108265,0.99999999999900000000019626) winding=1 Inside | ROUNDED uv=(0.29822547782465047561117899,0.99999999999900002212172012) winding=1 Inside | rounding delta=(0.2405 ULP u, 0.1993 ULP v)
+pre-trim lambda=0.25: EXACT X=(0.29822591813330632624943693,0.99999749999999999999979549) winding=1 Inside | ROUNDED uv=(0.29822591813330634469281222,0.99999749999999998362198994) winding=1 Inside | rounding delta=(0.3322 ULP u, 0.1475 ULP v)
+pre-trim lambda=0.5: EXACT X=(0.29822635844213831377055166,0.99999499999999999999959098) winding=1 Inside | ROUNDED uv=(0.29822635844213829514615099,0.99999499999999996724397988) winding=1 Inside | rounding delta=(0.3355 ULP u, 0.2950 ULP v)
+pre-trim lambda=0.75: EXACT X=(0.29822679875097030129166638,0.99999249999999999999938648) winding=1 Inside | ROUNDED uv=(0.29822679875097030111064100,0.99999249999999995086596982) winding=1 Inside | rounding delta=(0.003261 ULP u, 0.4426 ULP v)
+pre-trim lambda=1: EXACT X=(0.29822723905980228881278111,0.99998999999999999999918197) winding=1 Inside | ROUNDED uv=(0.29822723905980230707513101,0.99999000000000004551026223) winding=1 Inside | rounding delta=(0.3290 ULP u, 0.4099 ULP v)
+
+== STORED-POINT NEAREST TRIM (exact horizontal; sampled/certified lower for curved) ==
+  post-face-classify-live lambda=0: nearest=E13 distance in [0, 0] (hull lower d2=0)
+  post-face-classify-live lambda=1e-11: nearest=E13 distance in [1.233558986658186455441851e-17, 1.372049772909138757842621e-17] (hull lower d2=1.52166777356517183e-34)
+  post-face-classify-live lambda=1e-8: nearest=E13 distance in [4.649657362868609023281470e-15, 5.099971261259579072361383e-15] (hull lower d2=2.16193135920782677e-29)
+  post-face-classify-live lambda=1e-6: nearest=E13 distance in [4.669051284878448305716756e-13, 5.119236972587790951706848e-13] (hull lower d2=2.18000399008250890e-25)
+  post-face-classify-live lambda=band(bits): nearest=E13 distance in [4.670436565022008254462134e-14, 5.120613094849012648834858e-14] (hull lower d2=2.18129777078945755e-27)
+  post-face-classify-live lambda=0.25: nearest=E13 distance in [1.167207352496463283093259e-7, 1.279752221393660007288781e-7] (hull lower d2=1.36237300372180309e-14)
+  post-face-classify-live lambda=0.5: nearest=E13 distance in [2.334414704442380360683692e-7, 2.559501417145329424886565e-7] (hull lower d2=5.44949201231680605e-14)
+  post-face-classify-live lambda=0.75: nearest=E13 distance in [3.501622056938843643776951e-7, 3.839247588377050918874217e-7] (hull lower d2=1.22613570296406184e-13)
+  post-face-classify-live lambda=1: nearest=E13 distance in [4.668829409577400793147358e-7, 5.118990734695504577180913e-7] (hull lower d2=2.17979680557348609e-13)
+  pre-trim lambda=0: nearest=E13 distance in [0, 0] (hull lower d2=0)
+  pre-trim lambda=1e-11: nearest=E13 distance in [1.233558986658186455441851e-17, 1.372049772909138757842621e-17] (hull lower d2=1.52166777356517183e-34)
+  pre-trim lambda=1e-8: nearest=E13 distance in [4.649657362868609023281470e-15, 5.099971261259579072361383e-15] (hull lower d2=2.16193135920782677e-29)
+  pre-trim lambda=1e-6: nearest=E13 distance in [4.669051284878448305716756e-13, 5.119236972587790951706848e-13] (hull lower d2=2.18000399008250890e-25)
+  pre-trim lambda=band(bits): nearest=E13 distance in [4.670436565022008254462134e-14, 5.120613094849012648834858e-14] (hull lower d2=2.18129777078945755e-27)
+  pre-trim lambda=0.25: nearest=E13 distance in [1.167207352496463283093259e-7, 1.279752221393660007288781e-7] (hull lower d2=1.36237300372180309e-14)
+  pre-trim lambda=0.5: nearest=E13 distance in [2.334414704442380360683692e-7, 2.559501417145329424886565e-7] (hull lower d2=5.44949201231680605e-14)
+  pre-trim lambda=0.75: nearest=E13 distance in [3.501622056938843643776951e-7, 3.839247588377050918874217e-7] (hull lower d2=1.22613570296406184e-13)
+  pre-trim lambda=1: nearest=E13 distance in [4.668829409577400793147358e-7, 5.118990734695504577180913e-7] (hull lower d2=2.17979680557348609e-13)
+
+== ARCHIVED CONTROLS (native) vs exact winding ==
+post-face-classify-live inside-center: P=(0.5,0.5) exact winding=1 => Inside
+post-face-classify-live inside-loop-centroid: P=(0.51323762643037718068,0.40000000000000002220) exact winding=1 => Inside
+pre-trim inside-center: P=(0.5,0.5) exact winding=0 => Outside(w=0; control is not on the boundary)
+pre-trim inside-loop-centroid: P=(0.36589761355220312700,0.5) exact winding=1 => Inside
+
+== ORIENTED SIDE (exact-real candidate) ==
+post-face-classify-live lam=1/100000000000 E13: cross(T,P-C) sign=+ => LEFT of directed trim (interior for CCW) (curved s=3.18960844200e-16)
+post-face-classify-live lam=1/100000000000 E0: cross(T,P-C) sign=+ => LEFT of directed trim (interior for CCW) (horizontal)
+post-face-classify-live lam=1/100000000 E13: cross(T,P-C) sign=+ => LEFT of directed trim (interior for CCW) (curved s=3.18961220707e-13)
+post-face-classify-live lam=1/100000000 E0: cross(T,P-C) sign=+ => LEFT of directed trim (interior for CCW) (horizontal)
+post-face-classify-live lam=1/1000000 E13: cross(T,P-C) sign=+ => LEFT of directed trim (interior for CCW) (curved s=3.18961221033e-11)
+post-face-classify-live lam=1/1000000 E0: cross(T,P-C) sign=+ => LEFT of directed trim (interior for CCW) (horizontal)
+post-face-classify-live lam=1 E13: cross(T,P-C) sign=+ => LEFT of directed trim (interior for CCW) (curved s=0.0000318962130063)
+post-face-classify-live lam=1 E0: cross(T,P-C) sign=+ => LEFT of directed trim (interior for CCW) (horizontal)
+pre-trim lam=1/100000000000 E13: cross(T,P-C) sign=+ => LEFT of directed trim (interior for CCW) (curved s=3.18960844200e-16)
+pre-trim lam=1/100000000000 E20: cross(T,P-C) sign=+ => LEFT of directed trim (interior for CCW) (horizontal)
+pre-trim lam=1/100000000 E13: cross(T,P-C) sign=+ => LEFT of directed trim (interior for CCW) (curved s=3.18961220707e-13)
+pre-trim lam=1/100000000 E20: cross(T,P-C) sign=+ => LEFT of directed trim (interior for CCW) (horizontal)
+pre-trim lam=1/1000000 E13: cross(T,P-C) sign=+ => LEFT of directed trim (interior for CCW) (curved s=3.18961221033e-11)
+pre-trim lam=1/1000000 E20: cross(T,P-C) sign=+ => LEFT of directed trim (interior for CCW) (horizontal)
+pre-trim lam=1 E13: cross(T,P-C) sign=+ => LEFT of directed trim (interior for CCW) (curved s=0.0000318962130063)
+pre-trim lam=1 E20: cross(T,P-C) sign=+ => LEFT of directed trim (interior for CCW) (horizontal)
+
+== CANDIDATE SEGMENT -> TRIM LOWER BOUNDS ==
+post-face-classify-live lam0=1/100000000000 E13: hull_lower_d=4.668829409338031048049880e-18 (d2=2.179796805349970787770e-35)
+post-face-classify-live lam0=1/100000000000 E17: hull_lower_d=1.006220230240692699307223 (d2=1.012479151745632626570)
+post-face-classify-live lam0=1/100000000000 E10: hull_lower_d=1.012109578046544310649935 (d2=1.024365797973553969223)
+post-face-classify-live lam0=1/100000000000 E14: hull_lower_d=0.4035472831157233169477455 (d2=0.1628504097100817492814)
+post-face-classify-live lam0=1/100000000000 E0: hull_lower_d=1.000000000000000081803054e-16 (d2=1.000000000000000163606e-32) exact_horizontal_min_d=1.000000000000000081803e-16
+post-face-classify-live lam0=1/100000000 E13: hull_lower_d=4.668829409338031048049880e-15 (d2=2.179796805349970787770e-29)
+post-face-classify-live lam0=1/100000000 E17: hull_lower_d=1.006220230240692699307223 (d2=1.012479151745632626570)
+post-face-classify-live lam0=1/100000000 E10: hull_lower_d=1.012109578046544310649935 (d2=1.024365797973553969223)
+post-face-classify-live lam0=1/100000000 E14: hull_lower_d=0.4035472831157233169477455 (d2=0.1628504097100817492814)
+post-face-classify-live lam0=1/100000000 E0: hull_lower_d=1.000000000000000081803054e-13 (d2=1.000000000000000163606e-26) exact_horizontal_min_d=1.000000000000000081803e-13
+post-face-classify-live lam0=1/1000000 E13: hull_lower_d=4.668829409338031048049880e-13 (d2=2.179796805349970787770e-25)
+post-face-classify-live lam0=1/1000000 E17: hull_lower_d=1.006220230240692699307223 (d2=1.012479151745632626570)
+post-face-classify-live lam0=1/1000000 E10: hull_lower_d=1.012109578046544310649935 (d2=1.024365797973553969223)
+post-face-classify-live lam0=1/1000000 E14: hull_lower_d=0.4035472831157233169477455 (d2=0.1628504097100817492814)
+post-face-classify-live lam0=1/1000000 E0: hull_lower_d=1.000000000000000081803054e-11 (d2=1.000000000000000163606e-22) exact_horizontal_min_d=1.000000000000000081803e-11
+pre-trim lam0=1/100000000000 E13: hull_lower_d=4.668829409338031048049880e-18 (d2=2.179796805349970787770e-35)
+pre-trim lam0=1/100000000000 E17: hull_lower_d=1.006220230240692699307223 (d2=1.012479151745632626570)
+pre-trim lam0=1/100000000000 E21: hull_lower_d=0.002724145702639858099891079 (d2=0.000007420969809211206189826)
+pre-trim lam0=1/100000000000 E20: hull_lower_d=1.000000000000000081803054e-16 (d2=1.000000000000000163606e-32) exact_horizontal_min_d=1.000000000000000081803e-16
+pre-trim lam0=1/100000000 E13: hull_lower_d=4.668829409338031048049880e-15 (d2=2.179796805349970787770e-29)
+pre-trim lam0=1/100000000 E17: hull_lower_d=1.006220230240692699307223 (d2=1.012479151745632626570)
+pre-trim lam0=1/100000000 E21: hull_lower_d=0.002724145702639858099891079 (d2=0.000007420969809211206189826)
+pre-trim lam0=1/100000000 E20: hull_lower_d=1.000000000000000081803054e-13 (d2=1.000000000000000163606e-26) exact_horizontal_min_d=1.000000000000000081803e-13
+pre-trim lam0=1/1000000 E13: hull_lower_d=4.668829409338031048049880e-13 (d2=2.179796805349970787770e-25)
+pre-trim lam0=1/1000000 E17: hull_lower_d=1.006220230240692699307223 (d2=1.012479151745632626570)
+pre-trim lam0=1/1000000 E21: hull_lower_d=0.002724145702639858099891079 (d2=0.000007420969809211206189826)
+pre-trim lam0=1/1000000 E20: hull_lower_d=1.000000000000000081803054e-11 (d2=1.000000000000000163606e-22) exact_horizontal_min_d=1.000000000000000081803e-11

@@ -1,0 +1,35 @@
+== post-face-classify-live: connectors ==
+C_bot: (0.7017745221755254947382,0) -> (0.7017745221755256057605,0) length=1.110223024625156540423632e-16 area=0
+  distance from closed candidate segment [X(0),X(1)] to connector: 1.078346145636957177729126
+C_top: (0.7017745221755256057605,1) -> (0.7017745221755252726936,1) length=3.330669073875469621270895e-16 area=1.665334536937734810635e-16
+  distance from closed candidate segment [X(0),X(1)] to connector: 0.4035472832396242021130174
+raw area=0.3425124765331567018655041621 with connectors=0.3425124765331568683989578558 delta=1.665334536937734810635e-16
+delta == 3*2^-54 ? True (3*2^-54=1.665334536937734810635e-16)
+bottom connector is at v=0 and its area is exactly 0
+
+== ray heights of tested points (connectors are at v=0 and v=1) ==
+post-face-classify-live lambda0-endpoint: v_stored=1 (v==1 ? True)
+post-face-classify-live lambda1e-11-rounded: v_stored=0.99999999999999988897769754 (v==1 ? False)
+post-face-classify-live lambda1e-8-near-band: v_stored=0.99999999999989996890548127 (v==1 ? False)
+post-face-classify-live lambda1e-6: v_stored=0.99999999998999999917259629 (v==1 ? False)
+post-face-classify-live lambda-band-v1e-12: v_stored=0.99999999999900002212172012 (v==1 ? False)
+post-face-classify-live lambda0.25: v_stored=0.99999749999999998362198994 (v==1 ? False)
+post-face-classify-live lambda0.5: v_stored=0.99999499999999996724397988 (v==1 ? False)
+post-face-classify-live lambda0.75: v_stored=0.99999249999999995086596982 (v==1 ? False)
+post-face-classify-live lambda1: v_stored=0.99999000000000004551026223 (v==1 ? False)
+post-face-classify-live inside-center: v=0.5
+post-face-classify-live inside-loop-centroid: v=0.40000000000000002220
+pre-trim lambda0-endpoint: v_stored=1 (v==1 ? True)
+pre-trim lambda1e-11-rounded: v_stored=0.99999999999999988897769754 (v==1 ? False)
+pre-trim lambda1e-8-near-band: v_stored=0.99999999999989996890548127 (v==1 ? False)
+pre-trim lambda1e-6: v_stored=0.99999999998999999917259629 (v==1 ? False)
+pre-trim lambda-band-v1e-12: v_stored=0.99999999999900002212172012 (v==1 ? False)
+pre-trim lambda0.25: v_stored=0.99999749999999998362198994 (v==1 ? False)
+pre-trim lambda0.5: v_stored=0.99999499999999996724397988 (v==1 ? False)
+pre-trim lambda0.75: v_stored=0.99999249999999995086596982 (v==1 ? False)
+pre-trim lambda1: v_stored=0.99999000000000004551026223 (v==1 ? False)
+pre-trim inside-center: v=0.5
+pre-trim inside-loop-centroid: v=0.5
+All tested v are strictly between 0 and 1 except lambda=0 (v=1, boundary, excluded from winding);
+therefore no tested horizontal ray lies on either connector line, and the connectors cannot
+change any crossing count.  The candidate itself is also separated from both connectors.

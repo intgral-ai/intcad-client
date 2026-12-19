@@ -1,0 +1,1204 @@
+diff --git a/crates/solidcore/src/blend/fillet_executive/session/insertion/live.rs b/crates/solidcore/src/blend/fillet_executive/session/insertion/live.rs
+index c04312d57f7c687ede76242307208b7802346def..90fa2f91b0ea10b6958666efc74efa70f930117b 100644
+--- a/crates/solidcore/src/blend/fillet_executive/session/insertion/live.rs
++++ b/crates/solidcore/src/blend/fillet_executive/session/insertion/live.rs
+@@ -234,7 +234,14 @@ impl LiveGeometryInsertion<'_> {
+         managed: EdgeId,
+         deleted: &mut Vec<EdgeId>,
+     ) -> Result<()> {
+-        self.with_geometry(pseudo, target, |k, ti, geometry| {
++        if let Some(scope) = self.k.p31_observer.get() {
++            scope.uv_capture(self.k, "merge-before-linked", target, scope.support);
++        }
++        let previous = self.k.p31_observer.get();
++        if let FilletObject::Curve(FilletBody::Pseudo, rib) = curve {
++            crate::p31_observer::enter_link(self.k, target, face, pseudo.brep(), rib, self.attributes);
++        }
++        let result = self.with_geometry(pseudo, target, |k, ti, geometry| {
+             let input = CurveOnSurfaces {
+                 surface: geometry
+                     .face_surface(FilletObject::Topology(
+@@ -270,7 +277,16 @@ impl LiveGeometryInsertion<'_> {
+                 }
+             }
+             attempt.status
+-        })
++        });
++        // Keep the first-link observation latch, but not its live body identity.
++        if let Some(mut scope) = previous {
++            scope.seen = self.k.p31_observer.get().is_some_and(|s| s.seen);
++            self.k.p31_observer.set(Some(scope));
++        }
++        if let Some(scope) = self.k.p31_observer.get() {
++            scope.uv_capture(self.k, "merge-after-linked", target, scope.support);
++        }
++        result
+     }
+     pub(super) fn merge_corner_curve(
+         &mut self,
+@@ -668,6 +684,9 @@ impl FilletSession<'_> {
+                 )
+             })?
+         })();
++        if let Some(scope) = k.p31_observer.get() {
++            scope.uv_capture(k, "post-insert-rib", self.objects.target, scope.support);
++        }
+         self.objects.target.set_editing_enabled(editing);
+         result
+     }
+diff --git a/crates/solidcore/src/blend/fillet_geom/p6.rs b/crates/solidcore/src/blend/fillet_geom/p6.rs
+index 8b1c928a40b5b78f03348c853049ac7910f9c6d2..5a6b3d463fdc1e9711fa3968b25c10773ad73173 100644
+--- a/crates/solidcore/src/blend/fillet_geom/p6.rs
++++ b/crates/solidcore/src/blend/fillet_geom/p6.rs
+@@ -2196,6 +2196,9 @@ impl FilletBrep {
+             .ok_or_else(|| invalid(OP_TRIM, "no mark locks"))?
+             .mark_type();
+         let mut bad_trim = false;
++        if let Some(scope) = k.p31_observer.get() {
++            scope.uv_capture(k, "pre-trim", target, scope.support);
++        }
+ 
+         let mut del_faces: Vec<FaceId> = Vec::new();
+         let mut collected_faces: Vec<FaceId> = Vec::new();
+@@ -2451,7 +2454,13 @@ impl FilletBrep {
+ 
+                         // collect all faces connected to pMatchedOrigFace without stepping
+                         // over marked vertices and edges
+-                        collect_faces(
++                        let previous = k.p31_observer.get();
++                        if let Some(mut scope) = previous {
++                            scope.walk = Some((adj_orig_face, false, false));
++                            k.p31_observer.set(Some(scope));
++                            scope.log(format_args!("trim seed side={ii} rail={brep_edge:?} inside={matched_orig_face:?} radial_outside={adj_orig_face:?}"));
++                        }
++                        let collected = collect_faces(
+                             k,
+                             target,
+                             &mut TrimTraversalMarks {
+@@ -2463,7 +2472,13 @@ impl FilletBrep {
+                             &mut collected_faces,
+                             None,
+                             None,
+-                        )?;
++                        );
++                        k.p31_observer.set(previous);
++                        collected?;
++                        if let Some(scope) = previous {
++                            scope.log(format_args!("trim seed-result side={ii} faces={collected_faces:?} outside_reached={}",
++                                adj_orig_face.is_some_and(|f| collected_faces.contains(&f))));
++                        }
+ 
+                         // for every sCollectedFaces, mark and add unique faces to
+                         // sDelFaces list
+@@ -2489,6 +2504,9 @@ impl FilletBrep {
+         } // end iter ii, both fillet sides (both rails)
+ 
+         // when no connected OrigFaces 'leaked' outside the fillet boundaries
++        if let Some(scope) = k.p31_observer.get() {
++            scope.log(format_args!("trim final bad_trim={bad_trim} discard_candidates={del_faces:?}"));
++        }
+         if !bad_trim {
+             // accumulate output, rOriginalFacesDelete += unique sDelFaces
+             for f in del_faces {
+diff --git a/crates/solidcore/src/boolean/merge/p4/kernel_adapter.rs b/crates/solidcore/src/boolean/merge/p4/kernel_adapter.rs
+index e299c275eb33c49c0c7dc46cd1f448cc6d153967..e0f86ff324dbfe4507091a87213d52d28b1fc6ee 100644
+--- a/crates/solidcore/src/boolean/merge/p4/kernel_adapter.rs
++++ b/crates/solidcore/src/boolean/merge/p4/kernel_adapter.rs
+@@ -65,6 +65,7 @@ fn cache_kernel(k: &Kernel, context: &Context) -> Kernel {
+         fillet_point_step: core::cell::Cell::new(k.fillet_point_step.get()),
+         upstream_ub_passed: Vec::new(),
+         memoize_curve_caches: k.memoize_curve_caches,
++        p31_observer: core::cell::Cell::new(None),
+         fixes: k.fixes,
+         cancel: k.cancel.clone(),
+         notify_records: crate::topology::topology::NotifyRecords::new(),
+diff --git a/crates/solidcore/src/curve/curve/p8.rs b/crates/solidcore/src/curve/curve/p8.rs
+index ce1fce066b55a717519f613737ac6e8a76d9ea8f..a8e7002d4fc3ba1c57ffdd732e60542678069f3a 100644
+--- a/crates/solidcore/src/curve/curve/p8.rs
++++ b/crates/solidcore/src/curve/curve/p8.rs
+@@ -560,6 +560,15 @@ impl Curve {
+         cache2_slot: &mut Option<CurveCache<O>>,
+         zone_tols: [Option<f64>; 2],
+     ) -> Result<SolutionArray<O>> {
++        let trace = k.p31_observer.get().filter(|s| {
++            use crate::p31_observer::identity;
++            s.pair == Some((identity(self), identity(other)))
++        });
++        if let Some(scope) = trace {
++            scope.log(format_args!("gci entry direct_analytic=({},{}) skip_coincidence={} contacts_at_ends={}",
++                self.is_analytic(), other.is_analytic(), opts.skip_global_coincidence_check,
++                k.fixes.curve_contacts_at_curve_ends));
++        }
+         let [h_this, h_other] = opts.handles;
+         let same_curve = core::ptr::eq(self, other);
+ 
+@@ -745,6 +754,7 @@ impl Curve {
+             &mut sols,
+         )?;
+ 
++        if let Some(scope) = trace { scope.solutions("gci-IntersectionTest", sols.as_slice()); }
+         // exit condition: no leafNode/leafNode possible solutions
+         if sols.is_empty() {
+             return Ok(sols);
+@@ -773,6 +783,7 @@ impl Curve {
+                 let solved = gs_test.local_solve(&branch);
+                 std::mem::swap(&mut gs_test.base.solutions, &mut sols);
+                 solved?;
++                if let Some(scope) = trace { scope.solutions("gci-single-leaf-local", sols.as_slice()); }
+                 let mut finished = true;
+ 
+                 // when just one leafNode/leafNode possible solution was found
+@@ -814,6 +825,7 @@ impl Curve {
+ 
+                 // exit criteria - No Solution or 1 intersection Solution far from tangency
+                 if finished {
++                    if let Some(scope) = trace { scope.log(format_args!("gci single-leaf finished=true")); }
+                     return Ok(sols);
+                 }
+             }
+@@ -846,6 +858,7 @@ impl Curve {
+                 }
+             }
+ 
++            if let Some(scope) = trace { scope.solutions("gci-global-coincidence", sols.as_slice()); }
+             if !needs_more_work {
+                 return Ok(sols);
+             }
+@@ -969,6 +982,7 @@ impl Curve {
+             &mut sols,
+         )?;
+ 
++        if let Some(scope) = trace { scope.solutions("gci-general-solve-before-refine", sols.as_slice()); }
+         // Refine Range solutions.
+         refine(k, &mut sols, &named)?;
+         if k.fixes.curve_contacts_at_curve_ends {
+diff --git a/crates/solidcore/src/intersect/curve_class/p9.rs b/crates/solidcore/src/intersect/curve_class/p9.rs
+index 39779f527f796c481c6c5b4aac1e07ee9de8104c..9e5d4d4cfeed32eb48e0ab8de43432f5f54de223 100644
+--- a/crates/solidcore/src/intersect/curve_class/p9.rs
++++ b/crates/solidcore/src/intersect/curve_class/p9.rs
+@@ -328,6 +328,13 @@ impl<O: ClassObject> CurveClassification<O> {
+                     &mut source_cache,
+                 )?
+             };
++            let trace = crate::p31_observer::matched(k, &*geometry, self, edge.edge);
++            if let Some(scope) = trace {
++                scope.classes("p9-before-insertion", &*geometry, self);
++                if let Some((fb, face)) = scope.support_of(&*geometry, self) {
++                    scope.uv_capture(k, "p9-before-contact", fb, face);
++                }
++            }
+             if !solutions.is_empty() {
+                 // the insertion's surf/surf/surf refinement may edit the source curve
+                 source_cache = None;
+@@ -340,6 +347,12 @@ impl<O: ClassObject> CurveClassification<O> {
+                     Some(tolerance),
+                 )?;
+             }
++            if let Some(scope) = trace {
++                scope.classes("p9-after-insertion", &*geometry, self);
++                if let Some((fb, face)) = scope.support_of(&*geometry, self) {
++                    scope.uv_capture(k, "p9-after-contact", fb, face);
++                }
++            }
+         }
+         Ok(())
+     }
+@@ -370,6 +383,15 @@ impl<O: ClassObject> CurveClassification<O> {
+                 }
+             }
+         }
++        use crate::p31_observer as obs;
++        let trace = obs::matched(k, geometry, self, edge.edge);
++        if let Some(scope) = trace {
++            scope.log(format_args!("p9 pair support=(0,6) arc=(0,0) source_trim={:?} target_trim={:?} source_trim_bits={:016x?} target_trim_bits={:016x?} pointer_overlap={} source_cache_reused={} options={options:?} face_gap={:?} source_zone={source_zone:?} edge_zone={edge_zone:?} cci_tol={tolerance:?}",
++                self.interval(), edge.interval, obs::bits(self.interval()), obs::bits(edge.interval),
++                core::ptr::eq(target, working), source_cache.is_some(), edge.face_gap));
++            scope.definition("source", working);
++            scope.definition("target", target);
++        }
+         let mut solutions = Vec::new();
+         if core::ptr::eq(target, working) {
+             let lo = max2(edge.interval.min(), self.interval().min());
+@@ -394,6 +416,11 @@ impl<O: ClassObject> CurveClassification<O> {
+             // (`SmCurveCache.cpp:1496`, through the curve's owner). The caller's handle
+             // geometry is not that owned object, so the live edge tolerance is supplied
+             // to the lazy build; a cache is still built only where the solve needs it.
++            let previous = k.p31_observer.get();
++            if let Some(mut scope) = trace {
++                scope.pair = Some((obs::identity(working), obs::identity(target)));
++                k.p31_observer.set(Some(scope));
++            }
+             let found = working.global_curve_intersect_cached_with_zone_tols(
+                 k,
+                 &self.interval(),
+@@ -410,7 +437,9 @@ impl<O: ClassObject> CurveClassification<O> {
+                 source_cache,
+                 &mut None,
+                 [None, Some(edge_zone)],
+-            )?;
++            );
++            if trace.is_some() { k.p31_observer.set(previous); }
++            let found = found?;
+             solutions.extend(
+                 found
+                     .as_slice()
+@@ -418,6 +447,7 @@ impl<O: ClassObject> CurveClassification<O> {
+                     .map(|s| named(s, source_handle, edge.curve)),
+             );
+         }
++        if let Some(scope) = trace { scope.solutions("p9-return-before-insertion", &solutions); }
+         Ok((solutions, tolerance))
+     }
+ 
+diff --git a/crates/solidcore/src/intersect/point_class.rs b/crates/solidcore/src/intersect/point_class.rs
+index b15d1625c32b04d051dbaf5dde8509b7e9378930..266a3bffb2f39cea7a7647a4410b786e3e65e69c 100644
+--- a/crates/solidcore/src/intersect/point_class.rs
++++ b/crates/solidcore/src/intersect/point_class.rs
+@@ -1640,6 +1640,15 @@ impl<O: ClassObject> PointClassification<O> {
+             new_edges: Vec::new(),
+             new_vertices: Vec::new(),
+         };
++        let watched = k.p31_observer.get().filter(|s| {
++            s.body.is_some() && s.body == b.notify_serial() &&
++                matches!(target, EntityRef::Vertex(_) | EntityRef::Edge(_))
++        });
++        if let Some(scope) = watched {
++            let tags = scope.tags(env.attributes, (env.key_of)(target).key);
++            scope.log(format_args!("selected class={:?} target={target:?} origins={tags:?} source_t={:?} target_t={:?} src_xyz={src_point:?} gap={:?} sss={}",
++                self.point_class(), self.pre_snap_param(), self.t_param(), self.deviation(), self.sss_point_flag()));
++        }
+         let vertex_id = match target {
+             EntityRef::Region(r) => {
+                 let (_, v) = p9::make_shell_vertex(b, Some(r), src_point, env)?;
+@@ -1667,6 +1676,17 @@ impl<O: ClassObject> PointClassification<O> {
+                     curve_identity,
+                 )?;
+                 let v = split.vertex.ok_or_else(|| SolidError::sm_err(OP_MERGE))?;
++                if let Some(scope) = watched {
++                    scope.log(format_args!("split source={e:?} split={} vertex={v:?} xyz={:?} edges={:?}",
++                        split.split, b.vertex(v).ok().map(|row| row.point), split.edges));
++                    if let Some(edges) = split.edges {
++                        for edge in edges {
++                            let tags = scope.tags(env.attributes, (env.key_of)(EntityRef::Edge(edge)).key);
++                            scope.log(format_args!("split child={edge:?} origins={tags:?}"));
++                            scope.topology("split-child", b, edge, None);
++                        }
++                    }
++                }
+                 if !split.split {
+                     // Native assigns these two fields directly; in particular an
+                     // unset parameter flag remains unset on this early return.
+diff --git a/crates/solidcore/src/kernel.rs b/crates/solidcore/src/kernel.rs
+index 440ee244c662bc68ae4648c0ccb7421f0deddc0c..b036e3f470706dd350aad5ec3abb4bfd6e961c88 100644
+--- a/crates/solidcore/src/kernel.rs
++++ b/crates/solidcore/src/kernel.rs
+@@ -1609,6 +1609,9 @@ impl CancelToken {
+ /// independent kernels never interfere.
+ #[derive(Debug)]
+ pub struct Kernel {
++    /// Scratch-only Platform #31 geometric observations; never read by model decisions.
++    #[doc(hidden)]
++    pub p31_observer: Cell<Option<crate::p31_observer::Scope>>,
+     /// Geometric tolerances.
+     pub tolerances: Tolerances,
+     /// Deterministic random-number generator.
+@@ -1706,6 +1709,7 @@ impl Kernel {
+             fillet_point_step: Cell::new(None),
+             upstream_ub_passed: Vec::new(),
+             memoize_curve_caches: !cfg!(feature = "curve-memo-off"),
++            p31_observer: Cell::new(None),
+             fixes: UpstreamFixes::default(),
+             cancel: None,
+             notify_records: crate::topology::topology::NotifyRecords::new(),
+diff --git a/crates/solidcore/src/lib.rs b/crates/solidcore/src/lib.rs
+index 71608c5f21637d4e7afd03ce6702fdaacb41685a..255f976241b1741311411fb602140a1c895b6d8f 100644
+--- a/crates/solidcore/src/lib.rs
++++ b/crates/solidcore/src/lib.rs
+@@ -46,6 +46,8 @@ pub mod math;
+ pub mod topology;
+ 
+ pub mod blend;
++#[doc(hidden)]
++pub mod p31_observer;
+ pub mod boolean;
+ pub mod curve;
+ pub mod geom;
+diff --git a/crates/solidcore/src/p31_observer.rs b/crates/solidcore/src/p31_observer.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5bf90c20d3fa8dc69cd0c2018cec1edbb9d06883
+--- /dev/null
++++ b/crates/solidcore/src/p31_observer.rs
+@@ -0,0 +1,710 @@
++//! Private read-only capture of the first live tagged edge CCI.
++use crate::{
++    curve::curve::{Curve, CurveKind},
++    geom::{attribute::{Attribute, AttributeStore}, extent1d::Extent1d,
++        global_solver::{SolutionRequested, SolverOperation}, solution_array::Solution},
++    intersect::{curve_class::CurveClassification, point_class::{ClassGeometry, ClassObject,
++        PointClassType}},
++    nurbs::b_spline_curve::BSplineCurve,
++    curve::curve::p1::GlobalPointSolveOptions,
++    curve::curve::p3::PointSolveOptions,
++    math::{EFF_ZERO, EFF_ZERO_SQRT, Point2, Point3, Vec3},
++    nurbs::b_spline_surface_n_lib::OrientType,
++    surface::surface::p1::map_to_2d,
++    surface::surface::p4::NoObject,
++    surface::surface::Surface,
++    surface::surface_cache::face_context::{FaceQueries, PreparedFaceQueries},
++    topology::{brep::p1::find_side_of_curve, brep::p3::topology_ref, edge, edgeuse::p1 as eu1, loopuse,
++        Brep, EdgeId, EdgeuseId, FaceId, FaceuseId, LoopId, LoopuseId},
++    EntityRef,
++};
++
++use crate::kernel::Kernel;
++
++type Origins = fn(&Attribute) -> Vec<(usize, usize)>;
++
++/// Scratch-only state owned by the one test kernel.
++#[derive(Clone, Copy, Debug)]
++pub struct Scope {
++    radius: f64,
++    pub(crate) support: FaceId,
++    arc: EdgeId,
++    pub(crate) arc_side: Option<FaceId>,
++    origins: Origins,
++    pub(crate) seen: bool,
++    pub(crate) body: Option<u64>,
++    pub(crate) snapshot: Option<usize>,
++    pub(crate) pair: Option<(usize, usize)>,
++    pub(crate) walk: Option<(Option<FaceId>, bool, bool)>,
++    pub(crate) uv_walk: bool,
++    pub(crate) uv_case: Option<&'static str>,
++}
++
++pub(crate) fn identity<T>(value: &T) -> usize { core::ptr::from_ref(value).addr() }
++pub(crate) fn bits(iv: Extent1d) -> [u64; 2] { [iv.min().to_bits(), iv.max().to_bits()] }
++
++impl Scope {
++    /// Arm a trace for the original singleton BACK; no changes to solver options.
++    pub fn new(radius: f64, support: FaceId, arc: EdgeId, arc_side: Option<FaceId>, origins: Origins) -> Self {
++        let scope = Self { radius, support, arc, arc_side, origins, seen: false, body: None,
++            snapshot: None, pair: None, walk: None, uv_walk: false, uv_case: None };
++        scope.log(format_args!("gate sharp_back=(0,11) support=(0,6) {support:?} arc=(0,0) {arc:?} arc_side=(0,0) {arc_side:?}"));
++        scope
++    }
++    pub(crate) fn arc_on(self, b: &Brep, face: FaceId) -> Option<EdgeId> {
++        let serial = self.body?;
++        (face == self.support && (b.notify_serial() == Some(serial) ||
++            self.snapshot == Some(identity(b)))).then_some(self.arc)
++    }
++    pub(crate) fn tags(self, store: &AttributeStore, key: crate::geom::attribute::ObjectKey) -> Vec<(usize, usize)> {
++        store.attributes(key).into_iter().filter_map(|h| store.get(h)).flat_map(self.origins).collect()
++    }
++    pub(crate) fn log(self, args: std::fmt::Arguments<'_>) {
++        eprintln!("[cci31] scale={} {args}", self.radius / 2.0);
++    }
++pub(crate) fn topology(&self, label: &str, b: &Brep, e: EdgeId, f: Option<FaceId>) {
++    if let Ok(row) = b.edge(e) {
++        let ends = edge::start_end_vertices(b, e).ok().map(|(a,z)| [a,z].map(|v| {
++            v.and_then(|id| b.vertex(id).ok().map(|r| (id, r.point, r.tolerance)))
++        }));
++        let uses = row.edgeuses.iter().filter_map(|&id| b.edgeuse(id).ok().map(|u| (id,u.orientation,u.owner))).collect::<Vec<_>>();
++        let on_face = f.and_then(|f| edge::edgeuse_of_face(b,e,Some(f)).ok().flatten());
++        self.log(format_args!("topology {label} trim={:?} trim_bits={:x?} endpoints={ends:?} zone={:?} uses={uses:?} on_support={on_face:?}",row.interval, bits(row.interval), row.tolerance));
++    }
++}
++fn spline_bits(&self, label: &str, b: &BSplineCurve) {
++    if let Some(n) = &b.nurb {
++        let net = n.cpts().iter().map(|p| [p.x,p.y,p.z,p.w].map(f64::to_bits)).collect::<Vec<_>>();
++        let knots = n.knots().iter().map(|v| v.to_bits()).collect::<Vec<_>>();
++        self.log(format_args!("nurb-bits {label} degree={} knots={knots:016x?} homogeneous_net={net:016x?}", n.degree()));
++    }
++}
++pub(crate) fn definition(&self, label: &str, c: &Curve) {
++    self.log(format_args!("definition {label} dim={} natural={:?} natural_bits={:x?} owner_zone={:?} stored={:?}", c.dim(), c.natural_interval(), bits(c.natural_interval()), c.owner_zone_tol_3d(), c.kind()));
++    match c.kind() {
++        CurveKind::BSpline(b) => self.spline_bits(label, b),
++        CurveKind::Ellipse(e) => self.spline_bits(label, &e.base),
++        CurveKind::CrvOnSurf(c) => self.definition(&format!("{label}.uv"), c.uv_curve()),
++        _ => (),
++    }
++}
++pub(crate) fn solutions<O>(&self, label: &str, rows: &[Solution<O>]) {
++    self.log(format_args!("candidates {label} count={}", rows.len()));
++    for s in rows {
++        self.log(format_args!("candidate {label} kind={:?} nvars={} nobj={} start={:?} end={:?} nodes={:?}",
++            s.solution_type, s.num_variables, s.num_objects, s.start, s.end, s.nodes));
++    }
++}
++pub(crate) fn classes<O: ClassObject>(&self, label: &str, g: &impl ClassGeometry<O>, cc: &CurveClassification<O>) {
++    for row in cc.intervals() {
++        let classes = [&row.start, &row.mid, &row.end].map(|p| {
++            (p.point_class(), p.object().and_then(|o| g.topology_entity(o).map(|(_,e)| e)),
++                p.pre_snap_param(), p.are_parameters_set().then(|| p.t_param()), p.deviation(), p.sss_point_flag())
++        });
++        self.log(format_args!("classification {label} interval={:?} (class,entity,pre_snap_t,target_t,gap,sss)={classes:?}", row.interval));
++    }
++}
++    pub(crate) fn log_uv(&self, args: std::fmt::Arguments<'_>) {
++        eprintln!("[uv31] scale={} {args}", self.radius / 2.0);
++    }
++    pub(crate) fn origins_of(&self, b: &Brep, e: EntityRef) -> Vec<(usize, usize)> {
++        b.entity_attributes(e).into_iter().flat_map(|(_, a)| (self.origins)(a)).collect()
++    }
++    pub(crate) fn support_of<'a, O: ClassObject>(
++        &self,
++        g: &'a impl ClassGeometry<O>,
++        cc: &CurveClassification<O>,
++    ) -> Option<(&'a Brep, FaceId)> {
++        let (fb, EntityRef::Face(face)) = cc.face().and_then(|f| g.topology_entity(f))? else { return None; };
++        (face == self.support || self.arc_on(fb, face).is_some()).then_some((fb, face))
++    }
++    pub(crate) fn set_uv_walk(&self, k: &Kernel, on: bool) {
++        if let Some(mut scope) = k.p31_observer.get() {
++            scope.uv_walk = on;
++            k.p31_observer.set(Some(scope));
++        }
++    }
++    fn walk_point(&self, k: &Kernel, phase: &str, case: &'static str, b: &Brep, loop_id: LoopId, uv: Point2, tol: f64) {
++        self.set_uv_walk(k, true);
++        if let Some(mut scope) = k.p31_observer.get() {
++            scope.uv_case = Some(case);
++            k.p31_observer.set(Some(scope));
++        }
++        let result = crate::query::r#loop::contains_uv_point_with_topology(
++            k,
++            &mut crate::topology::loopuse::QueryTopology::Prepared(b),
++            loop_id,
++            None,
++            uv,
++            tol,
++        );
++        self.set_uv_walk(k, false);
++        if let Some(mut scope) = k.p31_observer.get() {
++            scope.uv_case = None;
++            k.p31_observer.set(Some(scope));
++        }
++        match result {
++            Ok(c) => self.log_uv(format_args!("walk phase={phase} case={case} uv={uv:?} result=containment:{:?} orientation:{:?} on_edge={:?} edge_param={:?}", c.containment, c.orientation, c.on_edge, c.edge_param)),
++            Err(e) => self.log_uv(format_args!("walk phase={phase} case={case} uv={uv:?} result=blocked error={e:?}")),
++        }
++    }
++    fn global_foot(&self, k: &Kernel, trim: &Curve, pt3: Point3) -> (Option<f64>, Option<f64>) {
++        let vectors = [Vec3::Z];
++        let opts = GlobalPointSolveOptions {
++            target_distance: None,
++            opt_vectors: Some(&vectors),
++            handle: None,
++            analytic_handle: None,
++            zone_tol_3d: None,
++        };
++        match trim.global_point_solve::<NoObject>(
++            k,
++            &trim.natural_interval(),
++            SolverOperation::ProjectedMinimize,
++            pt3,
++            EFF_ZERO_SQRT,
++            SolutionRequested::Single,
++            &opts,
++        ) {
++            Ok(sols) => {
++                let sol = sols.get(0);
++                (sol.and_then(|s| s.start.param(0).ok()), sol.map(|s| s.start.solution_value))
++            }
++            Err(_) => (None, None),
++        }
++    }
++    fn side_at(&self, k: &Kernel, trim: &Curve, pt3: Point3, param: f64, tol: f64) -> Option<bool> {
++        let pv = trim.evaluate(k, param, 1, true, true).ok()?;
++        let (p0, p1) = match pv.as_slice() {
++            [p0, p1, ..] => (*p0, *p1),
++            _ => return None,
++        };
++        let mut vec = pt3 - p0;
++        vec = Vec3::Z.cross(vec).cross(Vec3::Z);
++        if vec.length() < tol { return None; }
++        let mut tan = Vec3::Z.cross(p1).cross(Vec3::Z);
++        if tan.length() < tol { return None; }
++        let side = tan.cross(vec);
++        if side.length() < EFF_ZERO { return None; }
++        Some(side.dot(Vec3::Z) <= 0.0)
++    }
++    fn local_agreement(&self, k: &Kernel, trim: &Curve, pt3: Point3, foot: f64, tol: f64) -> Option<(f64, Option<bool>)> {
++        let iv = trim.natural_interval();
++        let span = iv.length();
++        let lo = (foot - 0.05 * span).max(iv.min());
++        let hi = (foot + 0.05 * span).min(iv.max());
++        if !(lo.is_finite() && hi.is_finite() && lo <= hi) { return None; }
++        let window = Extent1d::from_min_max(lo, hi);
++        let (found, sol) = trim
++            .local_point_solve::<NoObject>(k, &window, SolverOperation::Minimize, pt3, &PointSolveOptions::default(), foot)
++            .ok()?;
++        if !found { return None; }
++        let lp = sol.start.param(0).ok()?;
++        let ls = self.side_at(k, trim, pt3, lp, tol);
++        Some((lp, ls))
++    }
++    fn interior_of(side: bool, eu: OrientType, lu: OrientType) -> bool {
++        if eu == lu { !side } else { side }
++    }
++    fn side_probe(&self, k: &Kernel, phase: &str, b: &Brep, face: FaceId, uv: Point2, ftol: f64, surface: Option<&Surface>) -> SideResult {
++        let Some(surface) = surface else {
++            self.log_uv(format_args!("side phase={phase} uv={uv:?} status=blocked reason=no-surface"));
++            return SideResult::unknown("no-surface");
++        };
++        let tol_uv = match map_to_2d(k, ftol, uv, surface) {
++            Ok(t) => t,
++            Err(e) => {
++                self.log_uv(format_args!("side phase={phase} uv={uv:?} status=blocked stage=tol-uv error={e:?}"));
++                return SideResult::unknown("tol-uv");
++            }
++        };
++        let pt3 = Point3::new(uv.x, uv.y, 0.0);
++        let Ok(frow) = b.face(face) else { return SideResult::unknown("face"); };
++        let mut fus: Vec<FaceuseId> = Vec::new();
++        if let Some(fu) = frow.faceuse { fus.push(fu); }
++        if let Some(fu) = frow.faceuse.and_then(|fu| b.faceuse(fu).ok().and_then(|r| r.mate)) {
++            if !fus.contains(&fu) { fus.push(fu); }
++        }
++        let mut cands: Vec<(EdgeId, EdgeuseId, FaceuseId, LoopuseId, OrientType, OrientType, OrientType, &Curve)> = Vec::new();
++        for fu in fus {
++            let Ok(fr) = b.faceuse(fu) else { continue; };
++            for &lu in &fr.loopuses {
++                let Ok(eus) = loopuse::edgeuses(b, lu, None, None) else { continue; };
++                for eu in eus {
++                    let row = b.edgeuse(eu).ok();
++                    let edge = row.and_then(|r| r.edge);
++                    let euo = row.map(|r| r.orientation);
++                    let luo = b.loopuse(lu).ok().map(|r| r.orientation);
++                    let fuo = b.faceuse(fu).ok().map(|r| r.orientation);
++                    let (Some(edge), Some(euo), Some(luo), Some(fuo)) = (edge, euo, luo, fuo) else { continue; };
++                    if let Ok((Some(trim), _)) = eu1::uv_trim_curve(b, eu) {
++                        cands.push((edge, eu, fu, lu, euo, luo, fuo, trim));
++                    }
++                }
++            }
++        }
++        if cands.is_empty() {
++            self.log_uv(format_args!("side phase={phase} uv={uv:?} status=blocked reason=no-trims tol_uv={tol_uv:?}"));
++            return SideResult::unknown("no-trims");
++        }
++        let mut best: Option<(usize, f64, f64)> = None;
++        for (i, (_, _, _, _, _, _, _, trim)) in cands.iter().enumerate() {
++            let (foot, dist) = self.global_foot(k, trim, pt3);
++            let (Some(foot), Some(dist)) = (foot, dist) else { continue; };
++            if best.map_or(true, |(_, _, bd)| dist < bd) {
++                best = Some((i, foot, dist));
++            }
++        }
++        let Some((idx, foot, dist)) = best else {
++            self.log_uv(format_args!("side phase={phase} uv={uv:?} status=blocked reason=no-foot tol_uv={tol_uv:?}"));
++            return SideResult::unknown("no-foot");
++        };
++        let (edge, _eu, _fu, _lu, _euo, _luo, _fuo, trim) = cands[idx];
++        let foot_uv = trim.evaluate_point(k, foot).ok().map(|p| Point2::new(p.x, p.y));
++        let side_res = find_side_of_curve(k, trim, pt3, Vec3::Z, tol_uv);
++        let local = self.local_agreement(k, trim, pt3, foot, tol_uv);
++        let local_ok = match (side_res.as_ref().ok().copied(), local) {
++            (Some(g), Some((_, Some(l)))) => Some(g == l),
++            _ => None,
++        };
++        let unknown = match &side_res {
++            Err(_) if dist <= tol_uv => Some("within-tol"),
++            Err(_) => Some("side-err"),
++            Ok(_) if local_ok != Some(true) => Some("local-disagree"),
++            Ok(_) => None,
++        };
++        let side = if unknown.is_none() { side_res.as_ref().ok().copied() } else { None };
++        let mut interior12 = None;
++        let mut interior13 = None;
++        for &(e, eu2, fu2, lu2, euo2, luo2, fuo2, _trim2) in &cands {
++            if e != edge { continue; }
++            let interior = side.map(|s| Self::interior_of(s, euo2, luo2));
++            self.log_uv(format_args!("side-eu phase={phase} edge={e:?} eu={eu2:?} fu={fu2:?} fu_orientation={fuo2:?} lu={lu2:?} lu_orientation={luo2:?} eu_orientation={euo2:?} interior={interior:?}"));
++            if fuo2 == OrientType::Same { interior12 = interior; }
++            if fuo2 == OrientType::Opposite { interior13 = interior; }
++        }
++        let flip = match (interior12, interior13) { (Some(a), Some(b)) => Some(a != b), _ => None };
++        let signed_distance = side.map(|s| if s { -dist } else { dist });
++        self.log_uv(format_args!("side phase={phase} uv={uv:?} tol_uv={tol_uv:?} nearest_edge={edge:?} foot={foot:?} foot_uv={foot_uv:?} dist={dist:?} signed_distance={signed_distance:?} side_raw={side_res:?} local={local:?} local_ok={local_ok:?} unknown={unknown:?} interior12={interior12:?} interior13={interior13:?} flip_ok={flip:?}"));
++        SideResult { edge: Some(edge), interior12, interior13, foot: Some(foot), dist: Some(dist), unknown }
++    }
++    fn offset_controls(&self, k: &Kernel, phase: &str, b: &Brep, face: FaceId, ftol: f64, surface: Option<&Surface>, control_uv: Point2) {
++        let Some(surface) = surface else { return; };
++        let Ok(frow) = b.face(face) else { return; };
++        let mut fus: Vec<FaceuseId> = Vec::new();
++        if let Some(fu) = frow.faceuse { fus.push(fu); }
++        if let Some(fu) = frow.faceuse.and_then(|fu| b.faceuse(fu).ok().and_then(|r| r.mate)) {
++            if !fus.contains(&fu) { fus.push(fu); }
++        }
++        let pt3 = Point3::new(control_uv.x, control_uv.y, 0.0);
++        for fu in fus {
++            let Ok(fr) = b.faceuse(fu) else { continue; };
++            for &lu in &fr.loopuses {
++                let Ok(eus) = loopuse::edgeuses(b, lu, None, None) else { continue; };
++                for eu in eus {
++                    let Some(edge) = b.edgeuse(eu).ok().and_then(|r| r.edge) else { continue; };
++                    let Ok((Some(trim), _)) = eu1::uv_trim_curve(b, eu) else { continue; };
++                    let (Some(foot), Some(_dist)) = self.global_foot(k, trim, pt3) else { continue; };
++                    let Ok(pv) = trim.evaluate(k, foot, 1, true, true) else { continue; };
++                    let [_, p1, ..] = pv.as_slice() else { continue; };
++                    let tan = crate::math::Vec2::new(p1.x, p1.y);
++                    let Ok(tan) = tan.unitize() else { continue; };
++                    let normal = crate::math::Vec2::new(-tan.y, tan.x);
++                    let foot_uv = match trim.evaluate_point(k, foot) { Ok(p) => Point2::new(p.x, p.y), Err(_) => continue };
++                    let tol_foot = match map_to_2d(k, ftol, foot_uv, surface) { Ok(t) => t, Err(_) => continue };
++                    if !(tol_foot.is_finite() && tol_foot > 0.0) { continue; }
++                    let delta = 100.0 * tol_foot;
++                    let loop_id = b.loopuse(lu).ok().and_then(|r| r.loop_);
++                    let Some(loop_id) = loop_id else { continue; };
++                    for sign in [-1.0f64, 1.0] {
++                        let off = Point2::new(foot_uv.x + sign * delta * normal.x, foot_uv.y + sign * delta * normal.y);
++                        let side = find_side_of_curve(k, trim, Point3::new(off.x, off.y, 0.0), Vec3::Z, tol_foot);
++                        self.log_uv(format_args!("offset phase={phase} edge={edge:?} eu={eu:?} sign={sign:?} foot={foot:?} foot_uv={foot_uv:?} uv={off:?} tol_uv={tol_foot:?} delta={delta:?} side={side:?}"));
++                        let case = if sign < 0.0 { "offset-minus" } else { "offset-plus" };
++                        self.walk_point(k, phase, case, b, loop_id, off, ftol);
++                    }
++                }
++            }
++        }
++    }
++    pub(crate) fn witness_probe(&self, k: &Kernel, phase: &str, b: &Brep, face: FaceId, loopuses: &[LoopuseId]) {
++        let Ok(frow) = b.face(face) else { self.log_uv(format_args!("witness phase={phase} face={face:?} status=missing-face")); return; };
++        let dom = frow.uv_domain;
++        let (alo, ahi) = (dom.min().x, dom.max().x);
++        let dom_bits = [dom.min().x.to_bits(), dom.max().x.to_bits(), dom.min().y.to_bits(), dom.max().y.to_bits()];
++        let ftol = frow.tolerance;
++        let surface = frow.surface.as_ref();
++        self.log_uv(format_args!("witness phase={phase} face={face:?} face_tol={ftol:?} face_domain={dom:?} face_domain_bits={dom_bits:016x?} alo={alo:?} ahi={ahi:?} alo_bits={:016x?} ahi_bits={:016x?}", alo.to_bits(), ahi.to_bits()));
++        for &lu in loopuses {
++            let fu = b.loopuse(lu).ok().and_then(|r| r.faceuse);
++            let fuo = fu.and_then(|fu| b.faceuse(fu).ok()).map(|r| r.orientation);
++            let luo = b.loopuse(lu).ok().map(|r| r.orientation);
++            let lo = b.loopuse(lu).ok().and_then(|r| r.loop_);
++            self.log_uv(format_args!("witness phase={phase} loopuse={lu:?} loop={lo:?} faceuse={fu:?} fu_orientation={fuo:?} lu_orientation={luo:?}"));
++        }
++        let Some(loop_id) = loopuses.iter().find_map(|&lu| b.loopuse(lu).ok().and_then(|r| r.loop_)) else { return; };
++        let delta = ahi - alo;
++        if !(delta.is_finite() && delta > 0.0) { self.log_uv(format_args!("witness phase={phase} status=bad-face-domain")); return; }
++        const S0: u64 = 0x3ed24e3384b4cbb1;
++        const DP: u64 = 0x3ee4f8b588e368f1;
++        const LAM_BAND: u64 = 0x3e7ad7f29aa60ec0;
++        let (s0, d, lam_band) = (f64::from_bits(S0), f64::from_bits(DP), f64::from_bits(LAM_BAND));
++        self.log_uv(format_args!("witness constants phase={phase} s0={s0:?} s0_bits={:016x?} D={d:?} D_bits={:016x?} lambda_band={lam_band:?} lambda_band_bits={:016x?}", s0.to_bits(), d.to_bits(), lam_band.to_bits()));
++        let mut positive_count = 0usize;
++        let mut positive_interior12 = 0usize;
++        let mut positive_exterior12 = 0usize;
++        let mut positive_unknown12 = 0usize;
++        for (lambda, case) in [
++            (0.0, "lambda0-endpoint"),
++            (1e-11, "lambda1e-11-rounded"),
++            (1e-8, "lambda1e-8-near-band"),
++            (1e-6, "lambda1e-6"),
++            (lam_band, "lambda-band-v1e-12"),
++            (0.25, "lambda0.25"),
++            (0.5, "lambda0.5"),
++            (0.75, "lambda0.75"),
++            (1.0, "lambda1"),
++        ] {
++            let u = alo + lambda * s0 * (ahi - alo);
++            let v = 1.0 - lambda * d;
++            let uv = Point2::new(u, v);
++            let domain_distance = [u - alo, ahi - u, v, 1.0 - v];
++            let min_domain_distance = domain_distance.iter().copied().fold(f64::INFINITY, f64::min);
++            self.log_uv(format_args!("witness point phase={phase} case={case} lambda={lambda:?} uv={uv:?} uv_bits=[{:016x?},{:016x?}] domain_distance={domain_distance:?} min_domain_distance={min_domain_distance:?} tol={ftol:?}", u.to_bits(), v.to_bits()));
++            self.walk_point(k, phase, case, b, loop_id, uv, ftol);
++            let side = self.side_probe(k, phase, b, face, uv, ftol, surface);
++            if lambda > 0.0 {
++                positive_count += 1;
++                match side.interior12 {
++                    Some(true) => positive_interior12 += 1,
++                    Some(false) => positive_exterior12 += 1,
++                    None => positive_unknown12 += 1,
++                }
++            }
++        }
++        let all_interior12 = positive_count > 0 && positive_interior12 == positive_count;
++        self.log_uv(format_args!("witness side-summary phase={phase} lambda_gt0={positive_count} interior12={positive_interior12} exterior12={positive_exterior12} unknown12={positive_unknown12} all_interior12={all_interior12}"));
++        for (case, uv) in [
++            ("inside-center", Point2::new(alo + 0.5 * delta, 0.5)),
++            ("inside-u-quarter", Point2::new(alo + 0.75 * delta, 0.25)),
++            ("outside-natural-u", Point2::new(alo - 0.01 * delta, 0.5)),
++            ("outside-natural-v", Point2::new(alo + 0.5 * delta, 1.01)),
++            ("outside-natural-both", Point2::new(ahi + 0.01 * delta, 1.01)),
++        ] {
++            let domain_distance = [uv.x - alo, ahi - uv.x, uv.y, 1.0 - uv.y];
++            let min_domain_distance = domain_distance.iter().copied().fold(f64::INFINITY, f64::min);
++            self.log_uv(format_args!("witness control phase={phase} case={case} uv={uv:?} uv_bits=[{:016x?},{:016x?}] domain_distance={domain_distance:?} min_domain_distance={min_domain_distance:?} tol={ftol:?}", uv.x.to_bits(), uv.y.to_bits()));
++            self.walk_point(k, phase, case, b, loop_id, uv, ftol);
++        }
++        let mut offset_uv = Point2::new(alo + 0.5 * s0 * delta, 1.0 - 0.5 * d);
++        let mut loop_points: Vec<Point2> = Vec::new();
++        if let Some(lu) = b.loop_(loop_id).ok().and_then(|r| r.loopuse) {
++            if let Ok(eus) = eu1::loopuse_edgeuses(b, lu) {
++                for eu in eus {
++                    let orient = eu1::orientation(b, eu).ok();
++                    if let Ok((Some(trim), _)) = eu1::uv_trim_curve(b, eu) {
++                        let iv = trim.natural_interval();
++                        let (lo, hi) = if orient == Some(OrientType::Opposite) { (iv.max(), iv.min()) } else { (iv.min(), iv.max()) };
++                        if let Ok(p) = trim.evaluate_point(k, lo) { loop_points.push(Point2::new(p.x, p.y)); }
++                        if let Ok(p) = trim.evaluate_point(k, hi) { loop_points.push(Point2::new(p.x, p.y)); }
++                    }
++                }
++            }
++        }
++        if !loop_points.is_empty() {
++            let n = loop_points.len() as f64;
++            let centroid = Point2::new(
++                loop_points.iter().map(|p| p.x).sum::<f64>() / n,
++                loop_points.iter().map(|p| p.y).sum::<f64>() / n,
++            );
++            let domain_distance = [centroid.x - alo, ahi - centroid.x, centroid.y, 1.0 - centroid.y];
++            let min_domain_distance = domain_distance.iter().copied().fold(f64::INFINITY, f64::min);
++            self.log_uv(format_args!("witness control phase={phase} case=inside-loop-centroid vertices={} uv={centroid:?} uv_bits=[{:016x?},{:016x?}] domain_distance={domain_distance:?} min_domain_distance={min_domain_distance:?} tol={ftol:?}", loop_points.len(), centroid.x.to_bits(), centroid.y.to_bits()));
++            self.walk_point(k, phase, "inside-loop-centroid", b, loop_id, centroid, ftol);
++            offset_uv = centroid;
++        }
++        self.offset_controls(k, phase, b, face, ftol, surface, offset_uv);
++    }
++    pub(crate) fn uv_capture(&self, k: &Kernel, phase: &str, b: &Brep, face: FaceId) {
++        if face != self.support { return; }
++        let Ok(frow) = b.face(face) else {
++            self.log_uv(format_args!("face phase={phase} face={face:?} status=missing"));
++            return;
++        };
++        let face_tol = frow.tolerance;
++        let face_origins = self.origins_of(b, EntityRef::Face(face));
++        let mut fus: Vec<FaceuseId> = Vec::new();
++        if let Some(fu) = frow.faceuse { fus.push(fu); }
++        if let Some(fu) = frow.faceuse.and_then(|fu| b.faceuse(fu).ok().and_then(|r| r.mate)) {
++            if !fus.contains(&fu) { fus.push(fu); }
++        }
++        self.log_uv(format_args!("face phase={phase} face={face:?} tol={face_tol:?} origins={face_origins:?} faceuses={fus:?} support={:?} arc={:?} arc_side={:?}", self.support, self.arc, self.arc_side));
++        let mut edges: Vec<EdgeId> = Vec::new();
++        let mut loopuses: Vec<LoopuseId> = Vec::new();
++        for fu in fus {
++            let Ok(fr) = b.faceuse(fu) else { continue; };
++            for &lu in &fr.loopuses {
++                if !loopuses.contains(&lu) { loopuses.push(lu); }
++                let eus = match loopuse::edgeuses(b, lu, None, None) { Ok(v) => v, Err(_) => Vec::new() };
++                for eu in eus {
++                    self.uv_edgeuse(phase, b, face, fu, lu, eu);
++                    if let Some(e) = b.edgeuse(eu).ok().and_then(|r| r.edge) {
++                        if !edges.contains(&e) { edges.push(e); }
++                    }
++                }
++            }
++        }
++        self.uv_lineage(phase, b, &edges);
++        self.uv_probes(k, phase, b, face, &edges);
++        if self.radius == 0.02
++            && matches!(phase, "post-face-classify-live" | "p9-before-contact" | "merge-before-linked" | "merge-after-linked" | "post-insert-rib" | "pre-trim")
++        {
++            self.witness_probe(k, phase, b, face, &loopuses);
++        }
++    }
++    fn uv_edgeuse(&self, phase: &str, b: &Brep, face: FaceId, fu: FaceuseId, lu: LoopuseId, eu: EdgeuseId) {
++        let row = b.edgeuse(eu).ok();
++        let edge = row.and_then(|r| r.edge);
++        let eu_orient = row.map(|r| r.orientation);
++        let lu_orient = b.loopuse(lu).ok().map(|r| r.orientation);
++        let fu_orient = b.faceuse(fu).ok().map(|r| r.orientation);
++        let face_of = eu1::face(b, eu).ok().flatten();
++        let lu_of = eu1::loopuse(b, eu).ok().flatten();
++        let fu_of = eu1::faceuse(b, eu).ok().flatten();
++        let mate = eu1::mate(b, eu).ok().flatten();
++        let own = match eu1::uv_trim_curve_pointer(b, eu) { Ok(x) => x, Err(_) => None };
++        let mate_slot = mate.and_then(|m| match eu1::uv_trim_curve_pointer(b, m) { Ok(x) => x, Err(_) => None });
++        let via_owner = match eu1::uv_trim_curve(b, eu) { Ok((_, owner)) => owner, Err(_) => None };
++        let edge_row = edge.and_then(|e| b.edge(e).ok());
++        let edge_tol = edge_row.map(|r| r.tolerance);
++        let edge_interval = edge_row.map(|r| r.interval);
++        let edge_bits = edge_interval.map(bits);
++        let edge_key = edge_row.and_then(|r| r.curve.as_ref()).and_then(|c| c.notify_key());
++        let edge_origins = edge.map(|e| self.origins_of(b, EntityRef::Edge(e))).unwrap_or_default();
++        self.log_uv(format_args!("edgeuse phase={phase} face={face:?} faceuse={fu:?} fu_orientation={fu_orient:?} loopuse={lu:?} loopuse_orientation={lu_orient:?} eu={eu:?} edge={edge:?} eu_orientation={eu_orient:?} face_of={face_of:?} loopuse_of={lu_of:?} faceuse_of={fu_of:?} mate={mate:?} own_slot={} mate_slot={} via_owner={via_owner:?} edge_tol={edge_tol:?} edge_interval_bits={edge_bits:?} edge_curve_key={edge_key:?} edge_origins={edge_origins:?}",
++            own.is_some(), mate_slot.is_some()));
++        if let Some(c) = own { self.uv_slot(phase, "own", Some(eu), c, eu_orient, edge_tol); }
++        if let Some(c) = mate_slot { self.uv_slot(phase, "mate", mate, c, eu_orient, edge_tol); }
++        if own.is_none() && mate_slot.is_none() {
++            self.log_uv(format_args!("slot phase={phase} eu={eu:?} status=missing"));
++        }
++    }
++    fn uv_slot(&self, phase: &str, role: &str, owner: Option<EdgeuseId>, c: &Curve, eu_orient: Option<OrientType>, edge_tol: Option<f64>) {
++        let natural = c.natural_interval();
++        let natural_bits = bits(natural);
++        let oriented_bits = match eu_orient {
++            Some(OrientType::Opposite) => [natural.max().to_bits(), natural.min().to_bits()],
++            _ => natural_bits,
++        };
++        let kind = match c.kind() {
++            CurveKind::BSpline(_) => "BSpline",
++            CurveKind::Hermite(_) => "Hermite",
++            CurveKind::Hyperbola(_) => "Hyperbola",
++            CurveKind::Projected(_) => "Projected",
++            CurveKind::Iso(_) => "Iso",
++            CurveKind::Offset(_) => "Offset",
++            CurveKind::Conic(_) => "Conic",
++            CurveKind::CrvInVolume(_) => "CrvInVolume",
++            CurveKind::CrvOnSurf(_) => "CrvOnSurf",
++            CurveKind::TangentField(_) => "TangentField",
++            CurveKind::Line(_) => "Line",
++            CurveKind::Ellipse(_) => "Ellipse",
++            CurveKind::Parabola(_) => "Parabola",
++            CurveKind::Composite(_) => "Composite",
++        };
++        let key = c.notify_key();
++        self.log_uv(format_args!("slot phase={phase} role={role} owner={owner:?} dim={} kind={kind} natural_bits={:016x?} oriented_bits={:016x?} eu_orientation={eu_orient:?} edge_tol={edge_tol:?} key={key:?}", c.dim(), natural_bits, oriented_bits));
++        if let Some(base) = slot_base(c) {
++            if let Some(n) = &base.nurb {
++                let knots: Vec<u64> = n.knots().iter().map(|v| v.to_bits()).collect();
++                let net: Vec<[u64; 4]> = n.cpts().iter().map(|p| [p.x, p.y, p.z, p.w].map(f64::to_bits)).collect();
++                let hash = slot_hash(base);
++                self.log_uv(format_args!("slot-net phase={phase} role={role} owner={owner:?} degree={} knots={:016x?} net={:016x?} hash={hash:?}", n.degree(), knots, net));
++            } else {
++                self.log_uv(format_args!("slot-net phase={phase} role={role} owner={owner:?} status=no-nurb"));
++            }
++        } else {
++            self.log_uv(format_args!("slot-net phase={phase} role={role} owner={owner:?} status=unsupported-controls kind={kind}"));
++        }
++    }
++    fn uv_lineage(&self, phase: &str, b: &Brep, edges: &[EdgeId]) {
++        for &e in edges {
++            let origins = self.origins_of(b, EntityRef::Edge(e));
++            let arc = origins.contains(&(0, 0));
++            let rib = origins.contains(&(0, 11));
++            if arc || rib {
++                self.log_uv(format_args!("lineage phase={phase} edge={e:?} origins={origins:?} arc={arc} rib={rib}"));
++            }
++        }
++        for i in 0..edges.len() {
++            for j in (i + 1)..edges.len() {
++                let (a, b_e) = (edges[i], edges[j]);
++                let Some(ends_a) = edge::start_end_vertices(b, a).ok() else { continue; };
++                let Some(ends_b) = edge::start_end_vertices(b, b_e).ok() else { continue; };
++                let mut shared: Vec<_> = Vec::new();
++                for v1 in [ends_a.0, ends_a.1].into_iter().flatten() {
++                    for v2 in [ends_b.0, ends_b.1].into_iter().flatten() {
++                        if v1 == v2 && !shared.contains(&v1) { shared.push(v1); }
++                    }
++                }
++                if shared.is_empty() { continue; }
++                let origins_a = self.origins_of(b, EntityRef::Edge(a));
++                let origins_b = self.origins_of(b, EntityRef::Edge(b_e));
++                let tol_a = b.edge(a).ok().map(|r| r.tolerance);
++                let tol_b = b.edge(b_e).ok().map(|r| r.tolerance);
++                let bits_a = b.edge(a).ok().map(|r| bits(r.interval));
++                let bits_b = b.edge(b_e).ok().map(|r| bits(r.interval));
++                self.log_uv(format_args!("adjacent phase={phase} a={a:?} b={b_e:?} shared_vertices={shared:?} a_origins={origins_a:?} b_origins={origins_b:?} a_tol={tol_a:?} b_tol={tol_b:?} a_bits={bits_a:?} b_bits={bits_b:?}"));
++            }
++        }
++    }
++    fn uv_probes(&self, k: &Kernel, phase: &str, b: &Brep, face: FaceId, edges: &[EdgeId]) {
++        let handle_of = |e: EntityRef| -> crate::error::Result<EntityRef> { Ok(e) };
++        let queries = match PreparedFaceQueries::new(b, face, &handle_of) {
++            Ok(q) => q,
++            Err(err) => { self.log_uv(format_args!("probe phase={phase} status=blocked stage=prepare error={err:?}")); return; }
++        };
++        for &e in edges {
++            let Ok(row) = b.edge(e) else { continue; };
++            let tol = row.tolerance;
++            if !(tol.is_finite() && tol > 0.0) {
++                self.log_uv(format_args!("probe phase={phase} edge={e:?} status=blocked reason=tolerance tol={tol:?}"));
++                continue;
++            }
++            for &eu in &row.edgeuses {
++                if eu1::face(b, eu).ok().flatten() != Some(face) { continue; }
++                let mate = eu1::mate(b, eu).ok().flatten();
++                let own = match eu1::uv_trim_curve_pointer(b, eu) { Ok(x) => x, Err(_) => None };
++                let m = mate.and_then(|m| match eu1::uv_trim_curve_pointer(b, m) { Ok(x) => x, Err(_) => None });
++                for (role, c) in [("own", own), ("mate", m)] {
++                    let Some(c) = c else { continue; };
++                    if c.dim() != 2 {
++                        self.log_uv(format_args!("probe phase={phase} edge={e:?} eu={eu:?} role={role} status=blocked reason=non-2d dim={}", c.dim()));
++                        continue;
++                    }
++                    let iv = c.natural_interval();
++                    let (lo, hi) = (iv.min(), iv.max());
++                    if !(lo.is_finite() && hi.is_finite() && lo < hi) {
++                        self.log_uv(format_args!("probe phase={phase} edge={e:?} eu={eu:?} role={role} status=blocked reason=natural-interval bits={:016x?}", bits(iv)));
++                        continue;
++                    }
++                    let span = hi - lo;
++                    let params = [lo, lo + 0.01 * span, lo + 0.5 * span, hi - 0.01 * span, hi];
++                    for (index, t) in params.iter().enumerate() {
++                        let label = match index { 0 => "min", 1 => "near-min-nonvertex", 2 => "mid", 3 => "near-junction-nonvertex", _ => "max" };
++                        let p = match c.evaluate_point(k, *t) {
++                            Ok(p) => p,
++                            Err(err) => { self.log_uv(format_args!("probe phase={phase} edge={e:?} eu={eu:?} role={role} param={label} t={t:?} status=blocked stage=evaluate error={err:?}")); continue; }
++                        };
++                        let uv = Point2::new(p.x, p.y);
++                        match queries.face_point_classify(k, EntityRef::Face(face), uv, tol) {
++                            Ok((code, object)) => {
++                                let class = class_label(code);
++                                let loop_hit = object.and_then(|o| self.loop_hit(b, face, o));
++                                self.log_uv(format_args!("probe phase={phase} edge={e:?} eu={eu:?} role={role} param={label} t={t:?} uv={uv:?} tol={tol:?} class_code={code} class={class} object={object:?} loop_hit={loop_hit:?}"));
++                            }
++                            Err(err) => {
++                                self.log_uv(format_args!("probe phase={phase} edge={e:?} eu={eu:?} role={role} param={label} t={t:?} uv={uv:?} tol={tol:?} status=blocked stage=classify error={err:?}"));
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++    fn loop_hit(&self, b: &Brep, face: FaceId, entity: EntityRef) -> Option<(FaceuseId, LoopuseId, EdgeuseId)> {
++        let EntityRef::Edge(edge) = entity else { return None; };
++        let Ok(frow) = b.face(face) else { return None; };
++        let mut fus: Vec<FaceuseId> = Vec::new();
++        if let Some(fu) = frow.faceuse { fus.push(fu); }
++        if let Some(fu) = frow.faceuse.and_then(|fu| b.faceuse(fu).ok().and_then(|r| r.mate)) {
++            if !fus.contains(&fu) { fus.push(fu); }
++        }
++        for fu in fus {
++            let Ok(fr) = b.faceuse(fu) else { continue; };
++            for &lu in &fr.loopuses {
++                let eus = match loopuse::edgeuses(b, lu, None, None) { Ok(v) => v, Err(_) => Vec::new() };
++                for eu in eus {
++                    if b.edgeuse(eu).ok().and_then(|r| r.edge) == Some(edge) {
++                        return Some((fu, lu, eu));
++                    }
++                }
++            }
++        }
++        None
++    }
++
++}
++
++#[derive(Debug, Clone, Copy)]
++pub(crate) struct SideResult {
++    pub edge: Option<EdgeId>,
++    pub interior12: Option<bool>,
++    pub interior13: Option<bool>,
++    pub foot: Option<f64>,
++    pub dist: Option<f64>,
++    pub unknown: Option<&'static str>,
++}
++
++impl SideResult {
++    pub(crate) const fn unknown(reason: &'static str) -> Self {
++        Self { edge: None, interior12: None, interior13: None, foot: None, dist: None, unknown: Some(reason) }
++    }
++}
++
++fn class_label(code: i32) -> &'static str {
++    match PointClassType::from_code(code) {
++        Some(PointClassType::Unknown) => "Outside",
++        Some(PointClassType::Face) => "OnFace",
++        Some(PointClassType::Edge) => "OnEdge",
++        Some(PointClassType::Vertex) => "OnVertex",
++        Some(_) => "OtherClass",
++        None => "UnknownCode",
++    }
++}
++
++fn slot_base(c: &Curve) -> Option<&BSplineCurve> {
++    match c.kind() {
++        CurveKind::BSpline(b) => Some(b),
++        CurveKind::Line(l) => Some(&l.base),
++        CurveKind::Ellipse(e) => Some(&e.base),
++        CurveKind::Hyperbola(h) => Some(&h.base),
++        _ => None,
++    }
++}
++
++fn slot_hash(b: &BSplineCurve) -> Option<u64> {
++    let n = b.nurb.as_ref()?;
++    let mut parts = vec![n.degree() as u64];
++    parts.extend(n.knots().iter().map(|v| v.to_bits()));
++    for p in n.cpts() { parts.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits(), p.w.to_bits()]); }
++    Some(fnv(parts.into_iter()))
++}
++
++fn fnv(parts: impl Iterator<Item = u64>) -> u64 {
++    let mut h = 0xcbf2_9ce4_8422_2325u64;
++    for v in parts { h ^= v; h = h.wrapping_mul(0x0000_0100_0000_01b3); }
++    h
++}
++
++pub(crate) fn enter_link(k: &Kernel, target: &Brep, face: FaceId, pseudo: &Brep, rib: EdgeId, store: &AttributeStore) {
++    let Some(mut scope) = k.p31_observer.get() else { return; };
++    if scope.support != face || scope.seen { return; }
++    let Some(serial) = target.notify_serial() else { return; };
++    let origins = |e| scope.tags(store, topology_ref(serial, e).key);
++    let f = origins(EntityRef::Face(face));
++    let a = origins(EntityRef::Edge(scope.arc));
++    scope.log(format_args!("tag-gate support={f:?} arc={a:?}"));
++    if !f.contains(&(0, 6)) || !a.contains(&(0, 0)) { return; }
++    scope.seen = true;
++    scope.body = Some(serial);
++    scope.topology("pseudo-rib", pseudo, rib, None);
++    k.p31_observer.set(Some(scope));
++}
++
++pub(crate) fn matched<O: ClassObject>(k: &Kernel, g: &impl ClassGeometry<O>, cc: &CurveClassification<O>, edge: O) -> Option<Scope> {
++    let scope = k.p31_observer.get()?;
++    let (fb, EntityRef::Face(face)) = cc.face().and_then(|f| g.topology_entity(f))? else { return None; };
++    let (eb, EntityRef::Edge(e)) = g.topology_entity(edge)? else { return None; };
++    (scope.arc_on(fb, face) == Some(e) && core::ptr::eq(fb, eb)).then_some(scope)
++}
+diff --git a/crates/solidcore/src/query/face/p2.rs b/crates/solidcore/src/query/face/p2.rs
+index e738ec6f7e7abac0f114d8f33f805aec04c468e7..d7d81fee9800c7d7ac38125c2ba7f823913bb215 100644
+--- a/crates/solidcore/src/query/face/p2.rs
++++ b/crates/solidcore/src/query/face/p2.rs
+@@ -2101,16 +2101,31 @@ pub(crate) fn curve_on_classify_cached<O: ClassObject>(
+     uv_space_okay: bool,
+     cache: &mut CurveOnClassifyCache,
+ ) -> Result<bool> {
+-    curve_on_classify_mut(
++    let snapshot = cache.snapshot(b);
++    let previous = k.p31_observer.get();
++    if let Some(mut scope) = previous.filter(|s| s.arc_on(b, f).is_some()) {
++        scope.snapshot = Some(crate::p31_observer::identity(snapshot));
++        k.p31_observer.set(Some(scope));
++    }
++    let result = curve_on_classify_mut(
+         k,
+         f,
+-        &mut SnapshotObjects::new(objects, b, cache.snapshot(b)),
++        &mut SnapshotObjects::new(objects, b, snapshot),
+         do_point_classify,
+         cc,
+         has_big_gaps,
+         do_check_3d,
+         uv_space_okay,
+-    )
++    );
++    if let Some((scope, arc)) = k.p31_observer.get()
++        .and_then(|s| s.arc_on(snapshot, f).map(|arc| (s, arc))) {
++        scope.topology("inherited-arc", snapshot, arc, Some(f));
++        scope.classes("face-final", &SnapshotObjects::new(objects, b, snapshot), cc);
++        scope.uv_capture(k, "post-face-classify-snapshot", snapshot, f);
++        scope.uv_capture(k, "post-face-classify-live", b, f);
++    }
++    k.p31_observer.set(previous);
++    result
+ }
+ 
+ /// [`curve_on_classify`] on the face's own B-rep (`objects`' [`FaceBrep::brep`]): the
+diff --git a/crates/solidcore/src/query/loop.rs b/crates/solidcore/src/query/loop.rs
+index 6d2431a4334978a9e146715f77f033084abb71fd..caa396e45651a761251716d54cf52cd6bae77e2e 100644
+--- a/crates/solidcore/src/query/loop.rs
++++ b/crates/solidcore/src/query/loop.rs
+@@ -345,6 +345,13 @@ pub(crate) fn contains_uv_point_with_topology(
+ 
+     // remember when checking for points on poles is required
+     let common_poles = poles & loop_boundaries & uv_boundaries;
++    let scope = k.p31_observer.get().filter(|s| s.uv_walk);
++    macro_rules! walk_exit { ($($a:tt)*) => { if let Some(scope) = scope { scope.log_uv(format_args!($($a)*)); } }; }
++    if let Some(scope) = scope {
++        let fuo = b.faceuse(fu).ok().map(|r| r.orientation);
++        let luo = b.loopuse(lu).ok().map(|r| r.orientation);
++        scope.log_uv(format_args!("walk entry case={:?} loop={l:?} loopuse={lu:?} face={f:?} faceuse={fu:?} fu_orientation={fuo:?} lu_orientation={luo:?} uv={uv:?} zone_tol={zone_tol:?} tol_uv={tol_uv:?} uv_boundaries={uv_boundaries} loop_boundaries={loop_boundaries} common_poles={common_poles} domain={srf_uv_domain:?}", scope.uv_case));
++    }
+ 
+     // when crUVPoint and Loop share a common singular edge - classify the point
+     if common_poles != 0 {
+@@ -365,6 +372,7 @@ pub(crate) fn contains_uv_point_with_topology(
+ 
+         // UVPoints on Singular boundaries shared by the loop are always classified
+         // ON_BOUNDARY
++        walk_exit!("walk exit=common-pole-boundary edge={:?}", out.on_edge);
+         return Ok(out);
+     }
+ 
+@@ -393,12 +401,17 @@ pub(crate) fn contains_uv_point_with_topology(
+     };
+     if !b.ensure_trim_curve(k, last_eu)? {
+         // stat != SM_SUCCESS || pThisUVCurve == NULL
++        walk_exit!("walk exit=last-end-unprepared");
+         return Ok(UvContainment::of(PointContainment::Unknown));
+     }
+     let mut last_end_uv = {
+-        let last_trim = eu1::uv_trim_curve(b, last_eu)?
+-            .0
+-            .ok_or_else(|| null("ContainsUVPoint: edge use without UV trim curve"))?;
++        let last_trim = match eu1::uv_trim_curve(b, last_eu)?.0 {
++            Some(trim) => trim,
++            None => {
++                walk_exit!("walk exit=last-end-missing-trim");
++                return Err(null("ContainsUVPoint: edge use without UV trim curve"));
++            }
++        };
+         // (status ignored upstream: a failed evaluation leaves sLastEndUV undefined)
+         match last_trim.evaluate_point(k, last_end_param) {
+             Ok(p) => p,
+@@ -431,16 +444,22 @@ pub(crate) fn contains_uv_point_with_topology(
+         };
+         if let Some(param) = on_edge_curve {
+             // TgtPoint is on EdgeCurve - set output and return
++            walk_exit!("walk exit=on-edge-early edge={:?} param={param:?}", this_edge);
+             return Ok(UvContainment::on(this_edge, param));
+         }
+ 
+         if !b.ensure_trim_curve(k, this_eu)? {
+             // we can't work
++            walk_exit!("walk exit=this-eu-unprepared edge={:?}", this_edge);
+             return Ok(UvContainment::of(PointContainment::Unknown));
+         }
+-        let trim = eu1::uv_trim_curve(b, this_eu)?
+-            .0
+-            .ok_or_else(|| null("ContainsUVPoint: edge use without UV trim curve"))?;
++        let trim = match eu1::uv_trim_curve(b, this_eu)?.0 {
++            Some(trim) => trim,
++            None => {
++                walk_exit!("walk exit=this-eu-missing-trim edge={:?}", this_edge);
++                return Err(null("ContainsUVPoint: edge use without UV trim curve"));
++            }
++        };
+ 
+         // Grab some info about this EU and its uv curve (the edge as the creation left
+         // it).
+@@ -732,8 +751,10 @@ pub(crate) fn contains_uv_point_with_topology(
+ 
+     // Check the result: iAccum
+     if accum == 0 {
++        walk_exit!("walk exit=outside-zero");
+         return Ok(UvContainment::of(PointContainment::Outside));
+     } else if accum == 4 || accum == -4 {
++        walk_exit!("walk exit=inside-four accum={accum}");
+         return Ok(inside(accum));
+     }
+ 
+@@ -741,13 +762,16 @@ pub(crate) fn contains_uv_point_with_topology(
+     // point.  In that case, a single bit of noise can change the quadrant
+     // classification by one. So we'll allow a one-quadrant error here.
+     if accum == 1 || accum == -1 {
++        walk_exit!("walk exit=outside-one accum={accum}");
+         return Ok(UvContainment::of(PointContainment::Outside));
+     } else if accum == 3 || accum == -3 || accum == 5 || accum == -5 {
++        walk_exit!("walk exit=inside-odd accum={accum}");
+         return Ok(inside(accum));
+     }
+ 
+     // This is an error.  The only bit-noise error should be at the start/end of the
+     // loop, and it can't be off by two.
++    walk_exit!("walk exit=unknown-two accum={accum}");
+     Ok(UvContainment::of(PointContainment::Unknown))
+ }
+ 
+diff --git a/crates/solidcore/src/topology/topology_traverser.rs b/crates/solidcore/src/topology/topology_traverser.rs
+index 78267a9f0edc9fb595dcc60554f2744271a5c410..c63a5c99604f5c676a0434d175767c0b30360ead 100644
+--- a/crates/solidcore/src/topology/topology_traverser.rs
++++ b/crates/solidcore/src/topology/topology_traverser.rs
+@@ -242,6 +242,18 @@ pub fn collect_faces(
+             }
+             for neighbor in edge_faces(b, e)? {
+                 if !marks.is_marked(k, Entity::Face(neighbor), mark) && !stack.contains(&neighbor) {
++                    if let Some((mut scope, (outside, reached_radial, reached_arc_side))) =
++                        k.p31_observer.get().and_then(|s| s.walk.map(|walk| (s, walk))) {
++                        let radial = !reached_radial && outside == Some(neighbor);
++                        let arc_side = !reached_arc_side && scope.arc_side == Some(neighbor);
++                        if radial || arc_side {
++                            scope.log(format_args!("trim crossing from={f:?} from_tagged_support={} to={neighbor:?} radial_outside={radial} tagged_arc_side={arc_side} via={e:?}",
++                                f == scope.support));
++                            scope.topology("trim-crossing", b, e, Some(f));
++                            scope.walk = Some((outside, reached_radial || radial, reached_arc_side || arc_side));
++                            k.p31_observer.set(Some(scope));
++                        }
++                    }
+                     stack.push(neighbor);
+                 }
+             }

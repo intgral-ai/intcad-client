@@ -1,0 +1,74 @@
+native commit: b8847093a112c576a5da026969be3a409e37cc39
+--- crates/solidcore/src/nurbs/math.rs lines 118-127 ---
+use crate::error::{NlibCode, Result, SolidError};
+use crate::math::Vec3;
+use crate::nurbs::knots::MAX_DEGREE;
+
+/// `NL_NOZ`: the `z` value marking a 2D control point (`+DBL_MAX`).
+pub const NOZ: f64 = f64::MAX;
+/// `NL_NOW`: the `w` value marking a non-rational control point (`-DBL_MAX`).
+pub const NOW: f64 = -f64::MAX;
+/// `NL_MAXDER`: the largest derivative order NLib evaluates.
+pub const MAX_DERIVATIVE: usize = 4;
+--- crates/solidcore/src/nurbs/b_spline_curve/p1.rs lines 755-772 ---
+        let first = cur
+            .cpts()
+            .first()
+            .ok_or_else(|| invalid(OP_NURB, "empty control polygon"))?;
+        Ok(first.w != NOW)
+    }
+
+    /// The control points as stored: `x y z w`, homogeneous for rational points, `z`
+    /// [`NOZ`] for 2D points, `w` [`NOW`] for non-rational points
+    /// (`GetControlPointsPointer`).
+    ///
+    /// # Errors
+    ///
+    /// `SM_ERR` without a NURB.
+    pub fn control_points(&self) -> Result<&[CPoint]> {
+        Ok(self.nurb_ref()?.cpts())
+    }
+
+--- same file lines 811-821 ---
+    /// `SM_ERR` without a NURB.
+    pub fn ends(&self) -> Result<Ends> {
+        let pw = self.nurb_ref()?.cpts();
+        let (Some(&first), Some(&last)) = (pw.first(), pw.last()) else {
+            return Err(invalid(OP_NURB, "empty control polygon"));
+        };
+        let weight = |p: CPoint| if p.w == NOW { 1.0 } else { p.w };
+        Ok(Ends {
+            start: to_euclid(first),
+            end: to_euclid(last),
+            start_weight: weight(first),
+blob math.rs 2e09dbe6be117f3d5706cff6bd648ca0a1eb6d19
+blob b_spline_curve/p1.rs effea64e03f8ddd6e70fe816abc6438dad526e24
+--- control_polygon lines 773-800 ---
+    /// The Euclidean control points (a missing `z` is `0`) and, for a rational curve,
+    /// the weights (empty otherwise) (`GetControlPolygon`).
+    ///
+    /// # Errors
+    ///
+    /// `SM_ERR` without a NURB.
+    pub fn control_polygon(&self) -> Result<(Vec<Point3>, Vec<f64>)> {
+        let pw = self.nurb_ref()?.cpts();
+        let mut is_rational = false;
+        let mut points = Vec::with_capacity(pw.len());
+        let mut weights = vec![0.0; pw.len()];
+
+        // For every Control Point
+        for (p, w) in pw.iter().zip(weights.iter_mut()) {
+            let mut pnt = Point3::new(p.x, p.y, if p.z == NOZ { 0.0 } else { p.z });
+
+            // convert from homogeneous to cartesian coordinates
+            if p.w != NOW {
+                is_rational = true;
+                *w = p.w;
+                let w_reciprocal = 1.0 / p.w;
+                pnt.x *= w_reciprocal;
+                pnt.y *= w_reciprocal;
+                pnt.z *= w_reciprocal;
+            }
+            points.push(pnt);
+        }
+        if !is_rational {

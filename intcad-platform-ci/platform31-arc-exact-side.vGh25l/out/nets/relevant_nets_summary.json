@@ -1,0 +1,236 @@
+[
+ {
+  "phase": "post-face-classify-live",
+  "owner": 43,
+  "role": "own",
+  "degree": 3,
+  "n_ctrl": 25,
+  "n_knots": 29,
+  "hash": 3167147412750159684,
+  "distinct_weight_bits": [
+   "3ff0000000000000"
+  ],
+  "all_weights_one": true
+ },
+ {
+  "phase": "post-face-classify-live",
+  "owner": 59,
+  "role": "own",
+  "degree": 1,
+  "n_ctrl": 2,
+  "n_knots": 4,
+  "hash": 14626138740870261004,
+  "distinct_weight_bits": [
+   "3ff0000000000000"
+  ],
+  "all_weights_one": true
+ },
+ {
+  "phase": "post-face-classify-live",
+  "owner": 2,
+  "role": "own",
+  "degree": 3,
+  "n_ctrl": 49,
+  "n_knots": 53,
+  "hash": 15297158640231594473,
+  "distinct_weight_bits": [
+   "3ff0000000000000"
+  ],
+  "all_weights_one": true
+ },
+ {
+  "phase": "post-face-classify-live",
+  "owner": 55,
+  "role": "own",
+  "degree": 3,
+  "n_ctrl": 16,
+  "n_knots": 20,
+  "hash": 10362203033749117603,
+  "distinct_weight_bits": [
+   "3ff0000000000000"
+  ],
+  "all_weights_one": true
+ },
+ {
+  "phase": "post-face-classify-live",
+  "owner": 71,
+  "role": "own",
+  "degree": 3,
+  "n_ctrl": 7,
+  "n_knots": 11,
+  "hash": 2343451480365266177,
+  "distinct_weight_bits": [
+   "3ff0000000000000"
+  ],
+  "all_weights_one": true
+ },
+ {
+  "phase": "post-face-classify-live",
+  "owner": 43,
+  "role": "mate",
+  "degree": 3,
+  "n_ctrl": 25,
+  "n_knots": 29,
+  "hash": 3167147412750159684,
+  "distinct_weight_bits": [
+   "3ff0000000000000"
+  ],
+  "all_weights_one": true
+ },
+ {
+  "phase": "post-face-classify-live",
+  "owner": 71,
+  "role": "mate",
+  "degree": 3,
+  "n_ctrl": 7,
+  "n_knots": 11,
+  "hash": 2343451480365266177,
+  "distinct_weight_bits": [
+   "3ff0000000000000"
+  ],
+  "all_weights_one": true
+ },
+ {
+  "phase": "post-face-classify-live",
+  "owner": 55,
+  "role": "mate",
+  "degree": 3,
+  "n_ctrl": 16,
+  "n_knots": 20,
+  "hash": 10362203033749117603,
+  "distinct_weight_bits": [
+   "3ff0000000000000"
+  ],
+  "all_weights_one": true
+ },
+ {
+  "phase": "post-face-classify-live",
+  "owner": 2,
+  "role": "mate",
+  "degree": 3,
+  "n_ctrl": 49,
+  "n_knots": 53,
+  "hash": 15297158640231594473,
+  "distinct_weight_bits": [
+   "3ff0000000000000"
+  ],
+  "all_weights_one": true
+ },
+ {
+  "phase": "post-face-classify-live",
+  "owner": 59,
+  "role": "mate",
+  "degree": 1,
+  "n_ctrl": 2,
+  "n_knots": 4,
+  "hash": 14626138740870261004,
+  "distinct_weight_bits": [
+   "3ff0000000000000"
+  ],
+  "all_weights_one": true
+ },
+ {
+  "phase": "pre-trim",
+  "owner": 84,
+  "role": "own",
+  "degree": 3,
+  "n_ctrl": 25,
+  "n_knots": 29,
+  "hash": 12180513662009707845,
+  "distinct_weight_bits": [
+   "ffefffffffffffff"
+  ],
+  "all_weights_one": false
+ },
+ {
+  "phase": "pre-trim",
+  "owner": 83,
+  "role": "mate",
+  "degree": 3,
+  "n_ctrl": 4,
+  "n_knots": 8,
+  "hash": 44025150086063539,
+  "distinct_weight_bits": [
+   "3ff0000000000000"
+  ],
+  "all_weights_one": true
+ },
+ {
+  "phase": "pre-trim",
+  "owner": 55,
+  "role": "own",
+  "degree": 3,
+  "n_ctrl": 16,
+  "n_knots": 20,
+  "hash": 10362203033749117603,
+  "distinct_weight_bits": [
+   "3ff0000000000000"
+  ],
+  "all_weights_one": true
+ },
+ {
+  "phase": "pre-trim",
+  "owner": 71,
+  "role": "own",
+  "degree": 3,
+  "n_ctrl": 7,
+  "n_knots": 11,
+  "hash": 18079316928145809857,
+  "distinct_weight_bits": [
+   "3ff0000000000000"
+  ],
+  "all_weights_one": true
+ },
+ {
+  "phase": "pre-trim",
+  "owner": 84,
+  "role": "mate",
+  "degree": 3,
+  "n_ctrl": 25,
+  "n_knots": 29,
+  "hash": 12180513662009707845,
+  "distinct_weight_bits": [
+   "ffefffffffffffff"
+  ],
+  "all_weights_one": false
+ },
+ {
+  "phase": "pre-trim",
+  "owner": 71,
+  "role": "mate",
+  "degree": 3,
+  "n_ctrl": 7,
+  "n_knots": 11,
+  "hash": 18079316928145809857,
+  "distinct_weight_bits": [
+   "3ff0000000000000"
+  ],
+  "all_weights_one": true
+ },
+ {
+  "phase": "pre-trim",
+  "owner": 55,
+  "role": "mate",
+  "degree": 3,
+  "n_ctrl": 16,
+  "n_knots": 20,
+  "hash": 10362203033749117603,
+  "distinct_weight_bits": [
+   "3ff0000000000000"
+  ],
+  "all_weights_one": true
+ },
+ {
+  "phase": "pre-trim",
+  "owner": 83,
+  "role": "own",
+  "degree": 3,
+  "n_ctrl": 4,
+  "n_knots": 8,
+  "hash": 44025150086063539,
+  "distinct_weight_bits": [
+   "3ff0000000000000"
+  ],
+  "all_weights_one": true
+ }
+]

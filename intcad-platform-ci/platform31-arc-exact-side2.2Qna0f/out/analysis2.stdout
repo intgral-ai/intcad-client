@@ -1,0 +1,153 @@
+== TRIMS (LU12, FU12) ==
+post-face-classify-live E13 EU55 role=own/EU55 degree=3 ctrl=16 rational=True NOW=False curve=[0,0.096201884344010530] edge=[0,0.096201884344010530] overhang=False
+   weights/4th bits: ['3ff0000000000000'] z bits: ['7fefffffffffffff'] hash=10362203033749117603
+post-face-classify-live E17 EU71 role=own/EU71 degree=3 ctrl=7 rational=True NOW=False curve=[0.40931437929196762,0.45402557149124229] edge=[0.40931437929196762,0.45402557149124229] overhang=False
+   weights/4th bits: ['3ff0000000000000'] z bits: ['7fefffffffffffff'] hash=2343451480365266177
+post-face-classify-live E10 EU43 role=own/EU43 degree=3 ctrl=25 rational=True NOW=False curve=[0.45402557149124229,0.70177452217552561] edge=[0.45402557149124229,0.70177452217552561] overhang=False
+   weights/4th bits: ['3ff0000000000000'] z bits: ['7fefffffffffffff'] hash=3167147412750159684
+post-face-classify-live E14 EU59 role=own/EU59 degree=1 ctrl=2 rational=True NOW=False curve=[0,1] edge=[0,1] overhang=False
+   weights/4th bits: ['3ff0000000000000'] z bits: ['7fefffffffffffff'] hash=14626138740870261004
+post-face-classify-live E0 EU2 role=own/EU2 degree=3 ctrl=49 rational=True NOW=False curve=[0.29822547782447434,0.70177452217552538] edge=[0.29822547782447434,0.70177452217552538] overhang=False
+   weights/4th bits: ['3ff0000000000000'] z bits: ['7fefffffffffffff'] hash=15297158640231594473
+pre-trim E13 EU55 role=own/EU55 degree=3 ctrl=16 rational=True NOW=False curve=[0,0.096201884344010530] edge=[0,0.096201884344010530] overhang=False
+   weights/4th bits: ['3ff0000000000000'] z bits: ['7fefffffffffffff'] hash=10362203033749117603
+pre-trim E17 EU71 role=own/EU71 degree=3 ctrl=7 rational=True NOW=False curve=[0.40931437929196762,0.45402557149124229] edge=[0.40931437929196762,0.45402557149124229] overhang=False
+   weights/4th bits: ['3ff0000000000000'] z bits: ['7fefffffffffffff'] hash=18079316928145809857
+pre-trim E21 EU84 role=own/EU84 degree=3 ctrl=25 rational=False NOW=True curve=[0,0.13123416418111641] edge=[0,0.13123416418111658] overhang=True
+   weights/4th bits: ['ffefffffffffffff'] z bits: ['0000000000000000'] hash=12180513662009707845
+pre-trim E20 EU82 role=mate/EU83 degree=3 ctrl=4 rational=True NOW=False curve=[0.29822547782447434,0.30074718156635610] edge=[0.29822547782447434,0.30074718156635610] overhang=False
+   weights/4th bits: ['3ff0000000000000'] z bits: ['7fefffffffffffff'] hash=44025150086063539
+
+== RANGE (edge.interval vs pcurve natural), exact values ==
+post-face-classify-live E13: edge=[0000000000000000,3fb8a0afcb123396] pcurve=[0000000000000000,3fb8a0afcb123396] dlo=0 dhi=0 dhi_ulp=0
+post-face-classify-live E17: edge=[3fda3234f035dbcd,3fdd0ec1454690ed] pcurve=[3fda3234f035dbcd,3fdd0ec1454690ed] dlo=0 dhi=0 dhi_ulp=0
+post-face-classify-live E10: edge=[3fdd0ec1454690ed,3fe674efd7bd1dfa] pcurve=[3fdd0ec1454690ed,3fe674efd7bd1dfa] dlo=0 dhi=0 dhi_ulp=0
+post-face-classify-live E14: edge=[0000000000000000,3ff0000000000000] pcurve=[0000000000000000,3ff0000000000000] dlo=0 dhi=0 dhi_ulp=0
+post-face-classify-live E0: edge=[3fd316205085c40b,3fe674efd7bd1df8] pcurve=[3fd316205085c40b,3fe674efd7bd1df8] dlo=0 dhi=0 dhi_ulp=0
+pre-trim E13: edge=[0000000000000000,3fb8a0afcb123396] pcurve=[0000000000000000,3fb8a0afcb123396] dlo=0 dhi=0 dhi_ulp=0
+pre-trim E17: edge=[3fda3234f035dbcd,3fdd0ec1454690ed] pcurve=[3fda3234f035dbcd,3fdd0ec1454690ed] dlo=0 dhi=0 dhi_ulp=0
+pre-trim E21: edge=[0000000000000000,3fc0cc47f5a34d19] pcurve=[0000000000000000,3fc0cc47f5a34d13] dlo=0 dhi=1.665334536937734810635e-16 dhi_ulp=6
+pre-trim E20: edge=[3fd316205085c40b,3fd33f711b4c4461] pcurve=[3fd316205085c40b,3fd33f711b4c4461] dlo=0 dhi=0 dhi_ulp=0
+
+== LU12 JOINS ==
+phase post-face-classify-live LU12
+post-face-classify-live E13(EU55) -> E17(EU71): du=0 ULP dv=0 ULP
+post-face-classify-live E17(EU71) -> E10(EU43): du=0 ULP dv=0 ULP
+post-face-classify-live E10(EU43) -> E14(EU59): du=1 ULP dv=0 ULP
+post-face-classify-live E14(EU59) -> E0(EU2): du=3 ULP dv=0 ULP
+post-face-classify-live E0(EU2) -> E13(EU55): du=0 ULP dv=0 ULP
+phase post-face-classify-live LU13
+post-face-classify-live E0(EU3) -> E14(EU58): du=3 ULP dv=0 ULP
+post-face-classify-live E14(EU58) -> E10(EU42): du=1 ULP dv=0 ULP
+post-face-classify-live E10(EU42) -> E17(EU70): du=0 ULP dv=0 ULP
+post-face-classify-live E17(EU70) -> E13(EU54): du=0 ULP dv=0 ULP
+post-face-classify-live E13(EU54) -> E0(EU3): du=0 ULP dv=0 ULP
+phase pre-trim LU12
+pre-trim E13(EU55) -> E17(EU71): du=0 ULP dv=0 ULP
+pre-trim E17(EU71) -> E21(EU84): du=0 ULP dv=0 ULP
+pre-trim E21(EU84) -> E20(EU82): du=0 ULP dv=0 ULP
+pre-trim E20(EU82) -> E13(EU55): du=0 ULP dv=0 ULP
+phase pre-trim LU13
+pre-trim E20(EU83) -> E21(EU85): du=0 ULP dv=0 ULP
+pre-trim E21(EU85) -> E17(EU70): du=0 ULP dv=0 ULP
+pre-trim E17(EU70) -> E13(EU54): du=0 ULP dv=0 ULP
+pre-trim E13(EU54) -> E20(EU83): du=0 ULP dv=0 ULP
+
+== AREA / ORIENTATION ==
+post-face-classify-live: LU12 raw=0.3425124765331567018655041621 with connectors=0.3425124765331568683989578558 delta=1.6653345369377348106e-16 connectors=[('C_bot', '0'), ('C_top', '1.6653345369377348106e-16')]
+post-face-classify-live: LU13 raw=-0.3425124765331567018655041621 ; LU13 == -LU12 ? True
+pre-trim: LU12 raw=0.02430412599498230912680291668 with connectors=0.02430412599498230912680291668 delta=0 connectors=[]
+pre-trim: LU13 raw=-0.02430412599498230912680291668 ; LU13 == -LU12 ? True
+
+== NON-CROSSING (line vs trims) ==
+post-face-classify-live E13: line roots=1 hull_lower_d2=0 lambda_min_if_far=0
+post-face-classify-live E17: line roots=0 hull_lower_d2=1.0124791517456326266 lambda_min_if_far=63478.948165320
+post-face-classify-live E10: line roots=1 hull_lower_d2=1.0243657979735539692 lambda_min_if_far=88665.770984333
+post-face-classify-live E14: line roots=0 hull_lower_d2=0.16285040971008174928 lambda_min_if_far=229128.40660580
+post-face-classify-live E0: line roots=1 hull_lower_d2=0 lambda_min_if_far=0
+pre-trim E13: line roots=1 hull_lower_d2=0 lambda_min_if_far=0
+pre-trim E17: line roots=0 hull_lower_d2=1.0124791517456326266 lambda_min_if_far=63478.948165320
+pre-trim E21: line roots=1 hull_lower_d2=0.0000074209698092112061898 lambda_min_if_far=1547.7140052037
+pre-trim E20: line roots=1 hull_lower_d2=0 lambda_min_if_far=0
+
+== E21 SIX-ULP OVERHANG ==
+E21 edge upper - pcurve upper = 1.665334536937734810635448e-16 = 6 ULP of pcurve upper
+overhang endpoint displacement d2=1.1290211306779203947e-30 d=1.062554060120199434708390e-15
+overhang robust displacement bound d2=1.1290211306781958362e-30 d=1.062554060120329047622360e-15
+pcurve E21 hull lower d2=0.0000074209698092112061898 d=0.002724145702639858099891079
+extrapolate lower bound d >= d_hull - bound = 0.002724145702639858099891079 - 1.062554060120329047622360e-15 > 0
+clamp: overhang maps to the fixed endpoint, displacement 0; same hull bound
+lambda_min (pcurve hull)=1547.714005203746
+
+== POINT FACTS (certified winding) ==
+post-face-classify-live lambda=0: exact w12=0 w13=-1 wv12=0 OnBoundary(v0) | rounded w12=0 w13=-1 wv12=0 | delta=(0U,0U)
+post-face-classify-live lambda=1e-11: exact w12=1 w13=-1 wv12=1 Inside | rounded w12=0 w13=0 wv12=-1 | delta=(0.3173U,0.09928U)
+post-face-classify-live lambda=1e-8: exact w12=1 w13=-1 wv12=1 Inside | rounded w12=1 w13=-1 wv12=1 | delta=(0.2760U,0.2801U)
+post-face-classify-live lambda=1e-6: exact w12=1 w13=-1 wv12=1 Inside | rounded w12=1 w13=-1 wv12=1 | delta=(0.4049U,0.007453U)
+post-face-classify-live lambda=band: exact w12=1 w13=-1 wv12=1 Inside | rounded w12=1 w13=-1 wv12=1 | delta=(0.2405U,0.1993U)
+post-face-classify-live lambda=0.25: exact w12=1 w13=-1 wv12=1 Inside | rounded w12=1 w13=-1 wv12=1 | delta=(0.3322U,0.1475U)
+post-face-classify-live lambda=0.5: exact w12=1 w13=-1 wv12=1 Inside | rounded w12=1 w13=-1 wv12=1 | delta=(0.3355U,0.2950U)
+post-face-classify-live lambda=0.75: exact w12=1 w13=-1 wv12=1 Inside | rounded w12=1 w13=-1 wv12=1 | delta=(0.003261U,0.4426U)
+post-face-classify-live lambda=1: exact w12=1 w13=-1 wv12=1 Inside | rounded w12=1 w13=-1 wv12=1 | delta=(0.3290U,0.4099U)
+pre-trim lambda=0: exact w12=0 w13=-1 wv12=0 OnBoundary(v0) | rounded w12=0 w13=-1 wv12=0 | delta=(0U,0U)
+pre-trim lambda=1e-11: exact w12=1 w13=-1 wv12=1 Inside | rounded w12=0 w13=0 wv12=-1 | delta=(0.3173U,0.09928U)
+pre-trim lambda=1e-8: exact w12=1 w13=-1 wv12=1 Inside | rounded w12=1 w13=-1 wv12=1 | delta=(0.2760U,0.2801U)
+pre-trim lambda=1e-6: exact w12=1 w13=-1 wv12=1 Inside | rounded w12=1 w13=-1 wv12=1 | delta=(0.4049U,0.007453U)
+pre-trim lambda=band: exact w12=1 w13=-1 wv12=1 Inside | rounded w12=1 w13=-1 wv12=1 | delta=(0.2405U,0.1993U)
+pre-trim lambda=0.25: exact w12=1 w13=-1 wv12=1 Inside | rounded w12=1 w13=-1 wv12=1 | delta=(0.3322U,0.1475U)
+pre-trim lambda=0.5: exact w12=1 w13=-1 wv12=1 Inside | rounded w12=1 w13=-1 wv12=1 | delta=(0.3355U,0.2950U)
+pre-trim lambda=0.75: exact w12=1 w13=-1 wv12=1 Inside | rounded w12=1 w13=-1 wv12=1 | delta=(0.003261U,0.4426U)
+pre-trim lambda=1: exact w12=1 w13=-1 wv12=1 Inside | rounded w12=1 w13=-1 wv12=1 | delta=(0.3290U,0.4099U)
+
+== ARCHIVED CONTROLS vs exact winding ==
+post-face-classify-live inside-center: w12=1 w13=-1
+post-face-classify-live inside-loop-centroid: w12=1 w13=-1
+pre-trim inside-center: w12=0 w13=0
+pre-trim inside-loop-centroid: w12=1 w13=-1
+
+== ORIENTED SIDES ==
+post-face-classify-live lambda=1/100000000000 E13: cross12=+ cross13=- (s=3.18755438711e-16)
+post-face-classify-live lambda=1/100000000000 E0: cross12=+ cross13=- (horizontal)
+post-face-classify-live lambda=1/100000000 E13: cross12=+ cross13=- (s=3.18961437124e-13)
+post-face-classify-live lambda=1/100000000 E0: cross12=+ cross13=- (horizontal)
+post-face-classify-live lambda=1/1000000 E13: cross12=+ cross13=- (s=3.18961224620e-11)
+post-face-classify-live lambda=1/1000000 E0: cross12=+ cross13=- (horizontal)
+post-face-classify-live lambda=1 E13: cross12=+ cross13=- (s=0.0000318962130063)
+post-face-classify-live lambda=1 E0: cross12=+ cross13=- (horizontal)
+pre-trim lambda=1/100000000000 E13: cross12=+ cross13=- (s=3.18755438711e-16)
+pre-trim lambda=1/100000000000 E20: cross12=+ cross13=- (horizontal)
+pre-trim lambda=1/100000000 E13: cross12=+ cross13=- (s=3.18961437124e-13)
+pre-trim lambda=1/100000000 E20: cross12=+ cross13=- (horizontal)
+pre-trim lambda=1/1000000 E13: cross12=+ cross13=- (s=3.18961224620e-11)
+pre-trim lambda=1/1000000 E20: cross12=+ cross13=- (horizontal)
+pre-trim lambda=1 E13: cross12=+ cross13=- (s=0.0000318962130063)
+pre-trim lambda=1 E20: cross12=+ cross13=- (horizontal)
+
+== CANDIDATE SEGMENT LOWER BOUNDS ==
+post-face-classify-live lam0=1/100000000000 E13: lower=4.668829409338031048049880e-18
+post-face-classify-live lam0=1/100000000000 E17: lower=1.006220230240692699307223
+post-face-classify-live lam0=1/100000000000 E10: lower=1.012109578046544310649935
+post-face-classify-live lam0=1/100000000000 E14: lower=0.4035472831157233169477455
+post-face-classify-live lam0=1/100000000000 E0: lower=1.000000000000000081803054e-16 exact_h=1.0000000000000000818e-16
+post-face-classify-live lam0=1/100000000 E13: lower=4.668829409338031048049880e-15
+post-face-classify-live lam0=1/100000000 E17: lower=1.006220230240692699307223
+post-face-classify-live lam0=1/100000000 E10: lower=1.012109578046544310649935
+post-face-classify-live lam0=1/100000000 E14: lower=0.4035472831157233169477455
+post-face-classify-live lam0=1/100000000 E0: lower=1.000000000000000081803054e-13 exact_h=1.0000000000000000818e-13
+post-face-classify-live lam0=1/1000000 E13: lower=4.668829409338031048049880e-13
+post-face-classify-live lam0=1/1000000 E17: lower=1.006220230240692699307223
+post-face-classify-live lam0=1/1000000 E10: lower=1.012109578046544310649935
+post-face-classify-live lam0=1/1000000 E14: lower=0.4035472831157233169477455
+post-face-classify-live lam0=1/1000000 E0: lower=1.000000000000000081803054e-11 exact_h=1.0000000000000000818e-11
+pre-trim lam0=1/100000000000 E13: lower=4.668829409338031048049880e-18
+pre-trim lam0=1/100000000000 E17: lower=1.006220230240692699307223
+pre-trim lam0=1/100000000000 E21: lower=0.002724145702639858099891079
+pre-trim lam0=1/100000000000 E20: lower=1.000000000000000081803054e-16 exact_h=1.0000000000000000818e-16
+pre-trim lam0=1/100000000 E13: lower=4.668829409338031048049880e-15
+pre-trim lam0=1/100000000 E17: lower=1.006220230240692699307223
+pre-trim lam0=1/100000000 E21: lower=0.002724145702639858099891079
+pre-trim lam0=1/100000000 E20: lower=1.000000000000000081803054e-13 exact_h=1.0000000000000000818e-13
+pre-trim lam0=1/1000000 E13: lower=4.668829409338031048049880e-13
+pre-trim lam0=1/1000000 E17: lower=1.006220230240692699307223
+pre-trim lam0=1/1000000 E21: lower=0.002724145702639858099891079
+pre-trim lam0=1/1000000 E20: lower=1.000000000000000081803054e-11 exact_h=1.0000000000000000818e-11

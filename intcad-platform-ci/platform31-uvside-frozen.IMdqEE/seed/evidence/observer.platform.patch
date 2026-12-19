@@ -1,0 +1,63 @@
+diff --git a/crates/smlib/src/core/blend.rs b/crates/smlib/src/core/blend.rs
+index c5339d0ff0d9161a17cdb21afc30a9adc70ea526..649bb3ce05c52dbeb4d58fdfe8165bb7a0699035 100644
+--- a/crates/smlib/src/core/blend.rs
++++ b/crates/smlib/src/core/blend.rs
+@@ -448,6 +448,29 @@ fn blend_edges_stopping(
+     overflow_first: Option<OverflowFirst<'_>>,
+ ) -> solidcore::Result<std::result::Result<(), std::result::Result<usize, Error>>> {
+     let before = face_set(b)?;
++    let _p31_scope = if std::thread::current().name()
++        == Some("blend::corner_tests::corner_blends_hold_at_any_scale")
++        && matches!(section, Section::Round(_)) && law.is_none() && setbacks.is_empty()
++        && before.len() == 7 && b.edge_list().len() == 15
++        && let ([edge], [radius]) = (edges, sizes)
++        && (*radius == 2.0 || *radius == 0.02)
++        && super::history::p31_origin(b, EntityRef::Edge(*edge), (0, 11))
++        && let Ok(samples) = super::history::samples(k, b, *edge)
++        && samples.len() == 5
++        && {
++            let on = |idx: usize, x| samples[idx].distance(Point3::new(x, 0.0, 5.0 * radius))
++                < 1e-8 * radius;
++            (on(0, 26.39291757350991 * radius) && on(1, 0.0)
++                || on(1, 26.39291757350991 * radius) && on(0, 0.0))
++                && on(3, 13.196458786754955 * radius)
++        }
++        && let Some(face) = before.iter().copied()
++            .find(|f| super::history::p31_origin(b, EntityRef::Face(*f), (0, 6)))
++        && let Some(arc) = b.edge_list().iter().copied()
++            .find(|e| super::history::p31_origin(b, EntityRef::Edge(*e), (0, 0)))
++    {
++        Some(solidcore::p31_observer::begin(*radius, face, arc, super::history::p31_live_origins))
++    } else { None };
+     // The edge a sized refusal names ([`blend_failure`]), read after the session lets `b` go.
+     let mut fit_edge = None;
+     let done = {
+diff --git a/crates/smlib/src/core/history.rs b/crates/smlib/src/core/history.rs
+index ba61e2feee10f379cfd8c8cb00ac47b13a0c5460..135a49b6da26dce7adb926928f7066c504468e2b 100644
+--- a/crates/smlib/src/core/history.rs
++++ b/crates/smlib/src/core/history.rs
+@@ -130,6 +130,15 @@ fn tag_on(b: &Brep, e: EntityRef) -> Option<&Tag> {
+     a.application_value::<Tag>()
+ }
+ 
++pub(super) fn p31_origin(b: &Brep, e: EntityRef, origin: Origin) -> bool {
++    tag_on(b, e).is_some_and(|tag| tag.origins.contains(&origin))
++}
++
++pub(super) fn p31_live_origins(a: &solidcore::geom::attribute::Attribute) -> Vec<Origin> {
++    if a.attribute_id() != TAG_ID { return Vec::new(); }
++    a.application_value::<Tag>().map(|tag| tag.origins.iter().copied().collect()).unwrap_or_default()
++}
++
+ /// `Tag::set` at tagging: replaces whatever tag `e` has with exactly origin `o`, the boundary
+ /// edges `edges` (a face's) and the points `at` (an edge's).
+ fn set_on(b: &mut Brep, e: EntityRef, o: Origin, edges: BTreeSet<i64>, at: Vec<Point3>) -> std::result::Result<(), SolidError> {
+@@ -143,7 +152,7 @@ fn set_on(b: &mut Brep, e: EntityRef, o: Origin, edges: BTreeSet<i64>, at: Vec<P
+ 
+ /// `samples`: points along `e`, its two ends, then three between, evenly in its parameter. Empty
+ /// where it can't be evaluated.
+-fn samples(k: &Kernel, b: &Brep, e: EdgeId) -> std::result::Result<Vec<Point3>, SolidError> {
++pub(super) fn samples(k: &Kernel, b: &Brep, e: EdgeId) -> std::result::Result<Vec<Point3>, SolidError> {
+     let edge = b.edge(e)?;
+     let Some(curve) = edge.curve.as_ref() else { return Ok(Vec::new()) };
+     let (lo, hi) = (edge.interval.min(), edge.interval.max());

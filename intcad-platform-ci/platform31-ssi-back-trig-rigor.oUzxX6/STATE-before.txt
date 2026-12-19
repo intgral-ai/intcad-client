@@ -1,0 +1,15 @@
+HEAD: b8847093a112c576a5da026969be3a409e37cc39
+branch: HEAD
+full diff: 1bff156074f5ba40bc6bc6c28e46583a07e2ba2677e43f79ad62f2a965407c30  -
+p1: e5291ce50bd8057a3ee10b908e1c8bc461dcedb67317caa34bcaf34a26c6c4d8  crates/solidcore/src/blend/fillet_geom/p1.rs
+git diff --check exit: 0 (clean)
+status:
+ M crates/solidcore/src/blend/fillet_geom/p1.rs
+ M crates/solidcore/src/blend/fillet_geom/p2.rs
+ M crates/solidcore/src/blend/fillet_geom/p4.rs
+ M crates/solidcore/src/blend/fillet_geom/p5.rs
+ M crates/solidcore/src/intersect/surface_intersector/p3.rs
+ M crates/solidcore/src/intersect/surface_intersector/p4.rs
+ M crates/solidcore/src/surface/cone/p1.rs
+ M crates/solidcore/src/surface/surface/p2.rs
+untracked: 0

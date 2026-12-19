@@ -1,0 +1,23 @@
+== LOWER BOUND (supporting hull edge through v0) ==
+edge 0: 0.298225477824,1 -> 0.410026843914,0 ; cross(X1)=6.43221667051345e-7 ratio=6.392389755431041404631219e-7
+edge 11: 0.342611912663,0.656047316939 -> 0.298225477824,1 ; cross(X1)=-1.61917268162885e-7 ratio=4.668829409338031048049880e-7
+supporting edge 11: 0.34261191266323137716,0.65604731693888418409 -> 0.29822547782447433873,1
+  direction norm^2 = 0.1202736037826356112763
+  cross(edge, d) = -1.619172681628853531353e-7
+  lower ratio = |cross|/|edge| = 4.668829409338031048049880e-7 per lambda (exact square 2.17979680534997078776950e-13)
+  foot parameter t(lambda): t(0)=1 t(1)=0.999970752503649194 (affine in lambda; both in [0,1])
+  cross at lambda=0 = 0 (zero: line passes through v0)
+  cross(edge,X(lambda)-A) = lambda*cross(edge,d), sign fixed for lambda>0
+LOWER: distUV(ARC(lambda),E13) >= |cross(edge,d)|/|edge| * lambda = 4.668829409338031048049880e-7 * lambda
+
+== UPPER BOUND (fixed correspondence s=kappa*lambda, exact polynomial certificate) ==
+kappa (minimises |d-kappa*C'(0)|) = 0.0000318961221034908468868733
+Qu(0)=5.07977362686169675e-7 Qv(0)=6.32624537900658409e-8 |(d-kappa C')|=5.119014935132897065320781e-7
+Q(lambda)=|Delta(lambda)|^2/lambda^2 - B^2 ; degree=4
+Q(0)=-1.0086093886341650593e-16  Q(1)=-1.0333777004062917311e-16  B=5.120e-7
+exact Sturm: distinct roots of Q in (0,1) = 0; Q(0)<0 and Q(1)<0 => Q<0 on (0,1]
+therefore distUV(ARC(lambda),E13) <= |X(lambda)-C(kappa lambda)| < 5.120e-7 * lambda
+  (both points are in the UV plane; this is a 2D/UV bound, not a 3D deviation)
+
+== combined ==
+4.668829409338031048049880e-7 * lambda <= distUV(ARC(lambda),E13) <= 5.120e-7 * lambda , 0 < lambda <= 1
